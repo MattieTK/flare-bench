@@ -257,9 +257,13 @@ export function MigrationFrameworkDetail({
     }
   }, [tab, artifactTarget, result?.artifactKey, logsResp, artifactKey, fetchArtifactKey]);
 
+  const scrollTarget =
+    routeHash === "popularity" ? "popularity" : parsedCurrentHash.scrollTargetId;
   const scrollTrigger =
-    externalHashSeq > 0 && result ? `${externalHashSeq}:${result.id}` : 0;
-  useScrollToElement(parsedCurrentHash.scrollTargetId, scrollTrigger);
+    externalHashSeq > 0
+      ? `${externalHashSeq}:${scrollTarget === "popularity" ? spec.id : result?.id ?? ""}`
+      : 0;
+  useScrollToElement(scrollTarget, scrollTrigger);
 
   const selectTab = (nextTab: MigrationDetailTab) => {
     setTab(nextTab);
@@ -607,6 +611,144 @@ export function MigrationFrameworkDetail({
           </div>
         )}
       </div>
+
+      {spec.popularity && (
+        <div className="card" id="popularity">
+          <div className="card-header">
+            <div>
+              <h3 className="card-title">
+                npm Popularity &amp; Dependency Attribution
+                <SectionHashAnchor
+                  hash="popularity"
+                  title="Copy direct link to npm popularity breakdown"
+                  onSetHash={onSetHash}
+                />
+              </h3>
+              <div className="card-sub">
+                {spec.popularity.method === "weighted-dependencies"
+                  ? "Composite stack scored by generator CLI downloads + proportional weighted dependency share"
+                  : spec.popularity.method === "direct-npm"
+                    ? "Scored purely from 30-day npm downloads (60% core runtime + 40% greenfield generator CLI)"
+                    : spec.popularity.note}
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              <span className="chip mono">
+                {spec.popularity.source === "live-npm" ? "live npm 30d" : "npm 30d snapshot"}
+              </span>
+              {spec.popularity.npmRank != null && (
+                <span className="pill pass">Rank #{spec.popularity.npmRank}</span>
+              )}
+            </div>
+          </div>
+
+          {spec.popularity.method === "non-npm" ||
+          spec.popularity.method === "fixture" ? (
+            <div className="detail-banner">
+              <strong>Unranked in npm Popularity Index:</strong>{" "}
+              <span className="card-sub">{spec.popularity.note}</span>
+            </div>
+          ) : (
+            <>
+              <div className="grid-4" style={{ marginBottom: spec.popularity.dependencyBreakdown ? 14 : 0 }}>
+                <div style={{ background: "var(--bg-surface)", padding: 11, borderRadius: 8 }}>
+                  <div className="kpi-label">Popularity Score</div>
+                  <div className="mono" style={{ fontSize: 16, fontWeight: 700, marginTop: 4 }}>
+                    {spec.popularity.popularityScore?.toFixed(1) ?? "—"} / 100
+                  </div>
+                  <div className="card-sub mono">
+                    Tier {spec.popularity.tier ?? "—"} · Rank #{spec.popularity.npmRank ?? "—"}
+                  </div>
+                </div>
+                <div style={{ background: "var(--bg-surface)", padding: 11, borderRadius: 8 }}>
+                  <div className="kpi-label">Score Breakdown</div>
+                  <div className="mono" style={{ fontSize: 14, fontWeight: 700, marginTop: 4 }}>
+                    {spec.popularity.coreScore?.toFixed(1) ?? "—"}/60 + {spec.popularity.generatorScore?.toFixed(1) ?? "—"}/40
+                  </div>
+                  <div className="card-sub mono">
+                    60% core + 40% greenfield CLI
+                  </div>
+                </div>
+                <div style={{ background: "var(--bg-surface)", padding: 11, borderRadius: 8 }}>
+                  <div className="kpi-label">Generator CLI (40%)</div>
+                  <div className="mono" style={{ fontSize: 14, fontWeight: 700, marginTop: 4 }}>
+                    {spec.popularity.effectiveGeneratorDownloads30d?.toLocaleString() ?? "—"} /mo
+                  </div>
+                  <div className="card-sub mono">
+                    {spec.popularity.generatorPackage}
+                    {spec.popularity.generatorIsDevDep &&
+                    spec.popularity.generatorDownloads30d != null
+                      ? ` (${spec.popularity.generatorDownloads30d.toLocaleString()} ÷ 25 devDep)`
+                      : ""}
+                  </div>
+                </div>
+                <div style={{ background: "var(--bg-surface)", padding: 11, borderRadius: 8 }}>
+                  <div className="kpi-label">
+                    {spec.popularity.method === "weighted-dependencies"
+                      ? "Attributed Core (60%)"
+                      : "Core Runtime (60%)"}
+                  </div>
+                  <div className="mono" style={{ fontSize: 14, fontWeight: 700, marginTop: 4 }}>
+                    {spec.popularity.coreDownloads30d?.toLocaleString() ?? "—"} /mo
+                  </div>
+                  <div className="card-sub mono" title={spec.popularity.corePackage ?? undefined}>
+                    {spec.popularity.method === "weighted-dependencies"
+                      ? `Share ${((spec.popularity.generatorShareRatio ?? 0) * 100).toFixed(3)}% vs ${spec.popularity.baselineGeneratorPackage}`
+                      : spec.popularity.corePackage}
+                  </div>
+                </div>
+              </div>
+
+              {spec.popularity.dependencyBreakdown && (
+                <div>
+                  <div
+                    className="card-sub mono"
+                    style={{ marginBottom: 8 }}
+                  >
+                    Baseline comparison: {spec.popularity.generatorPackage} (
+                    {spec.popularity.effectiveGeneratorDownloads30d?.toLocaleString()}/mo) vs{" "}
+                    {spec.popularity.baselineGeneratorPackage} (
+                    {spec.popularity.baselineGeneratorDownloads30d?.toLocaleString()}/mo) → share{" "}
+                    {((spec.popularity.generatorShareRatio ?? 0) * 100).toFixed(3)}%
+                  </div>
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Stack Dependency</th>
+                          <th>Weight</th>
+                          <th>Raw 30d npm Downloads</th>
+                          <th>Weighted Attributed 30d DLs</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {spec.popularity.dependencyBreakdown.map((row) => (
+                          <tr key={row.pkg}>
+                            <td className="mono">{row.pkg}</td>
+                            <td className="mono">{(row.weight * 100).toFixed(0)}%</td>
+                            <td className="mono">{row.rawDownloads30d.toLocaleString()}</td>
+                            <td className="mono">
+                              <strong>{row.attributedDownloads30d.toLocaleString()}</strong>
+                            </td>
+                          </tr>
+                        ))}
+                        <tr>
+                          <td colSpan={3} className="mono">
+                            <strong>Total Attributed Core Footprint</strong>
+                          </td>
+                          <td className="mono">
+                            <strong>{spec.popularity.coreDownloads30d?.toLocaleString()} /mo</strong>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
 
       {result && (
         <div className="card" id="detail-tabs">

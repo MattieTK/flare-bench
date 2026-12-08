@@ -4,6 +4,7 @@ import type {
   EvalRunSummary,
   EvalTaskSpec,
   FrameworkMigrationSpec,
+  FrameworkPopularityMeta,
   LeaderboardRow,
   LiveRunEvent,
   MigrationRunSummary,
@@ -86,7 +87,15 @@ export const api = {
   health: () => getJson<HealthInfo>("/api/health"),
   tasks: () => getJson<{ tasks: EvalTaskSpec[] }>("/api/tasks"),
   frameworks: () =>
-    getJson<{ frameworks: FrameworkMigrationSpec[] }>("/api/frameworks"),
+    getJson<{
+      frameworks: FrameworkMigrationSpec[];
+      popularityMeta?: FrameworkPopularityMeta;
+    }>("/api/frameworks"),
+  refreshPopularity: () =>
+    postJson<{
+      frameworks: FrameworkMigrationSpec[];
+      popularityMeta?: FrameworkPopularityMeta;
+    }>("/api/frameworks/refresh-popularity", {}),
   leaderboard: () =>
     getJson<{ leaderboard: LeaderboardRow[]; cachedAt?: string }>(
       "/api/leaderboard",

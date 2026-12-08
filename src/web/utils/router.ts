@@ -4,7 +4,7 @@ export type AppRoute =
   | { page: "overview"; hash: string }
   | { page: "evals"; runId?: string; sort?: string; hash: string }
   | { page: "eval-task"; taskId: string; runId?: string; hash: string }
-  | { page: "migrations"; runId?: string; tier?: string; hash: string }
+  | { page: "migrations"; runId?: string; tier?: string; sort?: string; hash: string }
   | {
       page: "migration-framework";
       frameworkId: string;
@@ -83,10 +83,12 @@ export function parseAppUrl(
   if (parts[0] === "migrations") {
     if (parts.length === 1) {
       const tier = params.get("tier")?.trim() || undefined;
+      const sort = params.get("sort")?.trim() || undefined;
       return {
         page: "migrations",
         ...(runId ? { runId } : {}),
         ...(tier ? { tier } : {}),
+        ...(sort ? { sort } : {}),
         hash: cleanHash,
       };
     }
@@ -140,6 +142,7 @@ export function buildAppUrl(route: AppRoute): string {
       pathname = "/migrations";
       if (route.runId) params.set("run", route.runId);
       if (route.tier) params.set("tier", route.tier);
+      if (route.sort) params.set("sort", route.sort);
       break;
     case "migration-framework":
       pathname = `/migrations/${encodeURIComponent(route.frameworkId)}`;

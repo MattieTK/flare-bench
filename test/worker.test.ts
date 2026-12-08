@@ -21,8 +21,24 @@ describe("flare-bench Cloudflare Worker integration", () => {
     expect(tasks.tasks.length).toBe(5);
 
     const fwRes = await exports.default.fetch("https://flare-bench.test/api/frameworks");
-    const fws = (await fwRes.json()) as { frameworks: Array<{ id: string }> };
+    const fws = (await fwRes.json()) as {
+      frameworks: Array<{
+        id: string;
+        popularity?: { npmRank: number | null; method: string };
+      }>;
+      popularityMeta?: { rankedCount: number; totalCount: number; source: string };
+    };
     expect(fws.frameworks.length).toBe(28);
+    expect(fws.frameworks[0].id).toBe("vite-react");
+    expect(fws.frameworks[0].popularity?.npmRank).toBe(1);
+    expect(fws.popularityMeta?.rankedCount).toBe(26);
+    expect(fws.popularityMeta?.totalCount).toBe(28);
+    const hugo = fws.frameworks.find((f) => f.id === "hugo");
+    const fixture = fws.frameworks.find((f) => f.id === "wrangler-complex");
+    expect(hugo?.popularity?.npmRank).toBeNull();
+    expect(hugo?.popularity?.method).toBe("non-npm");
+    expect(fixture?.popularity?.npmRank).toBeNull();
+    expect(fixture?.popularity?.method).toBe("fixture");
   });
 
   it("ingests eval runs into D1 + R2, invalidates KV cache, and returns leaderboard", async () => {

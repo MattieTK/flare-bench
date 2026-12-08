@@ -189,6 +189,72 @@ export type CfRegistryStatus =
   | "rejected"
   | "unregistered";
 
+export interface NpmDependencyWeight {
+  pkg: string;
+  weight: number;
+}
+
+export type PopularityMethod =
+  | "direct-npm"
+  | "weighted-dependencies"
+  | "non-npm"
+  | "fixture";
+
+export type FrameworkNpmPopularitySpec =
+  | {
+      method: "direct-npm";
+      generatorPackage: string;
+      corePackage: string;
+      generatorIsDevDep?: boolean;
+    }
+  | {
+      method: "weighted-dependencies";
+      generatorPackage: string;
+      baselineGeneratorPackage: string;
+      dependencyWeights: NpmDependencyWeight[];
+      generatorIsDevDep?: boolean;
+    }
+  | {
+      method: "non-npm" | "fixture";
+      note: string;
+    };
+
+export interface NpmDependencyAttributionDetail {
+  pkg: string;
+  weight: number;
+  rawDownloads30d: number;
+  attributedDownloads30d: number;
+}
+
+export interface FrameworkPopularityMetrics {
+  method: PopularityMethod;
+  npmRank: number | null;
+  popularityScore: number | null;
+  tier: AudienceTier | null;
+  generatorPackage: string | null;
+  generatorIsDevDep: boolean;
+  generatorDownloads30d: number | null;
+  effectiveGeneratorDownloads30d: number | null;
+  corePackage: string | null;
+  coreDownloads30d: number | null;
+  coreScore: number | null;
+  generatorScore: number | null;
+  baselineGeneratorPackage?: string;
+  baselineGeneratorDownloads30d?: number;
+  generatorShareRatio?: number;
+  dependencyBreakdown?: NpmDependencyAttributionDetail[];
+  note?: string;
+  fetchedAt: string;
+  source: "live-npm" | "snapshot";
+}
+
+export interface FrameworkPopularityMeta {
+  fetchedAt: string;
+  source: "live-npm" | "snapshot";
+  rankedCount: number;
+  totalCount: number;
+}
+
 export interface FrameworkMigrationSpec {
   id: string;
   name: string;
@@ -197,6 +263,8 @@ export interface FrameworkMigrationSpec {
   audienceTier?: AudienceTier;
   audienceScore?: number;
   cfRegistryStatus?: CfRegistryStatus;
+  npmPopularitySpec?: FrameworkNpmPopularitySpec;
+  popularity?: FrameworkPopularityMetrics;
   generatorPackage: string;
   generatorCommand: string;
   installCommand?: string;

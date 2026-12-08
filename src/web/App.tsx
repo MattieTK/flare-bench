@@ -4,6 +4,7 @@ import type {
   EvalRunSummary,
   EvalTaskSpec,
   FrameworkMigrationSpec,
+  FrameworkPopularityMeta,
   LeaderboardRow,
   MigrationRunSummary,
 } from "@flare-bench/core";
@@ -20,6 +21,8 @@ export function App() {
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [tasks, setTasks] = useState<EvalTaskSpec[]>([]);
   const [frameworks, setFrameworks] = useState<FrameworkMigrationSpec[]>([]);
+  const [popularityMeta, setPopularityMeta] =
+    useState<FrameworkPopularityMeta | null>(null);
   const [leaderboard, setLeaderboard] = useState<LeaderboardRow[]>([]);
   const [evalRuns, setEvalRuns] = useState<EvalRunSummary[]>([]);
   const [migRuns, setMigRuns] = useState<MigrationRunSummary[]>([]);
@@ -33,7 +36,7 @@ export function App() {
       const [h, t, f, lb, er, mr, lm, rel] = await Promise.all([
         api.health().catch(() => null),
         api.tasks().catch(() => ({ tasks: [] })),
-        api.frameworks().catch(() => ({ frameworks: [] })),
+        api.frameworks().catch(() => ({ frameworks: [], popularityMeta: undefined })),
         api.leaderboard().catch(() => ({ leaderboard: [] })),
         api.listEvalRuns().catch(() => ({ runs: [] })),
         api.listMigrationRuns().catch(() => ({ runs: [] })),
@@ -43,6 +46,7 @@ export function App() {
       setHealth(h);
       setTasks(t.tasks);
       setFrameworks(f.frameworks);
+      setPopularityMeta(f.popularityMeta ?? null);
       setLeaderboard(lb.leaderboard);
       setEvalRuns(er.runs);
       setMigRuns(mr.runs);
@@ -164,6 +168,12 @@ export function App() {
         {(route.page === "migrations" || route.page === "migration-framework") && (
           <MigrationMatrix
             frameworks={frameworks}
+            popularityMeta={popularityMeta}
+            onRefreshPopularity={async () => {
+              const res = await api.refreshPopularity();
+              setFrameworks(res.frameworks);
+              setPopularityMeta(res.popularityMeta ?? null);
+            }}
             runs={migRuns}
             latestRun={latestMig}
             route={route}

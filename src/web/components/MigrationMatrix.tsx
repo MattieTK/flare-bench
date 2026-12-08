@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type {
   AudienceTier,
   FrameworkMigrationSpec,
+  FrameworkPopularityMeta,
   MigrationRunSummary,
   MigrationStageName,
 } from "@flare-bench/core";
@@ -12,7 +13,8 @@ import { InfoTooltip, type TooltipOutcomes } from "./InfoTooltip.tsx";
 import { MigrationFrameworkDetail } from "./MigrationFrameworkDetail.tsx";
 import { ShareLinkButton } from "./ShareButton.tsx";
 
-type MatrixFilter = "all" | AudienceTier | "cf-registry";
+type MatrixFilter = "all" | AudienceTier | "cf-registry" | "non-npm";
+type MatrixSort = "popularity" | "generator" | "core" | "status";
 
 const VALID_MATRIX_FILTERS = new Set<string>([
   "all",
@@ -22,14 +24,35 @@ const VALID_MATRIX_FILTERS = new Set<string>([
   "T4",
   "T5",
   "cf-registry",
+  "non-npm",
+]);
+
+const VALID_MATRIX_SORTS = new Set<string>([
+  "popularity",
+  "generator",
+  "core",
+  "status",
 ]);
 
 function parseMatrixFilter(raw?: string): MatrixFilter {
   return raw && VALID_MATRIX_FILTERS.has(raw) ? (raw as MatrixFilter) : "all";
 }
 
+function parseMatrixSort(raw?: string): MatrixSort {
+  return raw && VALID_MATRIX_SORTS.has(raw) ? (raw as MatrixSort) : "popularity";
+}
+
+function formatCompactDownloads(n: number): string {
+  if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e7 ? 1 : 2)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}k`;
+  return String(n);
+}
+
 interface MigrationMatrixProps {
   frameworks: FrameworkMigrationSpec[];
+  popularityMeta?: FrameworkPopularityMeta | null;
+  onRefreshPopularity?: () => Promise<void>;
   runs: MigrationRunSummary[];
   latestRun: MigrationRunSummary | null;
   route: AppRoute;
@@ -139,6 +162,8 @@ const STAGES: Array<{
 
 export function MigrationMatrix({
   frameworks,
+  popularityMeta,
+  onRefreshPopularity,
   runs,
   latestRun,
   route,
@@ -155,12 +180,15 @@ export function MigrationMatrix({
   const selectedRunId = urlRunId || latestRun?.id || runs[0]?.id || "";
   const filter: MatrixFilter =
     route.page === "migrations" ? parseMatrixFilter(route.tier) : "all";
+  const sortBy: MatrixSort =
+    route.page === "migrations" ? parseMatrixSort(route.sort) : "popularity";
   const selectedFrameworkId =
     route.page === "migration-framework" ? route.frameworkId : null;
 
   const [runDetail, setRunDetail] = useState<MigrationRunSummary | null>(
     latestRun,
   );
+  const [refreshingPop, setRefreshingPop] = useState(false);
 
   useEffect(() => {
     if (!selectedRunId) return;
@@ -183,21 +211,62 @@ export function MigrationMatrix({
     };
   }, [selectedRunId, latestRun]);
 
-  const resultsById = new Map(
-    (runDetail?.results ?? []).map((r) => [r.frameworkId, r]),
+  const resultsById = useMemo(
+    () => new Map((runDetail?.results ?? []).map((r) => [r.frameworkId, r])),
+    [runDetail],
   );
 
   const visibleFrameworks = useMemo(() => {
-    if (filter === "all") return frameworks;
-    if (filter === "cf-registry") {
-      return frameworks.filter(
-        (f) =>
+    const filtered = frameworks.filter((f) => {
+      if (filter === "all") return true;
+      if (filter === "cf-registry") {
+        return (
           f.cfRegistryStatus !== undefined &&
-          f.cfRegistryStatus !== "unregistered",
-      );
-    }
-    return frameworks.filter((f) => f.audienceTier === filter);
-  }, [frameworks, filter]);
+          f.cfRegistryStatus !== "unregistered"
+        );
+      }
+      if (filter === "non-npm") {
+        return (
+          f.popularity?.method === "non-npm" ||
+          f.popularity?.method === "fixture" ||
+          !f.audienceTier
+        );
+      }
+      return f.audienceTier === filter;
+    });
+
+    const rankNum = (fw: FrameworkMigrationSpec) =>
+      fw.popularity?.npmRank ??
+      (fw.popularity?.method === "non-npm" ? 10_000 : 20_000);
+
+    return [...filtered].sort((a, b) => {
+      if (sortBy === "generator") {
+        const ga = a.popularity?.effectiveGeneratorDownloads30d ?? -1;
+        const gb = b.popularity?.effectiveGeneratorDownloads30d ?? -1;
+        if (gb !== ga) return gb - ga;
+        return rankNum(a) - rankNum(b);
+      }
+      if (sortBy === "core") {
+        const ca = a.popularity?.coreDownloads30d ?? -1;
+        const cb = b.popularity?.coreDownloads30d ?? -1;
+        if (cb !== ca) return cb - ca;
+        return rankNum(a) - rankNum(b);
+      }
+      if (sortBy === "status") {
+        const weight = (fw: FrameworkMigrationSpec) => {
+          const st = resultsById.get(fw.id)?.status;
+          if (st === "pass") return 0;
+          if (st === "partial") return 1;
+          if (st === "fail") return 2;
+          return 3;
+        };
+        const d = weight(a) - weight(b);
+        if (d !== 0) return d;
+        return rankNum(a) - rankNum(b);
+      }
+      return rankNum(a) - rankNum(b);
+    });
+  }, [frameworks, filter, sortBy, resultsById]);
 
   const selectedSpec = selectedFrameworkId
     ? frameworks.find((f) => f.id === selectedFrameworkId) ?? null
@@ -293,6 +362,10 @@ export function MigrationMatrix({
       label: `T5 (${frameworks.filter((f) => f.audienceTier === "T5").length})`,
     },
     {
+      key: "non-npm",
+      label: `Non-npm (${frameworks.filter((f) => f.popularity?.method === "non-npm" || f.popularity?.method === "fixture" || !f.audienceTier).length})`,
+    },
+    {
       key: "cf-registry",
       label: `In cf registry (${frameworks.filter((f) => f.cfRegistryStatus !== undefined && f.cfRegistryStatus !== "unregistered").length})`,
     },
@@ -302,8 +375,19 @@ export function MigrationMatrix({
     page: "migrations",
     ...(selectedRunId ? { runId: selectedRunId } : {}),
     ...(filter !== "all" ? { tier: filter } : {}),
+    ...(sortBy !== "popularity" ? { sort: sortBy } : {}),
     hash: route.hash,
   });
+
+  const handleRefreshPopularity = async () => {
+    if (!onRefreshPopularity) return;
+    setRefreshingPop(true);
+    try {
+      await onRefreshPopularity();
+    } finally {
+      setRefreshingPop(false);
+    }
+  };
 
   return (
     <div className="card">
@@ -314,12 +398,34 @@ export function MigrationMatrix({
             <code className="inline-code">cf</code> Migration Matrix
           </h3>
           <div className="card-sub">
-            Click any framework row to open full stage terminal output, recorded
-            Container DO logs, transfer audit &amp; R2 artifacts. Hover any{" "}
-            <code className="mono">?</code> badge for stage criteria.
+            Sorted by 30-day npm downloads (60% core/weighted deps + 40% greenfield generator CLI). Hover{" "}
+            <code className="mono">?</code> for methodology &amp; stage criteria.
           </div>
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <select
+            aria-label="Sort frameworks"
+            value={sortBy}
+            onChange={(e) => {
+              const nextSort = parseMatrixSort(e.target.value);
+              navigate(
+                {
+                  page: "migrations",
+                  ...(urlRunId ? { runId: urlRunId } : {}),
+                  ...(filter !== "all" ? { tier: filter } : {}),
+                  ...(nextSort !== "popularity" ? { sort: nextSort } : {}),
+                  hash: route.hash,
+                },
+                { replace: true },
+              );
+            }}
+            style={{ width: "auto" }}
+          >
+            <option value="popularity">Sort: npm Popularity</option>
+            <option value="generator">Sort: Generator 30d DLs</option>
+            <option value="core">Sort: Core / Attr 30d DLs</option>
+            <option value="status">Sort: Migration Status</option>
+          </select>
           {runs.length > 0 && (
             <select
               value={selectedRunId}
@@ -329,12 +435,13 @@ export function MigrationMatrix({
                     page: "migrations",
                     runId: e.target.value || undefined,
                     ...(filter !== "all" ? { tier: filter } : {}),
+                    ...(sortBy !== "popularity" ? { sort: sortBy } : {}),
                     hash: route.hash,
                   },
                   { replace: true },
                 );
               }}
-              style={{ width: 310 }}
+              style={{ width: 290 }}
             >
               {runs.map((r) => (
                 <option key={r.id} value={r.id}>
@@ -342,6 +449,24 @@ export function MigrationMatrix({
                 </option>
               ))}
             </select>
+          )}
+          {popularityMeta && (
+            <span
+              className="chip mono"
+              title={`Fetched ${popularityMeta.fetchedAt} (${popularityMeta.rankedCount}/${popularityMeta.totalCount} npm-ranked)`}
+            >
+              npm 30d · {popularityMeta.source === "live-npm" ? "live" : "snapshot"}
+            </span>
+          )}
+          {onRefreshPopularity && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={handleRefreshPopularity}
+              disabled={refreshingPop}
+            >
+              {refreshingPop ? "Refreshing npm..." : "Refresh npm"}
+            </button>
           )}
           <ShareLinkButton url={shareUrl} label="Share View" />
         </div>
@@ -359,6 +484,7 @@ export function MigrationMatrix({
                   page: "migrations",
                   ...(urlRunId ? { runId: urlRunId } : {}),
                   ...(opt.key !== "all" ? { tier: opt.key } : {}),
+                  ...(sortBy !== "popularity" ? { sort: sortBy } : {}),
                   hash: "",
                 },
                 { replace: true },
@@ -377,9 +503,9 @@ export function MigrationMatrix({
               <th>Framework</th>
               <th>
                 <InfoTooltip
-                  label="Tier"
-                  title="Framework Audience Scale (T1–T5)"
-                  description="0–100 Audience Index combining 50% core framework 30d npm downloads, 30% greenfield generator CLI downloads, and 20% GitHub stars. T1 (80+ Ubiquitous) · T2 (65–79.9 Mainstream) · T3 (50–64.9 Specialist) · T4 (35–49.9 Challenger) · T5 (<35 Emerging)."
+                  label="npm Rank & Score"
+                  title="30-Day npm Downloads Popularity Scale (T1–T5)"
+                  description="Pure npm popularity score (0–100): 60% Core Runtime 30d downloads + 40% Greenfield Generator 30d downloads (devDependency CLIs discounted 25× for CI installs). Composite stacks like Create T3 App use generator downloads + proportional weighted dependency share vs `create-next-app` (`next`, `@trpc/server`, `@t3-oss/env-nextjs`, `tailwindcss`). Non-npm (`hugo`) and fixtures are unranked."
                 />
               </th>
               <th>Mode</th>
@@ -447,6 +573,7 @@ export function MigrationMatrix({
                 hash: "",
               };
               const detailLink = linkProps(detailRoute);
+              const pop = fw.popularity;
 
               return (
                 <tr
@@ -459,22 +586,36 @@ export function MigrationMatrix({
                     <div className="card-sub mono">{fw.generatorPackage}</div>
                   </td>
                   <td className="mono" style={{ whiteSpace: "nowrap" }}>
-                    {fw.audienceTier ? (
-                      <span
-                        className="chip"
-                        title={
-                          fw.cfRegistryStatus
-                            ? `cf registry: ${fw.cfRegistryStatus}`
-                            : undefined
-                        }
-                      >
-                        {fw.audienceTier}
-                        {fw.audienceScore !== undefined
-                          ? ` · ${fw.audienceScore.toFixed(1)}`
-                          : ""}
+                    {pop?.npmRank != null && pop.popularityScore != null ? (
+                      <>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                          <strong>#{pop.npmRank}</strong>
+                          <span
+                            className="chip"
+                            title={
+                              fw.cfRegistryStatus
+                                ? `cf registry: ${fw.cfRegistryStatus}${pop.note ? ` · ${pop.note}` : ""}`
+                                : pop.note
+                            }
+                          >
+                            {pop.tier} · {pop.popularityScore.toFixed(1)}
+                          </span>
+                        </div>
+                        <div className="card-sub mono" style={{ fontSize: 10.5 }}>
+                          Gen {formatCompactDownloads(pop.effectiveGeneratorDownloads30d ?? 0)}
+                          {pop.generatorIsDevDep ? "*" : ""} ·{" "}
+                          {pop.method === "weighted-dependencies" ? "Attr" : "Core"}{" "}
+                          {formatCompactDownloads(pop.coreDownloads30d ?? 0)}
+                        </div>
+                      </>
+                    ) : pop?.method === "non-npm" ? (
+                      <span className="chip" title={pop.note}>
+                        Non-npm (Go)
                       </span>
                     ) : (
-                      <span className="chip">fixture</span>
+                      <span className="chip" title={pop?.note}>
+                        Fixture
+                      </span>
                     )}
                   </td>
                   <td>

@@ -22,6 +22,7 @@ import { BenchmarkRunnerDO } from "./container-do.ts";
 import { runDynamicWorkerProbe } from "./dynamic-probe.ts";
 import type { Env } from "./env.ts";
 import { checkForCfRelease } from "./release-watch.ts";
+import { getRankedFrameworksWithPopularity } from "./npm-popularity.ts";
 import { EvalRunWorkflow, MigrationMatrixWorkflow } from "./workflows.ts";
 
 export { BenchmarkRunnerDO, EvalRunWorkflow, MigrationMatrixWorkflow };
@@ -48,8 +49,16 @@ app.get("/api/tasks", (c) => {
   return c.json({ tasks: EVAL_TASKS });
 });
 
-app.get("/api/frameworks", (c) => {
-  return c.json({ frameworks: FRAMEWORK_SPECS });
+app.get("/api/frameworks", async (c) => {
+  const payload = await getRankedFrameworksWithPopularity(c.env);
+  return c.json(payload);
+});
+
+app.post("/api/frameworks/refresh-popularity", async (c) => {
+  const payload = await getRankedFrameworksWithPopularity(c.env, {
+    forceRefresh: true,
+  });
+  return c.json(payload);
 });
 
 app.get("/api/leaderboard", async (c) => {
@@ -401,16 +410,21 @@ export default {
     if (controller.cron === "0 4 * * *") {
       const runId = `mig-cron-${Date.now()}`;
       ctx.waitUntil(
-        env.MIGRATION_WORKFLOW.create({
-          id: runId,
-          params: {
-            runId,
-            frameworkIds: FRAMEWORK_SPECS.map((f) => f.id),
-            triggeredBy: "cron-daily",
-            refreshCfLatest: true,
-            retryFailedCount: 1,
-          },
-        }),
+        Promise.all([
+          getRankedFrameworksWithPopularity(env, { forceRefresh: true }).catch(
+            () => undefined,
+          ),
+          env.MIGRATION_WORKFLOW.create({
+            id: runId,
+            params: {
+              runId,
+              frameworkIds: FRAMEWORK_SPECS.map((f) => f.id),
+              triggeredBy: "cron-daily",
+              refreshCfLatest: true,
+              retryFailedCount: 1,
+            },
+          }),
+        ]),
       );
       return;
     }

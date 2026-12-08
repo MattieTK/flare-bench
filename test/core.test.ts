@@ -3,7 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  DEV_DEP_CLI_DISCOUNT,
   FRAMEWORK_SPECS,
+  NPM_DOWNLOADS_SNAPSHOT,
   computeFrontierScore,
   estimateCostPer1MOps,
   getEvalTaskById,
@@ -220,7 +222,7 @@ describe("@flare-bench/migration-bench auditor & reporting", () => {
     }
   });
 
-  it("includes 28 unique frameworks with Batch A/B additions and Audience Tiers", () => {
+  it("includes 28 unique frameworks ranked by npm downloads with T3 weighted dependency attribution", () => {
     expect(FRAMEWORK_SPECS).toHaveLength(28);
     const ids = new Set(FRAMEWORK_SPECS.map((f) => f.id));
     expect(ids.size).toBe(28);
@@ -246,11 +248,58 @@ describe("@flare-bench/migration-bench auditor & reporting", () => {
     }
 
     const validTiers = new Set(["T1", "T2", "T3", "T4", "T5"]);
-    for (const fw of FRAMEWORK_SPECS) {
-      if (fw.generatorPackage.startsWith("fixture:")) continue;
+    const ranked = FRAMEWORK_SPECS.filter(
+      (fw) => fw.popularity?.npmRank !== null && fw.popularity?.npmRank !== undefined,
+    );
+    expect(ranked).toHaveLength(26);
+    expect(ranked[0].id).toBe("vite-react");
+
+    for (let i = 0; i < ranked.length; i++) {
+      const fw = ranked[i];
+      expect(fw.popularity?.npmRank).toBe(i + 1);
       expect(validTiers.has(fw.audienceTier ?? "")).toBe(true);
       expect(typeof fw.audienceScore).toBe("number");
       expect(fw.audienceScore).toBeGreaterThan(0);
+      if (i > 0) {
+        expect(ranked[i - 1].popularity?.popularityScore ?? 0).toBeGreaterThanOrEqual(
+          fw.popularity?.popularityScore ?? 0,
+        );
+      }
+    }
+
+    const hugo = getFrameworkSpecById("hugo")!;
+    expect(hugo.popularity?.method).toBe("non-npm");
+    expect(hugo.popularity?.npmRank).toBeNull();
+    expect(hugo.popularity?.popularityScore).toBeNull();
+
+    const fixture = getFrameworkSpecById("wrangler-complex")!;
+    expect(fixture.popularity?.method).toBe("fixture");
+    expect(fixture.popularity?.npmRank).toBeNull();
+    expect(fixture.popularity?.popularityScore).toBeNull();
+
+    const t3 = getFrameworkSpecById("t3-app")!;
+    expect(t3.popularity?.method).toBe("weighted-dependencies");
+    expect(t3.popularity?.baselineGeneratorPackage).toBe("create-next-app");
+    const weightsSum = (t3.popularity?.dependencyBreakdown ?? []).reduce(
+      (s, row) => s + row.weight,
+      0,
+    );
+    expect(weightsSum).toBeCloseTo(1.0, 6);
+    const attributedSum = (t3.popularity?.dependencyBreakdown ?? []).reduce(
+      (s, row) => s + row.attributedDownloads30d,
+      0,
+    );
+    expect(t3.popularity?.coreDownloads30d).toBe(attributedSum);
+    expect(t3.popularity?.coreDownloads30d ?? 0).toBeLessThan(
+      NPM_DOWNLOADS_SNAPSHOT["@trpc/server"],
+    );
+
+    for (const devId of ["angular", "vitepress", "honox"]) {
+      const spec = getFrameworkSpecById(devId)!;
+      expect(spec.popularity?.generatorIsDevDep).toBe(true);
+      expect(spec.popularity?.effectiveGeneratorDownloads30d).toBe(
+        Math.round((spec.popularity?.generatorDownloads30d ?? 0) / DEV_DEP_CLI_DISCOUNT),
+      );
     }
   });
 
@@ -555,16 +604,17 @@ describe("web URL path routing and hash codec", () => {
 
     const migRoute = parseAppUrl(
       "/migrations",
-      "?run=mig-1&tier=T2",
+      "?run=mig-1&tier=T2&sort=generator",
       "",
     );
     expect(migRoute).toEqual({
       page: "migrations",
       runId: "mig-1",
       tier: "T2",
+      sort: "generator",
       hash: "",
     });
-    expect(buildAppUrl(migRoute)).toBe("/migrations?run=mig-1&tier=T2");
+    expect(buildAppUrl(migRoute)).toBe("/migrations?run=mig-1&tier=T2&sort=generator");
 
     const fwRoute = parseAppUrl(
       "/migrations/my%20fw/",

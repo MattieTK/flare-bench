@@ -1,14 +1,22 @@
+import {
+  NPM_DOWNLOADS_SNAPSHOT,
+  NPM_DOWNLOADS_SNAPSHOT_AT,
+  rankFrameworksByNpmPopularity,
+} from "./popularity.ts";
 import type { FrameworkMigrationSpec } from "./types.ts";
 
-export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
+export const RAW_FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
   {
     id: "vite-react",
     name: "Vite React TS",
     category: "frontend",
     migrationMode: "autoconfig",
-    audienceTier: "T1",
-    audienceScore: 97.5,
     cfRegistryStatus: "supported",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "create-vite",
+      corePackage: "vite",
+    },
     generatorPackage: "create-vite",
     generatorCommand:
       "npm create vite@latest app -- --template react-ts --no-interactive",
@@ -25,9 +33,12 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "Next.js (App Router)",
     category: "fullstack",
     migrationMode: "autoconfig",
-    audienceTier: "T1",
-    audienceScore: 92.1,
     cfRegistryStatus: "supported",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "create-next-app",
+      corePackage: "next",
+    },
     generatorPackage: "create-next-app",
     generatorCommand:
       'npx -y create-next-app@latest app --ts --tailwind --app --eslint --no-src-dir --import-alias "@/*" --use-npm --yes',
@@ -43,9 +54,13 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "Angular",
     category: "frontend",
     migrationMode: "autoconfig",
-    audienceTier: "T2",
-    audienceScore: 79.0,
     cfRegistryStatus: "unsupported",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "@angular/cli",
+      corePackage: "@angular/core",
+      generatorIsDevDep: true,
+    },
     generatorPackage: "@angular/cli",
     generatorCommand:
       "npx -y @angular/cli@latest new app --routing=true --style=css --skip-tests=true --skip-git=true --defaults",
@@ -61,9 +76,12 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "Vue 3 (create-vue)",
     category: "frontend",
     migrationMode: "autoconfig",
-    audienceTier: "T2",
-    audienceScore: 76.6,
     cfRegistryStatus: "supported",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "create-vue",
+      corePackage: "vue",
+    },
     generatorPackage: "create-vue",
     generatorCommand: "npm create vue@latest app -- --default",
     installCommand: "npm install",
@@ -79,9 +97,12 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "Expo / Expo Router",
     category: "frontend",
     migrationMode: "autoconfig",
-    audienceTier: "T2",
-    audienceScore: 76.4,
     cfRegistryStatus: "unregistered",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "create-expo-app",
+      corePackage: "expo",
+    },
     generatorPackage: "create-expo-app",
     generatorCommand:
       "npx -y create-expo-app@latest app --yes --template default --no-agents-md",
@@ -97,9 +118,12 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "Astro",
     category: "fullstack",
     migrationMode: "autoconfig",
-    audienceTier: "T2",
-    audienceScore: 75.9,
     cfRegistryStatus: "supported",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "create-astro",
+      corePackage: "astro",
+    },
     generatorPackage: "create-astro",
     generatorCommand:
       "npm create astro@latest app -- --template minimal --install --no-git --yes",
@@ -115,9 +139,11 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "Hugo",
     category: "docs-ssg",
     migrationMode: "autoconfig",
-    audienceTier: "T2",
-    audienceScore: 75.6,
     cfRegistryStatus: "supported",
+    npmPopularitySpec: {
+      method: "non-npm",
+      note: "Go binary (non-npm) — excluded from npm download ranking",
+    },
     generatorPackage: "binary:hugo",
     generatorCommand:
       'hugo new site app && mkdir -p app/layouts && printf \'<!doctype html><html><body><h1>{{ .Site.Title }}</h1></body></html>\\n\' > app/layouts/index.html',
@@ -134,9 +160,12 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "React Router v7",
     category: "fullstack",
     migrationMode: "autoconfig",
-    audienceTier: "T2",
-    audienceScore: 74.9,
     cfRegistryStatus: "supported",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "create-react-router",
+      corePackage: "react-router",
+    },
     generatorPackage: "create-react-router",
     generatorCommand:
       "npx -y create-react-router@latest app --template remix-run/react-router-templates/default --yes --no-git-init --install",
@@ -152,9 +181,12 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "Hono (Cloudflare Workers)",
     category: "fullstack",
     migrationMode: "autoconfig",
-    audienceTier: "T2",
-    audienceScore: 70.9,
     cfRegistryStatus: "supported",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "create-hono",
+      corePackage: "hono",
+    },
     generatorPackage: "create-hono",
     generatorCommand:
       "npm create hono@latest app -- --template cloudflare-workers --pm npm --install",
@@ -171,9 +203,12 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "TanStack Start",
     category: "fullstack",
     migrationMode: "autoconfig",
-    audienceTier: "T2",
-    audienceScore: 69.0,
     cfRegistryStatus: "supported",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "@tanstack/cli",
+      corePackage: "@tanstack/react-start",
+    },
     generatorPackage: "@tanstack/cli",
     generatorCommand:
       "npx -y @tanstack/cli@latest create app -y --no-git --package-manager npm",
@@ -189,9 +224,12 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "SvelteKit",
     category: "fullstack",
     migrationMode: "autoconfig",
-    audienceTier: "T2",
-    audienceScore: 68.3,
     cfRegistryStatus: "unsupported",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "sv",
+      corePackage: "@sveltejs/kit",
+    },
     generatorPackage: "sv",
     generatorCommand:
       "npx -y sv@latest create app --template minimal --types ts --no-add-ons --install npm",
@@ -207,9 +245,12 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "Nuxt",
     category: "fullstack",
     migrationMode: "autoconfig",
-    audienceTier: "T2",
-    audienceScore: 67.1,
     cfRegistryStatus: "supported",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "create-nuxt",
+      corePackage: "nuxt",
+    },
     generatorPackage: "nuxi",
     generatorCommand:
       "npx -y nuxi@latest init app --template minimal --packageManager npm --no-gitInit --no-modules --install",
@@ -225,9 +266,12 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "Cloudflare C3 (Workers)",
     category: "wrangler-migration",
     migrationMode: "wrangler-migrate",
-    audienceTier: "T2",
-    audienceScore: 65.3,
     cfRegistryStatus: "supported",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "create-cloudflare",
+      corePackage: "wrangler",
+    },
     generatorPackage: "create-cloudflare",
     generatorCommand:
       "npx -y create-cloudflare@latest app --type hello-world --lang ts --no-deploy --no-git --no-agents",
@@ -236,16 +280,21 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     smokePaths: ["/"],
     smokeContentMarkers: ["Hello"],
     supportsSsr: true,
-    notes: "Official Cloudflare C3 hello-world TypeScript template migrated via cf migrate",
+    notes:
+      "Official Cloudflare C3 hello-world TypeScript template migrated via cf migrate",
   },
   {
     id: "vitepress",
     name: "VitePress",
     category: "docs-ssg",
     migrationMode: "autoconfig",
-    audienceTier: "T3",
-    audienceScore: 61.9,
     cfRegistryStatus: "unregistered",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "vitepress",
+      corePackage: "vitepress",
+      generatorIsDevDep: true,
+    },
     generatorPackage: "vitepress",
     generatorCommand:
       'mkdir -p app && cd app && npm init -y && npm pkg set type=module && npm install -D vitepress@latest && node --input-type=module -e \'import { scaffold } from "vitepress"; scaffold({ root: "docs", title: "VitePress App", description: "VitePress docs", theme: "default theme", useTs: true, injectNpmScripts: true });\'',
@@ -261,9 +310,12 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "Docusaurus",
     category: "docs-ssg",
     migrationMode: "autoconfig",
-    audienceTier: "T3",
-    audienceScore: 60.3,
     cfRegistryStatus: "unregistered",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "create-docusaurus",
+      corePackage: "@docusaurus/core",
+    },
     generatorPackage: "create-docusaurus",
     generatorCommand:
       "npx -y create-docusaurus@latest app classic --typescript --package-manager npm",
@@ -279,9 +331,12 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "Mastra (AI)",
     category: "ai-cms",
     migrationMode: "autoconfig",
-    audienceTier: "T3",
-    audienceScore: 59.3,
     cfRegistryStatus: "unregistered",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "create-mastra",
+      corePackage: "@mastra/core",
+    },
     generatorPackage: "create-mastra",
     generatorCommand:
       "npx -y create-mastra@latest app --empty --no-skills --no-git --timeout 180000",
@@ -297,9 +352,12 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "Payload CMS (CF D1)",
     category: "ai-cms",
     migrationMode: "wrangler-migrate",
-    audienceTier: "T3",
-    audienceScore: 58.6,
     cfRegistryStatus: "unregistered",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "create-payload-app",
+      corePackage: "payload",
+    },
     generatorPackage: "create-payload-app",
     generatorCommand:
       "npx -y create-payload-app@latest --name app --template with-cloudflare-d1 --db-accept-recommended --no-agent --no-git --use-npm",
@@ -315,9 +373,18 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "Create T3 App",
     category: "fullstack",
     migrationMode: "autoconfig",
-    audienceTier: "T3",
-    audienceScore: 56.9,
     cfRegistryStatus: "unregistered",
+    npmPopularitySpec: {
+      method: "weighted-dependencies",
+      generatorPackage: "create-t3-app",
+      baselineGeneratorPackage: "create-next-app",
+      dependencyWeights: [
+        { pkg: "next", weight: 0.4 },
+        { pkg: "@trpc/server", weight: 0.3 },
+        { pkg: "@t3-oss/env-nextjs", weight: 0.2 },
+        { pkg: "tailwindcss", weight: 0.1 },
+      ],
+    },
     generatorPackage: "create-t3-app",
     generatorCommand:
       "npx -y create-t3-app@latest app --CI --trpc --tailwind --appRouter --noGit",
@@ -326,16 +393,20 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     smokePaths: ["/"],
     smokeContentMarkers: ["<html"],
     supportsSsr: true,
-    notes: "T3 Stack (Next.js App Router + tRPC + Tailwind) stress-testing cf vinext autoconfig",
+    notes:
+      "T3 Stack (Next.js App Router + tRPC + Tailwind) stress-testing cf vinext autoconfig",
   },
   {
     id: "fumadocs",
     name: "Fumadocs",
     category: "docs-ssg",
     migrationMode: "autoconfig",
-    audienceTier: "T3",
-    audienceScore: 53.1,
     cfRegistryStatus: "unregistered",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "create-fumadocs-app",
+      corePackage: "fumadocs-core",
+    },
     generatorPackage: "create-fumadocs-app",
     generatorCommand:
       "npx -y create-fumadocs-app@latest app --template +next+fuma-docs-mdx --pm npm --install --no-git --yes",
@@ -351,9 +422,12 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "Rsbuild",
     category: "frontend",
     migrationMode: "autoconfig",
-    audienceTier: "T3",
-    audienceScore: 51.3,
     cfRegistryStatus: "unregistered",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "create-rsbuild",
+      corePackage: "@rsbuild/core",
+    },
     generatorPackage: "create-rsbuild",
     generatorCommand:
       "npx -y create-rsbuild@latest app --template react-ts --no-git",
@@ -370,9 +444,12 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "Qwik",
     category: "fullstack",
     migrationMode: "autoconfig",
-    audienceTier: "T4",
-    audienceScore: 37.4,
     cfRegistryStatus: "unsupported",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "create-qwik",
+      corePackage: "@builder.io/qwik",
+    },
     generatorPackage: "create-qwik",
     generatorCommand: "npx -y create-qwik@latest empty app -f -i",
     expectedAdapter: "@builder.io/qwik-city",
@@ -387,9 +464,12 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "SolidStart",
     category: "fullstack",
     migrationMode: "autoconfig",
-    audienceTier: "T4",
-    audienceScore: 36.7,
     cfRegistryStatus: "supported",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "create-solid",
+      corePackage: "@solidjs/start",
+    },
     generatorPackage: "create-solid",
     generatorCommand:
       "npx -y create-solid@latest -p app -s --v2 -t basic --ts",
@@ -406,9 +486,12 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "Vike",
     category: "fullstack",
     migrationMode: "autoconfig",
-    audienceTier: "T5",
-    audienceScore: 33.3,
     cfRegistryStatus: "unsupported",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "create-vike",
+      corePackage: "vike",
+    },
     generatorPackage: "create-vike",
     generatorCommand: "npx -y create-vike@latest --react --skip-git --force app",
     installCommand: "npm install",
@@ -425,9 +508,12 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "Shopify Hydrogen",
     category: "fullstack",
     migrationMode: "autoconfig",
-    audienceTier: "T5",
-    audienceScore: 30.6,
     cfRegistryStatus: "unsupported",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "@shopify/create-hydrogen",
+      corePackage: "@shopify/hydrogen",
+    },
     generatorPackage: "@shopify/create-hydrogen",
     generatorCommand:
       "npx -y @shopify/create-hydrogen@latest --quickstart --path app --language ts --no-git --no-shortcut --package-manager npm",
@@ -444,9 +530,12 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "AnalogJS",
     category: "fullstack",
     migrationMode: "autoconfig",
-    audienceTier: "T5",
-    audienceScore: 29.9,
     cfRegistryStatus: "unsupported",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "create-analog",
+      corePackage: "@analogjs/platform",
+    },
     generatorPackage: "create-analog",
     generatorCommand:
       "npm create analog@latest app -- --template latest --server nitro --skipTailwind true",
@@ -463,9 +552,12 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "Waku",
     category: "fullstack",
     migrationMode: "autoconfig",
-    audienceTier: "T5",
-    audienceScore: 28.7,
     cfRegistryStatus: "unsupported",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "create-waku",
+      corePackage: "waku",
+    },
     generatorPackage: "create-waku",
     generatorCommand:
       "npx -y create-waku@latest --project-name app --template 01_basic",
@@ -482,9 +574,13 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     name: "HonoX",
     category: "fullstack",
     migrationMode: "autoconfig",
-    audienceTier: "T5",
-    audienceScore: 17.6,
     cfRegistryStatus: "rejected",
+    npmPopularitySpec: {
+      method: "direct-npm",
+      generatorPackage: "honox",
+      corePackage: "honox",
+      generatorIsDevDep: true,
+    },
     generatorPackage: "create-hono",
     generatorCommand:
       "npm create hono@latest app -- --template x-basic --pm npm --install",
@@ -502,6 +598,10 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
     category: "wrangler-migration",
     migrationMode: "wrangler-migrate",
     cfRegistryStatus: "supported",
+    npmPopularitySpec: {
+      method: "fixture",
+      note: "Synthetic multi-primitive fixture — excluded from npm download ranking",
+    },
     generatorPackage: "fixture:wrangler-complex",
     generatorCommand: "fixture:wrangler-complex",
     installCommand: "npm install",
@@ -514,6 +614,12 @@ export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] = [
       "Stress-tests cf migrate on wrangler.jsonc with D1, R2, KV, DO SQLite, Queues, Workflows, Cron & staging env",
   },
 ];
+
+export const FRAMEWORK_SPECS: FrameworkMigrationSpec[] =
+  rankFrameworksByNpmPopularity(RAW_FRAMEWORK_SPECS, NPM_DOWNLOADS_SNAPSHOT, {
+    fetchedAt: NPM_DOWNLOADS_SNAPSHOT_AT,
+    source: "snapshot",
+  }).frameworks;
 
 export function getFrameworkSpecById(
   id: string,
