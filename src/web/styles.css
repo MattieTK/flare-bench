@@ -452,3 +452,216 @@ textarea {
   background: var(--rose-soft);
   color: var(--rose);
 }
+
+.tooltip-anchor {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  vertical-align: middle;
+}
+
+.help-badge {
+  display: inline-grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(148, 163, 184, 0.1);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: help;
+  text-transform: none;
+  transition: all 0.12s ease;
+}
+
+.help-badge:hover,
+.help-badge:focus-visible {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  outline: none;
+}
+
+.tooltip-popover {
+  position: fixed;
+  z-index: 1000;
+  width: 330px;
+  background: #0d121d;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  padding: 12px 13px;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.65);
+  text-align: left;
+  text-transform: none;
+  letter-spacing: normal;
+  font-weight: 400;
+  color: var(--text);
+  pointer-events: none;
+}
+
+.tooltip-popover.flipped {
+  transform: translateY(-100%);
+}
+
+.tooltip-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  margin-bottom: 4px;
+}
+
+.tooltip-cmd {
+  font-size: 11px;
+  color: var(--accent);
+  background: rgba(243, 128, 32, 0.1);
+  border: 1px solid rgba(243, 128, 32, 0.25);
+  border-radius: 5px;
+  padding: 3px 7px;
+  margin-bottom: 7px;
+  word-break: break-word;
+}
+
+.tooltip-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.45;
+  margin-bottom: 8px;
+}
+
+.tooltip-outcomes {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.tooltip-outcome {
+  display: grid;
+  grid-template-columns: 44px 1fr;
+  align-items: start;
+  gap: 7px;
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.38;
+}
+
+.subtab-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 10px;
+  margin-bottom: 14px;
+}
+
+.subtab-btn {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.subtab-btn:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.subtab-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: rgba(243, 128, 32, 0.4);
+  font-weight: 600;
+}
+
+.detail-banner {
+  border-radius: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+}
+
+.detail-banner.fail {
+  border-color: rgba(244, 63, 94, 0.45);
+  background: rgba(244, 63, 94, 0.08);
+}
+
+.detail-banner.partial {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.task-card-interactive {
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease, background 0.15s ease;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.task-card-interactive:hover {
+  border-color: rgba(243, 128, 32, 0.55);
+  background: #141b29;
+  transform: translateY(-1px);
+}
+
+.arch-svg-wrap {
+  background: #07090d;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 12px;
+  overflow-x: auto;
+}
+
+.stage-accordion {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.stage-accordion-head {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  padding: 11px 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+  text-align: left;
+  font-family: var(--font-sans);
+}
+
+.stage-accordion-head:hover {
+  background: var(--bg-hover);
+}
+
+.stage-accordion-body {
+  padding: 0 14px 14px;
+  border-top: 1px solid var(--border);
+}
+
+.method-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 1024px) {
+  .method-grid {
+    grid-template-columns: 1fr;
+  }
+}

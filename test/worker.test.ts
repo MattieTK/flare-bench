@@ -222,6 +222,29 @@ describe("flare-bench Cloudflare Worker integration", () => {
     expect(latest.run?.results?.[0].firstAttemptFailureClass).toBe(
       "runtime_smoke_failed",
     );
+
+    const fwLogsRes = await exports.default.fetch(
+      "https://flare-bench.test/api/migrate/runs/mig-vitest-1/frameworks/tanstack-start/logs",
+    );
+    expect(fwLogsRes.status).toBe(200);
+    const fwLogs = (await fwLogsRes.json()) as {
+      runId: string;
+      frameworkId: string;
+      totalAttempts: number;
+      canonicalArtifactKey: string | null;
+      attempts: Array<{ attempt: number; doName: string; logs: unknown[] }>;
+    };
+    expect(fwLogs.runId).toBe("mig-vitest-1");
+    expect(fwLogs.frameworkId).toBe("tanstack-start");
+    expect(fwLogs.totalAttempts).toBe(2);
+    expect(fwLogs.canonicalArtifactKey).toBe(
+      "migrate/mig-vitest-1/tanstack-start.json",
+    );
+    expect(fwLogs.attempts).toHaveLength(2);
+    expect(fwLogs.attempts[0].doName).toBe("mig-vitest-1-tanstack-start");
+    expect(fwLogs.attempts[1].doName).toBe(
+      "mig-vitest-1-tanstack-start-attempt-2",
+    );
   });
 
   it("detects and deduplicates cf CLI releases via release hook and lists them", async () => {

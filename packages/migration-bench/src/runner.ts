@@ -403,8 +403,29 @@ async function runSmokeTest(
   };
 }
 
-function snippet(text: string, max = 1200): string {
-  const t = text.trim();
+/**
+ * Strips ANSI escape codes and resolves carriage-return spinner overwrites
+ * so saved terminal snippets are clean and readable in web UI & R2 artifacts.
+ */
+function stripAnsiAndNormalize(raw: string): string {
+  if (!raw) return "";
+  const noAnsi = raw
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "");
+  return noAnsi
+    .split("\n")
+    .map((line) => {
+      if (!line.includes("\r")) return line;
+      const parts = line.split("\r").filter(Boolean);
+      return parts.length > 0 ? parts[parts.length - 1] : "";
+    })
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function snippet(text: string, max = 8000): string {
+  const t = stripAnsiAndNormalize(text);
   return t.length > max ? t.slice(-max) : t;
 }
 
@@ -517,6 +538,10 @@ export async function runFrameworkMigration(
       stdoutSnippet: snippet(genRes.stdout),
       stderrSnippet: snippet(genRes.stderr),
     });
+    if (!genPassed) {
+      const diag = snippet(genRes.stderr || genRes.stdout, 600);
+      emit("error", "generate", `Generator failed (exit ${genRes.exitCode})${diag ? `: ${diag}` : ""}`);
+    }
 
     if (!genPassed) {
       const emptyAudit = auditTransferCompleteness(projectDir, spec);
@@ -586,6 +611,10 @@ export async function runFrameworkMigration(
         stdoutSnippet: snippet(migRes.stdout),
         stderrSnippet: snippet(migRes.stderr),
       });
+      if (!migPassed) {
+        const diag = snippet(migRes.stderr || migRes.stdout, 600);
+        emit("error", "migrate", `cf ${migArgs[0]} failed (exit ${migRes.exitCode})${diag ? `: ${diag}` : ""}`);
+      }
     }
 
     if (!migPassed) {
@@ -640,6 +669,10 @@ export async function runFrameworkMigration(
       stdoutSnippet: snippet(buildRes.stdout),
       stderrSnippet: snippet(buildRes.stderr),
     });
+    if (!buildPassed) {
+      const diag = snippet(buildRes.stderr || buildRes.stdout, 600);
+      emit("error", "build", `cf build failed (exit ${buildRes.exitCode})${diag ? `: ${diag}` : ""}`);
+    }
 
     // Refresh audit with Build Output v1 result
     const finalAudit = auditTransferCompleteness(
@@ -677,6 +710,10 @@ export async function runFrameworkMigration(
         stdoutSnippet: snippet(dryRes.stdout),
         stderrSnippet: snippet(dryRes.stderr),
       });
+      if (dryRes.exitCode !== 0) {
+        const diag = snippet(dryRes.stderr || dryRes.stdout, 600);
+        emit("error", "deploy_dry_run", `Deploy dry-run failed (exit ${dryRes.exitCode})${diag ? `: ${diag}` : ""}`);
+      }
 
       // Stage 6: cf workers check --prebuilt (skip gracefully when build has no server Worker bundle)
       if (bundleRawBytes === 0) {
@@ -734,6 +771,10 @@ export async function runFrameworkMigration(
           stdoutSnippet: snippet(chkRes.stdout),
           stderrSnippet: snippet(chkRes.stderr),
         });
+        if (chkRes.exitCode !== 0) {
+          const diag = snippet(chkRes.stderr || chkRes.stdout, 600);
+          emit("error", "workers_check", `Startup check failed (exit ${chkRes.exitCode})${diag ? `: ${diag}` : ""}`);
+        }
       }
 
       // Stage 7: Live cf dev smoke test
@@ -748,6 +789,10 @@ export async function runFrameworkMigration(
         summary: smoke.detail,
         stdoutSnippet: snippet(smoke.logs),
       });
+      if (!smoke.passed) {
+        const diag = snippet(smoke.logs, 600);
+        emit("error", "smoke_test", `${smoke.detail}${diag ? ` — ${diag}` : ""}`);
+      }
     } else {
       stages.push(
         {

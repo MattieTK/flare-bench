@@ -390,13 +390,11 @@ export class MigrationMatrixWorkflow extends WorkflowEntrypoint<
                 : `persist-migrate-${fwRes.frameworkId}-attempt-${attempt}`;
 
             await step.do(persistStepName, async () => {
-              if (attempt > 1) {
-                await this.env.BENCH_ARTIFACTS.put(
-                  `migrate/${runId}/${fwRes.frameworkId}.attempt-${attempt}.json`,
-                  JSON.stringify(fwRes, null, 2),
-                  { httpMetadata: { contentType: "application/json" } },
-                );
-              }
+              await this.env.BENCH_ARTIFACTS.put(
+                `migrate/${runId}/${fwRes.frameworkId}.attempt-${attempt}.json`,
+                JSON.stringify(fwRes, null, 2),
+                { httpMetadata: { contentType: "application/json" } },
+              );
               await this.env.BENCH_ARTIFACTS.put(
                 canonicalKey,
                 JSON.stringify(merged, null, 2),

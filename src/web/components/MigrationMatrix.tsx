@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import type {
   FrameworkMigrationSpec,
-  MigrationFrameworkResult,
   MigrationRunSummary,
   MigrationStageName,
 } from "@flare-bench/core";
 import { api } from "../api.ts";
+import { InfoTooltip, type TooltipOutcomes } from "./InfoTooltip.tsx";
+import { MigrationFrameworkDetail } from "./MigrationFrameworkDetail.tsx";
 
 interface MigrationMatrixProps {
   frameworks: FrameworkMigrationSpec[];
@@ -13,14 +14,101 @@ interface MigrationMatrixProps {
   latestRun: MigrationRunSummary | null;
 }
 
-const STAGES: Array<{ key: MigrationStageName; label: string }> = [
-  { key: "generate", label: "Gen" },
-  { key: "migrate", label: "Mig" },
-  { key: "audit", label: "Aud" },
-  { key: "build", label: "Bld" },
-  { key: "deploy_dry_run", label: "Dry" },
-  { key: "workers_check", label: "Chk" },
-  { key: "smoke_test", label: "Smk" },
+const STAGES: Array<{
+  key: MigrationStageName;
+  label: string;
+  title: string;
+  command: string;
+  description: string;
+  outcomes: TooltipOutcomes;
+}> = [
+  {
+    key: "generate",
+    label: "Gen",
+    title: "Stage 1 · Framework Project Generation",
+    command: "npx create-<framework>@latest ... (+ npm install)",
+    description:
+      "Scaffolds a fresh project inside an isolated container using the framework's latest upstream CLI generator and installs its packages before baseline git commit.",
+    outcomes: {
+      pass: "Upstream CLI created the project directory and installed dependencies cleanly (exit 0).",
+      fail: "Upstream CLI generator or initial npm install crashed, exited non-zero, or timed out (no later stages run).",
+    },
+  },
+  {
+    key: "migrate",
+    label: "Mig",
+    title: "Stage 2 · cf CLI Autoconfig or Wrangler Migrate",
+    command: "cf init .   (or: cf migrate --force)",
+    description:
+      "Runs `cf init .` on framework projects to wire adapters/plugins and `cloudflare.config.ts`, or `cf migrate --force` on existing Wrangler apps. Skips cleanly if the upstream generator natively ships `cloudflare.config.ts`.",
+    outcomes: {
+      pass: "cf CLI configured the project for Workers (or verified native `cloudflare.config.ts`).",
+      fail: "`cf` rejected the framework as unsupported yet, failed detection, or exited non-zero.",
+    },
+  },
+  {
+    key: "audit",
+    label: "Aud",
+    title: "Stage 3 · Transfer Completeness Audit",
+    command: "flare-bench static audit (package.json, cloudflare.config.ts, adapter)",
+    description:
+      "Verifies `cloudflare.config.ts` presence, valid compatibilityDate, ESM `\"type\": \"module\"`, `cf` scripts, `.gitignore`, expected framework Cloudflare adapter, zero unresolved TODO markers, and no conflicting non-Cloudflare adapters.",
+    outcomes: {
+      pass: "All required static transfer checks passed.",
+      fail: "One or more required config, module-type, or adapter checks failed (counts toward Partial unless critical build fails).",
+    },
+  },
+  {
+    key: "build",
+    label: "Bld",
+    title: "Stage 4 · Production Build & Output v1",
+    command: "cf build",
+    description:
+      "Compiles the migrated app into Cloudflare Build Output Specification v1 (`.cloudflare/output/v1/config.json`), measuring gzip bundle size and static asset weight.",
+    outcomes: {
+      pass: "`cf build` exited 0 and emitted valid Build Output v1 manifests and bundles.",
+      fail: "Framework or bundler failed to compile or did not emit `.cloudflare/output/v1/config.json`.",
+    },
+  },
+  {
+    key: "deploy_dry_run",
+    label: "Dry",
+    title: "Stage 5 · Offline Deploy Dry-Run",
+    command: "cf deploy --prebuilt --dry-run",
+    description:
+      "Validates the built Worker bundle, asset directory, bindings, Durable Object exports, and compatibility flags offline without hitting Cloudflare production APIs.",
+    outcomes: {
+      pass: "Worker bundle and deployment manifest passed offline preflight checks.",
+      fail: "`cf deploy --dry-run` rejected the bundle, config, or Worker entrypoint.",
+      skip: "Build stage failed, so offline deploy validation could not run.",
+    },
+  },
+  {
+    key: "workers_check",
+    label: "Chk",
+    title: "Stage 6 · Worker Startup CPU Profile",
+    command: "cf workers check --prebuilt",
+    description:
+      "Boots the compiled Worker bundle in `workerd` V8 isolate profiler to verify top-level initialization succeeds within startup CPU budgets.",
+    outcomes: {
+      pass: "Worker isolate initialized cleanly and reported `activeTimeMs` startup profile.",
+      fail: "Isolate crashed on boot (top-level error / incompatible Node API) or exceeded startup limits.",
+      skip: "Assets-only static build (`bundleRawBytes == 0`, no server Worker JS) or earlier `build` failed.",
+    },
+  },
+  {
+    key: "smoke_test",
+    label: "Smk",
+    title: "Stage 7 · Live `cf dev` Runtime Smoke Test",
+    command: "cf dev --port <port> + HTTP GET checks",
+    description:
+      "Starts `cf dev` against the migrated app, waits for HTTP readiness, fetches each configured smoke route, verifies HTTP 200 status and expected body markers, and measures average TTFB.",
+    outcomes: {
+      pass: "Local `workerd` served HTTP 200 and expected markers on all smoke routes.",
+      fail: "`cf dev` crashed, timed out waiting to listen, or returned 5xx / empty / wrong content.",
+      skip: "Build stage failed, so live dev runtime smoke could not run.",
+    },
+  },
 ];
 
 export function MigrationMatrix({
@@ -34,9 +122,9 @@ export function MigrationMatrix({
   const [runDetail, setRunDetail] = useState<MigrationRunSummary | null>(
     latestRun,
   );
-  const [inspected, setInspected] =
-    useState<MigrationFrameworkResult | null>(null);
-  const [artifactJson, setArtifactJson] = useState<string | null>(null);
+  const [selectedFrameworkId, setSelectedFrameworkId] = useState<string | null>(
+    null,
+  );
 
   useEffect(() => {
     if (!selectedRunId && (latestRun?.id || runs[0]?.id)) {
@@ -52,8 +140,6 @@ export function MigrationMatrix({
       .then(({ run }) => {
         if (!active) return;
         setRunDetail(run);
-        setInspected(run.results?.[0] ?? null);
-        setArtifactJson(null);
       })
       .catch(() => {
         if (active) setRunDetail(latestRun);
@@ -63,280 +149,196 @@ export function MigrationMatrix({
     };
   }, [selectedRunId, latestRun]);
 
-  const loadArtifact = async (key: string) => {
-    try {
-      const txt = await api.getArtifact(key);
-      setArtifactJson(txt);
-    } catch (err) {
-      setArtifactJson(
-        `Error loading artifact ${key}: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  };
-
   const resultsById = new Map(
     (runDetail?.results ?? []).map((r) => [r.frameworkId, r]),
   );
 
-  return (
-    <>
-      <div className="card">
-        <div className="card-header">
-          <div>
-            <h3 className="card-title">
-              Direction 2 · Framework Generator & `cf` Migration Matrix
-            </h3>
-            <div className="card-sub">
-              Isolated container runs testing upstream framework generators →{" "}
-              <code className="mono">cf init .</code> /{" "}
-              <code className="mono">cf migrate --force</code> → transfer audit →{" "}
-              <code className="mono">cf deploy --dry-run</code> → live{" "}
-              <code className="mono">cf dev</code> smoke
-            </div>
-          </div>
-          {runs.length > 0 && (
-            <select
-              value={selectedRunId}
-              onChange={(e) => setSelectedRunId(e.target.value)}
-              style={{ width: 290 }}
-            >
-              {runs.map((r) => (
-                <option key={r.id} value={r.id}>
-                  cf {r.cfVersion} · {r.passed}/{r.totalFrameworks} pass · {r.id}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
+  const selectedSpec = selectedFrameworkId
+    ? frameworks.find((f) => f.id === selectedFrameworkId) ?? null
+    : null;
 
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Framework</th>
-                <th>Mode</th>
-                <th>Gen / FW Ver</th>
-                {STAGES.map((st) => (
-                  <th key={st.key} style={{ textAlign: "center" }}>
-                    {st.label}
-                  </th>
-                ))}
-                <th>Status</th>
-                <th>Attempts</th>
-                <th>Bundle</th>
-                <th>Smoke TTFB</th>
-                <th>Failure Class</th>
-              </tr>
-            </thead>
-            <tbody>
-              {frameworks.map((fw) => {
-                const res = resultsById.get(fw.id);
-                const stageMap = new Map(
-                  (res?.stages ?? []).map((s) => [s.stage, s]),
-                );
-                return (
-                  <tr
-                    key={fw.id}
-                    className={res ? "clickable" : ""}
-                    onClick={() => {
-                      if (res) {
-                        setInspected(res);
-                        setArtifactJson(null);
-                      }
-                    }}
-                  >
-                    <td>
-                      <strong>{fw.name}</strong>
-                      <div className="card-sub mono">{fw.generatorPackage}</div>
-                    </td>
-                    <td>
-                      <span className="chip">{fw.migrationMode}</span>
-                    </td>
-                    <td className="mono" style={{ fontSize: 11 }}>
-                      {res?.frameworkVersion ?? res?.generatorVersion ?? "—"}
-                    </td>
-                    {STAGES.map((st) => {
-                      const s = stageMap.get(st.key);
-                      if (!s) {
-                        return (
-                          <td key={st.key} style={{ textAlign: "center" }}>
-                            <span className="card-sub">—</span>
-                          </td>
-                        );
-                      }
-                      return (
-                        <td key={st.key} style={{ textAlign: "center" }}>
-                          <span className={`pill ${s.status}`}>{s.status}</span>
-                        </td>
-                      );
-                    })}
-                    <td>
-                      {res ? (
-                        <span className={`pill ${res.status}`}>{res.status}</span>
-                      ) : (
-                        <span className="card-sub">not run</span>
-                      )}
-                    </td>
-                    <td className="mono" style={{ fontSize: 11 }}>
-                      {res ? (
-                        res.flakyRecovered ? (
-                          <span className="pill partial">
-                            {res.attempts ?? 2} · recovered
-                          </span>
-                        ) : (res.attempts ?? 1) > 1 ? (
-                          <span>{res.attempts} · retried</span>
-                        ) : (
-                          <span>{res.attempts ?? 1}</span>
-                        )
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                    <td className="mono">
-                      {res && res.bundleGzipBytes > 0
-                        ? `${(res.bundleGzipBytes / 1024).toFixed(1)} KB`
-                        : "—"}
-                    </td>
-                    <td className="mono">
-                      {res && res.smokeTtfbMs > 0
-                        ? `${res.smokeTtfbMs.toFixed(0)} ms`
-                        : "—"}
-                    </td>
-                    <td className="mono" style={{ fontSize: 11 }}>
-                      {res ? res.failureClass : "—"}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+  if (selectedSpec) {
+    const selectedIndex = frameworks.findIndex((f) => f.id === selectedSpec.id);
+    const selectSibling = (delta: -1 | 1) => {
+      if (frameworks.length === 0) return;
+      const nextIndex = (selectedIndex + delta + frameworks.length) % frameworks.length;
+      setSelectedFrameworkId(frameworks[nextIndex].id);
+    };
+
+    return (
+      <MigrationFrameworkDetail
+        spec={selectedSpec}
+        result={resultsById.get(selectedSpec.id)}
+        run={runDetail}
+        onBack={() => setSelectedFrameworkId(null)}
+        onSelectSibling={selectSibling}
+      />
+    );
+  }
+
+  return (
+    <div className="card">
+      <div className="card-header">
+        <div>
+          <h3 className="card-title">
+            Direction 2 · Framework Generator &amp; `cf` Migration Matrix
+          </h3>
+          <div className="card-sub">
+            Click any framework row to open full stage terminal output, recorded Container DO logs, transfer audit &amp; R2 artifacts. Hover any{" "}
+            <code className="mono">?</code> badge for stage criteria.
+          </div>
         </div>
+        {runs.length > 0 && (
+          <select
+            value={selectedRunId}
+            onChange={(e) => setSelectedRunId(e.target.value)}
+            style={{ width: 310 }}
+          >
+            {runs.map((r) => (
+              <option key={r.id} value={r.id}>
+                cf {r.cfVersion} · {r.passed}/{r.totalFrameworks} pass · {r.id}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
 
-      {inspected && (
-        <div className="card">
-          <div className="card-header">
-            <div>
-              <h3 className="card-title">
-                Transfer Audit & Stage Inspector · {inspected.frameworkName}
-              </h3>
-              <div className="card-sub mono">
-                cf v{inspected.cfVersion} · duration {(inspected.durationMs / 1000).toFixed(1)}s ·{" "}
-                {inspected.gitDiffSummary.totalFilesChanged} files changed · attempts {inspected.attempts ?? 1}
-                {inspected.flakyRecovered
-                  ? ` (recovered from ${inspected.firstAttemptStatus ?? "fail"}: ${inspected.firstAttemptFailureClass ?? "unknown"})`
-                  : inspected.retried && inspected.firstAttemptStatus
-                    ? ` (first attempt: ${inspected.firstAttemptStatus})`
-                    : ""}
-              </div>
-            </div>
-            {inspected.artifactKey && (
-              <button
-                className="btn btn-sm"
-                onClick={() => loadArtifact(inspected.artifactKey!)}
-              >
-                Load R2 Full Artifact
-              </button>
-            )}
-          </div>
-
-          <div className="grid-2">
-            <div>
-              <h4 style={{ margin: "0 0 10px" }}>7-Stage Execution Log</h4>
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                {inspected.stages.map((st) => (
-                  <div
-                    key={st.stage}
-                    style={{
-                      background: "var(--bg-surface)",
-                      borderRadius: 7,
-                      padding: 10,
-                      border: "1px solid var(--border)",
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                      }}
-                    >
-                      <strong className="mono">{st.stage}</strong>
-                      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                        <span className="card-sub mono">{st.durationMs}ms</span>
-                        <span className={`pill ${st.status}`}>{st.status}</span>
-                      </div>
-                    </div>
-                    <div className="card-sub" style={{ marginTop: 4 }}>
-                      {st.summary}
-                    </div>
-                    {(st.stderrSnippet || st.stdoutSnippet) && st.status === "fail" && (
-                      <pre className="terminal" style={{ marginTop: 8, maxHeight: 140 }}>
-                        {st.stderrSnippet || st.stdoutSnippet}
-                      </pre>
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Framework</th>
+              <th>Mode</th>
+              <th>Gen / FW Ver</th>
+              {STAGES.map((st) => (
+                <th key={st.key} style={{ textAlign: "center" }}>
+                  <InfoTooltip
+                    label={st.label}
+                    title={st.title}
+                    command={st.command}
+                    description={st.description}
+                    outcomes={st.outcomes}
+                  />
+                </th>
+              ))}
+              <th>
+                <InfoTooltip
+                  label="Status"
+                  title="Overall Matrix Status"
+                  description="Combined outcome across the 7 stages and static transfer audit."
+                  outcomes={{
+                    pass: "All executed stages and required transfer audit checks passed.",
+                    fail: "A critical pipeline stage failed (Generate, Migrate, Build, or Deploy Dry-Run).",
+                    skip: "Not yet executed in this sweep; Partial means build succeeded but Aud/Chk/Smk failed.",
+                  }}
+                />
+              </th>
+              <th>
+                <InfoTooltip
+                  label="Attempts"
+                  title="Container Execution Attempts"
+                  description="Failing or partial frameworks automatically rerun at least once inside a fresh isolated Container Durable Object after a 15s cooldown."
+                  outcomes={{
+                    pass: "Passed cleanly on attempt 1 (or recovered on rerun as `2 · recovered`).",
+                    fail: "Failed across all attempted container runs (reproduced deterministically).",
+                  }}
+                />
+              </th>
+              <th>Bundle</th>
+              <th>Smoke TTFB</th>
+              <th>
+                <InfoTooltip
+                  label="Failure Class"
+                  title="Normalized Failure Classification"
+                  description="Categorizes root causes across generator bugs, unsupported frameworks (`cf does not support ... yet`), install/detection failures, bundler errors, startup checks, and live smoke errors."
+                />
+              </th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {frameworks.map((fw) => {
+              const res = resultsById.get(fw.id);
+              const stageMap = new Map(
+                (res?.stages ?? []).map((s) => [s.stage, s]),
+              );
+              return (
+                <tr
+                  key={fw.id}
+                  className="clickable"
+                  onClick={() => setSelectedFrameworkId(fw.id)}
+                >
+                  <td>
+                    <strong>{fw.name}</strong>
+                    <div className="card-sub mono">{fw.generatorPackage}</div>
+                  </td>
+                  <td>
+                    <span className="chip">{fw.migrationMode}</span>
+                  </td>
+                  <td className="mono" style={{ fontSize: 11 }}>
+                    {res?.frameworkVersion ?? res?.generatorVersion ?? "—"}
+                  </td>
+                  {STAGES.map((st) => {
+                    const s = stageMap.get(st.key);
+                    if (!s) {
+                      return (
+                        <td key={st.key} style={{ textAlign: "center" }}>
+                          <span className="card-sub">—</span>
+                        </td>
+                      );
+                    }
+                    return (
+                      <td key={st.key} style={{ textAlign: "center" }}>
+                        <span className={`pill ${s.status}`} title={s.summary}>
+                          {s.status}
+                        </span>
+                      </td>
+                    );
+                  })}
+                  <td>
+                    {res ? (
+                      <span className={`pill ${res.status}`}>{res.status}</span>
+                    ) : (
+                      <span className="card-sub">not run</span>
                     )}
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <h4 style={{ margin: "0 0 10px" }}>
-                Transfer Completeness Audit ({inspected.transferAudit.requiredPassed}/
-                {inspected.transferAudit.requiredTotal} required)
-              </h4>
-              <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
-                {inspected.transferAudit.checks.map((chk) => (
-                  <div
-                    key={chk.id}
-                    style={{
-                      background: "var(--bg-surface)",
-                      borderRadius: 7,
-                      padding: "8px 10px",
-                      border: "1px solid var(--border)",
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        gap: 8,
-                      }}
-                    >
-                      <span style={{ fontSize: 12, fontWeight: 600 }}>
-                        {chk.label}
-                      </span>
-                      <span className={`pill ${chk.passed ? "pass" : chk.severity === "required" ? "fail" : "partial"}`}>
-                        {chk.passed ? "OK" : chk.severity}
-                      </span>
-                    </div>
-                    <div className="card-sub mono" style={{ marginTop: 3 }}>
-                      {chk.detail}
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <h4 style={{ margin: "16px 0 8px" }}>Git Diff Footprint</h4>
-              <div className="terminal" style={{ maxHeight: 140 }}>
-                {inspected.gitDiffSummary.added.map((f) => `+ ${f}`).join("\n")}
-                {inspected.gitDiffSummary.modified.length > 0 ? "\n" : ""}
-                {inspected.gitDiffSummary.modified.map((f) => `~ ${f}`).join("\n")}
-                {inspected.gitDiffSummary.totalFilesChanged === 0
-                  ? "(no diff recorded)"
-                  : ""}
-              </div>
-            </div>
-          </div>
-
-          {artifactJson && (
-            <div style={{ marginTop: 16 }}>
-              <h4 style={{ margin: "0 0 8px" }}>R2 Stored Artifact</h4>
-              <pre className="terminal">{artifactJson}</pre>
-            </div>
-          )}
-        </div>
-      )}
-    </>
+                  </td>
+                  <td className="mono" style={{ fontSize: 11 }}>
+                    {res ? (
+                      res.flakyRecovered ? (
+                        <span className="pill partial">
+                          {res.attempts ?? 2} · recovered
+                        </span>
+                      ) : (res.attempts ?? 1) > 1 ? (
+                        <span>{res.attempts} · retried</span>
+                      ) : (
+                        <span>{res.attempts ?? 1}</span>
+                      )
+                    ) : (
+                      "—"
+                    )}
+                  </td>
+                  <td className="mono">
+                    {res && res.bundleGzipBytes > 0
+                      ? `${(res.bundleGzipBytes / 1024).toFixed(1)} KB`
+                      : "—"}
+                  </td>
+                  <td className="mono">
+                    {res && res.smokeTtfbMs > 0
+                      ? `${res.smokeTtfbMs.toFixed(0)} ms`
+                      : "—"}
+                  </td>
+                  <td className="mono" style={{ fontSize: 11 }}>
+                    {res ? res.failureClass : "—"}
+                  </td>
+                  <td className="mono" style={{ fontSize: 11, color: "var(--accent)" }}>
+                    Inspect →
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
   );
 }

@@ -35,6 +35,21 @@ export interface ReleaseCheckResponse {
   retryFailedCount?: number;
 }
 
+export interface MigrationAttemptLogs {
+  attempt: number;
+  doName: string;
+  logs: LiveRunEvent[];
+  artifactKey: string | null;
+}
+
+export interface MigrationFrameworkLogsResponse {
+  runId: string;
+  frameworkId: string;
+  totalAttempts: number;
+  canonicalArtifactKey: string | null;
+  attempts: MigrationAttemptLogs[];
+}
+
 export interface DynamicProbeResult {
   ok: boolean;
   loadMs: number;
@@ -128,6 +143,10 @@ export const api = {
   getRunLogs: (runId: string, afterSeq = 0) =>
     getJson<{ logs: LiveRunEvent[] }>(
       `/api/runs/${encodeURIComponent(runId)}/logs?afterSeq=${afterSeq}`,
+    ),
+  getMigrationFrameworkLogs: (runId: string, frameworkId: string) =>
+    getJson<MigrationFrameworkLogsResponse>(
+      `/api/migrate/runs/${encodeURIComponent(runId)}/frameworks/${encodeURIComponent(frameworkId)}/logs`,
     ),
   runDynamicProbe: (iterations = 15) =>
     postJson<DynamicProbeResult>("/api/dynamic-probe", { iterations }),

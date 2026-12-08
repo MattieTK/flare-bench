@@ -169,6 +169,57 @@ app.get("/api/migrate/runs/:id", async (c) => {
   return c.json({ run });
 });
 
+app.get("/api/migrate/runs/:runId/frameworks/:fwId/logs", async (c) => {
+  const runId = c.req.param("runId");
+  const fwId = c.req.param("fwId");
+  const run = await getMigrationRunDetail(c.env.BENCH_DB, runId);
+  if (!run) {
+    return c.json({ error: "Migration run not found" }, 404);
+  }
+
+  const fwResult = run.results?.find((r) => r.frameworkId === fwId);
+  const totalAttempts = Math.min(5, Math.max(1, fwResult?.attempts ?? 1));
+  const canonicalKey = fwResult?.artifactKey ?? `migrate/${runId}/${fwId}.json`;
+  const canonicalHead = await c.env.BENCH_ARTIFACTS.head(canonicalKey).catch(() => null);
+
+  const attemptNumbers = Array.from({ length: totalAttempts }, (_, i) => i + 1);
+  const attempts = await Promise.all(
+    attemptNumbers.map(async (attempt) => {
+      const doName = attempt === 1 ? `${runId}-${fwId}` : `${runId}-${fwId}-attempt-${attempt}`;
+      const stub = c.env.RUNNER_DO.get(c.env.RUNNER_DO.idFromName(doName));
+      const attemptArtifactKey = `migrate/${runId}/${fwId}.attempt-${attempt}.json`;
+
+      const readLogs = async () => {
+        try {
+          return await stub.getLogs(0);
+        } catch {
+          return [];
+        }
+      };
+
+      const [logs, headObj] = await Promise.all([
+        readLogs(),
+        c.env.BENCH_ARTIFACTS.head(attemptArtifactKey).catch(() => null),
+      ]);
+
+      return {
+        attempt,
+        doName,
+        logs,
+        artifactKey: headObj ? attemptArtifactKey : null,
+      };
+    }),
+  );
+
+  return c.json({
+    runId,
+    frameworkId: fwId,
+    totalAttempts,
+    canonicalArtifactKey: canonicalHead ? canonicalKey : null,
+    attempts,
+  });
+});
+
 app.post("/api/migrate/runs", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
     frameworkIds?: string[];
