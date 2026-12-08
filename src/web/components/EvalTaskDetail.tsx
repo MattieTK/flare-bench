@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { EvalTaskResult, EvalTaskSpec } from "@flare-bench/core";
 import { scoreToGrade } from "@flare-bench/core";
 import { EVAL_TASK_GUIDES } from "../data/eval-guides.ts";
+import { InlineCodeText } from "./InlineCodeText.tsx";
 import { TaskArchitectureDiagram } from "./TaskArchitectureDiagram.tsx";
 
 interface EvalTaskDetailProps {
@@ -64,15 +65,15 @@ export function EvalTaskDetail({
               </span>
             </h2>
             <p className="card-sub" style={{ fontSize: 13, marginTop: 6 }}>
-              {guide?.overview ?? task.tagline}
+              <InlineCodeText text={guide?.overview ?? task.tagline} />
             </p>
           </div>
           {latestResult && (
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
               <span className={`grade-badge grade-${scoreToGrade(latestResult.score.total)}`}>
                 {latestResult.score.grade}
               </span>
-              <div>
+              <div style={{ whiteSpace: "nowrap" }}>
                 <div className="mono" style={{ fontWeight: 700, fontSize: 16 }}>
                   {latestResult.score.total.toFixed(1)} / 100
                 </div>
@@ -105,7 +106,9 @@ export function EvalTaskDetail({
         {guide?.whyItMattersOnEdge && (
           <div className="detail-banner" style={{ marginBottom: 16 }}>
             <strong>Why this benchmark tests frontier Cloudflare architecture:</strong>{" "}
-            <span style={{ color: "var(--text-muted)" }}>{guide.whyItMattersOnEdge}</span>
+            <span style={{ color: "var(--text-muted)" }}>
+              <InlineCodeText text={guide.whyItMattersOnEdge} />
+            </span>
           </div>
         )}
 
@@ -121,7 +124,7 @@ export function EvalTaskDetail({
                 Hot Request Path
               </div>
               <div className="card-sub" style={{ marginTop: 6, fontSize: 12.5, lineHeight: 1.5 }}>
-                {guide.hotPath}
+                <InlineCodeText text={guide.hotPath} />
               </div>
             </div>
             <div style={{ background: "var(--bg-surface)", padding: 12, borderRadius: 8 }}>
@@ -129,7 +132,7 @@ export function EvalTaskDetail({
                 Async Settlement / Compaction Path
               </div>
               <div className="card-sub" style={{ marginTop: 6, fontSize: 12.5, lineHeight: 1.5 }}>
-                {guide.asyncPath}
+                <InlineCodeText text={guide.asyncPath} />
               </div>
             </div>
             <div style={{ background: "var(--bg-surface)", padding: 12, borderRadius: 8 }}>
@@ -137,7 +140,7 @@ export function EvalTaskDetail({
                 Control &amp; Query Path
               </div>
               <div className="card-sub" style={{ marginTop: 6, fontSize: 12.5, lineHeight: 1.5 }}>
-                {guide.controlPath}
+                <InlineCodeText text={guide.controlPath} />
               </div>
             </div>
           </div>
@@ -175,7 +178,7 @@ export function EvalTaskDetail({
                   </div>
                 </div>
                 <div className="card-sub" style={{ marginTop: 4 }}>
-                  {chk.whatItVerifies}
+                  <InlineCodeText text={chk.whatItVerifies} />
                 </div>
               </div>
             ))}
@@ -194,7 +197,9 @@ export function EvalTaskDetail({
                 }}
               >
                 {guide.commonPitfalls.map((pit) => (
-                  <li key={pit}>{pit}</li>
+                  <li key={pit}>
+                    <InlineCodeText text={pit} />
+                  </li>
                 ))}
               </ul>
             </>
@@ -253,7 +258,7 @@ export function EvalTaskDetail({
                       {ep.path}
                     </div>
                     <div className="card-sub" style={{ marginTop: 3 }}>
-                      {ep.contract}
+                      <InlineCodeText text={ep.contract} />
                     </div>
                   </div>
                 ))}

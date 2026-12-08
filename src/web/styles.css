@@ -487,19 +487,34 @@ textarea {
   outline: none;
 }
 
+.inline-code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  color: var(--text);
+  padding: 1px 5px;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+
 .tooltip-popover {
   position: fixed;
   z-index: 1000;
-  width: 330px;
+  width: 340px;
+  max-width: calc(100vw - 24px);
   background: #0d121d;
   border: 1px solid var(--border-strong);
   border-radius: 9px;
   padding: 12px 13px;
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.65);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.72);
   text-align: left;
   text-transform: none;
   letter-spacing: normal;
   font-weight: 400;
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: normal;
   color: var(--text);
   pointer-events: none;
 }
@@ -512,7 +527,8 @@ textarea {
   font-size: 13px;
   font-weight: 700;
   color: var(--text);
-  margin-bottom: 4px;
+  margin-bottom: 5px;
+  line-height: 1.35;
 }
 
 .tooltip-cmd {
@@ -521,34 +537,43 @@ textarea {
   background: rgba(243, 128, 32, 0.1);
   border: 1px solid rgba(243, 128, 32, 0.25);
   border-radius: 5px;
-  padding: 3px 7px;
-  margin-bottom: 7px;
-  word-break: break-word;
+  padding: 4px 7px;
+  margin-bottom: 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .tooltip-desc {
   font-size: 12px;
   color: var(--text-muted);
-  line-height: 1.45;
+  line-height: 1.48;
   margin-bottom: 8px;
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 
 .tooltip-outcomes {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   padding-top: 8px;
   border-top: 1px solid var(--border);
 }
 
 .tooltip-outcome {
   display: grid;
-  grid-template-columns: 44px 1fr;
+  grid-template-columns: 52px minmax(0, 1fr);
   align-items: start;
   gap: 7px;
   font-size: 11px;
   color: var(--text-muted);
-  line-height: 1.38;
+  line-height: 1.42;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+.tooltip-outcome .pill {
+  justify-self: start;
 }
 
 .subtab-bar {
@@ -658,6 +683,11 @@ textarea {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 10px;
+}
+
+.method-grid > div {
+  min-width: 0;
+  overflow-wrap: break-word;
 }
 
 @media (max-width: 1024px) {

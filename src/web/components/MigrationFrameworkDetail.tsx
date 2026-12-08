@@ -296,7 +296,7 @@ export function MigrationFrameworkDetail({
               {FAILURE_CLASS_DESCRIPTIONS[result.failureClass]}
             </div>
             {failedDiag && (
-              <pre className="terminal" style={{ maxHeight: 210 }}>
+              <pre className="terminal" style={{ maxHeight: 280 }}>
                 {failedDiag}
               </pre>
             )}

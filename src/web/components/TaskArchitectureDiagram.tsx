@@ -69,6 +69,7 @@ function Arrow({
 }) {
   const midX = lx ?? (x1 + x2) / 2;
   const midY = ly ?? (y1 + y2) / 2 - 6;
+  const pillW = label ? Math.max(36, label.length * 6.1 + 10) : 0;
   return (
     <g>
       <line
@@ -82,16 +83,27 @@ function Arrow({
         markerEnd="url(#fb-arrow)"
       />
       {label && (
-        <text
-          x={midX}
-          y={midY}
-          textAnchor="middle"
-          fill={color}
-          fontSize="9.5"
-          fontFamily="monospace"
-        >
-          {label}
-        </text>
+        <>
+          <rect
+            x={midX - pillW / 2}
+            y={midY - 10}
+            width={pillW}
+            height={13}
+            rx="3"
+            fill="#07090d"
+            fillOpacity="0.92"
+          />
+          <text
+            x={midX}
+            y={midY}
+            textAnchor="middle"
+            fill={color}
+            fontSize="9.5"
+            fontFamily="monospace"
+          >
+            {label}
+          </text>
+        </>
       )}
     </g>
   );
@@ -131,12 +143,12 @@ export function TaskArchitectureDiagram({ taskId }: { taskId: string }) {
             <Box x={625} y={136} w={175} h={58} title="AUDIT_R2" sub="NDJSON billing exports" accent="#a78bfa" />
 
             <Arrow x1={146} y1={115} x2={194} y2={115} label="HTTP" color="#f38020" />
-            <Arrow x1={342} y1={98} x2={390} y2={58} label="Atomic Hot Path" color="#10b981" lx={356} ly={66} />
-            <Arrow x1={342} y1={134} x2={390} y2={198} label="Tier read" color="#38bdf8" dashed lx={356} ly={182} />
-            <Arrow x1={480} y1={82} x2={480} y2={100} label="enqueue" color="#f59e0b" lx={515} ly={94} />
-            <Arrow x1={567} y1={126} x2={623} y2={76} label="Batch settle" color="#38bdf8" lx={605} ly={114} />
-            <Arrow x1={567} y1={56} x2={623} y2={56} label="reconcile" color="#94a3b8" dashed />
-            <Arrow x1={567} y1={68} x2={623} y2={156} label="export" color="#a78bfa" dashed lx={610} ly={150} />
+            <Arrow x1={342} y1={98} x2={390} y2={58} label="Atomic Hot Path" color="#10b981" lx={334} ly={54} />
+            <Arrow x1={342} y1={134} x2={390} y2={198} label="Tier read" color="#38bdf8" dashed lx={342} ly={182} />
+            <Arrow x1={480} y1={82} x2={480} y2={100} label="enqueue" color="#f59e0b" lx={516} ly={94} />
+            <Arrow x1={567} y1={126} x2={623} y2={76} label="Batch settle" color="#38bdf8" lx={598} ly={96} />
+            <Arrow x1={567} y1={56} x2={623} y2={56} label="reconcile" color="#94a3b8" dashed lx={596} ly={48} />
+            <Arrow x1={567} y1={68} x2={623} y2={156} label="export" color="#a78bfa" dashed lx={586} ly={158} />
           </>
         )}
 

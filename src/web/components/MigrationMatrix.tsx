@@ -181,7 +181,7 @@ export function MigrationMatrix({
       <div className="card-header">
         <div>
           <h3 className="card-title">
-            Direction 2 · Framework Generator &amp; `cf` Migration Matrix
+            Direction 2 · Framework Generator &amp; <code className="inline-code">cf</code> Migration Matrix
           </h3>
           <div className="card-sub">
             Click any framework row to open full stage terminal output, recorded Container DO logs, transfer audit &amp; R2 artifacts. Hover any{" "}

@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { InlineCodeText } from "./InlineCodeText.tsx";
 
 export interface TooltipOutcomes {
   pass: string;
@@ -15,8 +17,8 @@ export interface InfoTooltipProps {
 }
 
 /**
- * Accessible `?` help badge that shows a fixed-position explanatory popover
- * clamped to the viewport so table `overflow-x: auto` containers never clip it.
+ * Accessible `?` help badge that portals a fixed-position popover to `document.body`
+ * so table header `white-space: nowrap` and `overflow-x: auto` never clip or unwrap it.
  */
 export function InfoTooltip({
   label,
@@ -38,11 +40,11 @@ export function InfoTooltip({
     const el = btnRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const width = 330;
+    const width = Math.min(340, Math.max(240, window.innerWidth - 24));
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const left = Math.max(12, Math.min(vw - width - 12, rect.left + rect.width / 2 - width / 2));
-    const showAbove = rect.bottom + 240 > vh && rect.top > 240;
+    const showAbove = rect.bottom + 260 > vh && rect.top > 260;
     const top = showAbove ? Math.max(12, rect.top - 8) : Math.min(vh - 12, rect.bottom + 8);
     setCoords({ top, left, flipped: showAbove });
   }, []);
@@ -70,6 +72,51 @@ export function InfoTooltip({
     };
   }, [open, updatePosition]);
 
+  const popover =
+    open && typeof document !== "undefined"
+      ? createPortal(
+          <div
+            id={tooltipId}
+            role="tooltip"
+            className={`tooltip-popover ${coords.flipped ? "flipped" : ""}`}
+            style={{ top: coords.top, left: coords.left }}
+          >
+            <div className="tooltip-title">
+              <InlineCodeText text={title} />
+            </div>
+            {command && <div className="tooltip-cmd mono">{command}</div>}
+            <div className="tooltip-desc">
+              <InlineCodeText text={description} />
+            </div>
+            {outcomes && (
+              <div className="tooltip-outcomes">
+                <div className="tooltip-outcome">
+                  <span className="pill pass">PASS</span>
+                  <span>
+                    <InlineCodeText text={outcomes.pass} />
+                  </span>
+                </div>
+                <div className="tooltip-outcome">
+                  <span className="pill fail">FAIL</span>
+                  <span>
+                    <InlineCodeText text={outcomes.fail} />
+                  </span>
+                </div>
+                {outcomes.skip && (
+                  <div className="tooltip-outcome">
+                    <span className="pill skip">SKIP</span>
+                    <span>
+                      <InlineCodeText text={outcomes.skip} />
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>,
+          document.body,
+        )
+      : null;
+
   return (
     <span
       className="tooltip-anchor"
@@ -94,36 +141,7 @@ export function InfoTooltip({
       >
         ?
       </button>
-      {open && (
-        <div
-          id={tooltipId}
-          role="tooltip"
-          className={`tooltip-popover ${coords.flipped ? "flipped" : ""}`}
-          style={{ top: coords.top, left: coords.left }}
-        >
-          <div className="tooltip-title">{title}</div>
-          {command && <div className="tooltip-cmd mono">{command}</div>}
-          <div className="tooltip-desc">{description}</div>
-          {outcomes && (
-            <div className="tooltip-outcomes">
-              <div className="tooltip-outcome">
-                <span className="pill pass">PASS</span>
-                <span>{outcomes.pass}</span>
-              </div>
-              <div className="tooltip-outcome">
-                <span className="pill fail">FAIL</span>
-                <span>{outcomes.fail}</span>
-              </div>
-              {outcomes.skip && (
-                <div className="tooltip-outcome">
-                  <span className="pill skip">SKIP</span>
-                  <span>{outcomes.skip}</span>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+      {popover}
     </span>
   );
 }

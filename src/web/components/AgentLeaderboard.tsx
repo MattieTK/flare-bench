@@ -10,6 +10,7 @@ import { api } from "../api.ts";
 import { PERFORMANCE_METHODOLOGY } from "../data/eval-guides.ts";
 import { EvalTaskDetail } from "./EvalTaskDetail.tsx";
 import { InfoTooltip } from "./InfoTooltip.tsx";
+import { InlineCodeText } from "./InlineCodeText.tsx";
 
 interface AgentLeaderboardProps {
   leaderboard: LeaderboardRow[];
@@ -250,10 +251,10 @@ export function AgentLeaderboard({
                   }}
                 >
                   <div style={{ fontSize: 12, fontWeight: 700, color: "var(--accent)", marginBottom: 4 }}>
-                    {st.step}
+                    <InlineCodeText text={st.step} />
                   </div>
                   <div className="card-sub" style={{ fontSize: 11.5, lineHeight: 1.45 }}>
-                    {st.detail}
+                    <InlineCodeText text={st.detail} />
                   </div>
                 </div>
               ))}
@@ -281,7 +282,7 @@ export function AgentLeaderboard({
                         {p.formula}
                       </div>
                       <div className="card-sub" style={{ marginTop: 2 }}>
-                        {p.notes}
+                        <InlineCodeText text={p.notes} />
                       </div>
                     </div>
                   ))}

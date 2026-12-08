@@ -428,7 +428,7 @@ export const PERFORMANCE_METHODOLOGY = {
     {
       step: "2. Isolated `workerd` Boot (`cf dev`)",
       detail:
-        "Allocates an ephemeral loopback port, boots `cf dev` with local D1/DO/R2/KV/Queues/Workflows/Dynamic Loader simulations, and polls `/_health` until ready.",
+        "Allocates an ephemeral loopback port, boots `cf dev` with local D1, DO, R2, KV, Queues, Workflows, and Dynamic Loader simulations, and polls `/_health` until ready.",
     },
     {
       step: "3. Behavioral, Concurrency & Fault Load",
