@@ -12,11 +12,11 @@ import { AgentLeaderboard } from "./components/AgentLeaderboard.tsx";
 import { MigrationMatrix } from "./components/MigrationMatrix.tsx";
 import { Overview } from "./components/Overview.tsx";
 import { RunLauncher } from "./components/RunLauncher.tsx";
-
-type Tab = "overview" | "evals" | "migrations" | "launch";
+import { useRouter } from "./hooks/useRouter.ts";
+import { getRouteTitle } from "./utils/router.ts";
 
 export function App() {
-  const [tab, setTab] = useState<Tab>("overview");
+  const { route, externalHashSeq, navigate, setHash, linkProps } = useRouter();
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [tasks, setTasks] = useState<EvalTaskSpec[]>([]);
   const [frameworks, setFrameworks] = useState<FrameworkMigrationSpec[]>([]);
@@ -57,44 +57,65 @@ export function App() {
     void loadAll();
   }, [loadAll]);
 
+  useEffect(() => {
+    const frameworkName =
+      route.page === "migration-framework"
+        ? frameworks.find((f) => f.id === route.frameworkId)?.name
+        : undefined;
+    const taskName =
+      route.page === "eval-task"
+        ? tasks.find((t) => t.id === route.taskId)?.name
+        : undefined;
+    document.title = getRouteTitle(route, { frameworkName, taskName });
+  }, [route, frameworks, tasks]);
+
+  const activeNav =
+    route.page === "evals" || route.page === "eval-task"
+      ? "evals"
+      : route.page === "migrations" || route.page === "migration-framework"
+        ? "migrations"
+        : route.page === "launch"
+          ? "launch"
+          : "overview";
+
   return (
     <div className="app-shell">
       <header className="topbar">
-        <div className="brand">
+        <a className="brand brand-link" {...linkProps({ page: "overview", hash: "" })}>
           <div className="brand-mark">fb</div>
           <div>
             <div>flare-bench</div>
             <div style={{ fontSize: 11, color: "var(--text-muted)", fontWeight: 400 }}>
-              Cloudflare Edge Platform & cf CLI Benchmark Suite
+              Cloudflare Edge Platform &amp; cf CLI Benchmark Suite
             </div>
           </div>
-        </div>
+        </a>
 
-        <nav className="nav-tabs">
-          <button
-            className={`nav-tab ${tab === "overview" ? "active" : ""}`}
-            onClick={() => setTab("overview")}
+        <nav className="nav-tabs" aria-label="Primary sections">
+          <a
+            className={`nav-tab ${activeNav === "overview" ? "active" : ""}`}
+            {...linkProps({ page: "overview", hash: "" })}
           >
             Overview
-          </button>
-          <button
-            className={`nav-tab ${tab === "evals" ? "active" : ""}`}
-            onClick={() => setTab("evals")}
+          </a>
+          <a
+            className={`nav-tab ${activeNav === "evals" ? "active" : ""}`}
+            {...linkProps({ page: "evals", hash: "" })}
           >
             Agent Benchmarks
-          </button>
-          <button
-            className={`nav-tab ${tab === "migrations" ? "active" : ""}`}
-            onClick={() => setTab("migrations")}
+          </a>
+          <a
+            className={`nav-tab ${activeNav === "migrations" ? "active" : ""}`}
+            {...linkProps({ page: "migrations", hash: "" })}
           >
             cf Migration Matrix
-          </button>
-          <button
-            className={`nav-tab ${tab === "launch" ? "active" : ""}`}
-            onClick={() => setTab("launch")}
+          </a>
+          <a
+            className={`nav-tab ${activeNav === "launch" ? "active" : ""}`}
+            {...linkProps({ page: "launch", hash: "" })}
           >
-            Run & Live Logs
-          </button>
+            Run &amp; Live Logs
+          </a>
         </nav>
 
         <div className="topbar-meta">
@@ -111,7 +132,7 @@ export function App() {
       </header>
 
       <main className="main-wrap">
-        {tab === "overview" && (
+        {route.page === "overview" && (
           <Overview
             health={health}
             leaderboard={leaderboard}
@@ -120,28 +141,47 @@ export function App() {
             latestMigration={latestMig}
             releases={releases}
             totalEvalRuns={evalRuns.length}
-            onNavigate={setTab}
+            routeHash={route.hash}
+            externalHashSeq={externalHashSeq}
+            onSetHash={setHash}
+            linkProps={linkProps}
             onRefresh={loadAll}
           />
         )}
-        {tab === "evals" && (
+        {(route.page === "evals" || route.page === "eval-task") && (
           <AgentLeaderboard
             leaderboard={leaderboard}
             tasks={tasks}
             runs={evalRuns}
+            route={route}
+            loading={loading}
+            externalHashSeq={externalHashSeq}
+            navigate={navigate}
+            setHash={setHash}
+            linkProps={linkProps}
           />
         )}
-        {tab === "migrations" && (
+        {(route.page === "migrations" || route.page === "migration-framework") && (
           <MigrationMatrix
             frameworks={frameworks}
             runs={migRuns}
             latestRun={latestMig}
+            route={route}
+            loading={loading}
+            externalHashSeq={externalHashSeq}
+            navigate={navigate}
+            setHash={setHash}
+            linkProps={linkProps}
           />
         )}
-        {tab === "launch" && (
+        {route.page === "launch" && (
           <RunLauncher
             tasks={tasks}
             frameworks={frameworks}
+            route={route}
+            externalHashSeq={externalHashSeq}
+            navigate={navigate}
+            setHash={setHash}
             onRefresh={loadAll}
           />
         )}

@@ -1,8 +1,14 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { EvalTaskResult, EvalTaskSpec } from "@flare-bench/core";
 import { scoreToGrade } from "@flare-bench/core";
 import { EVAL_TASK_GUIDES } from "../data/eval-guides.ts";
+import {
+  useScrollToElement,
+  type RouterLinkProps,
+} from "../hooks/useRouter.ts";
+import { parseEvalTaskHash } from "../utils/router.ts";
 import { InlineCodeText } from "./InlineCodeText.tsx";
+import { SectionHashAnchor, ShareLinkButton } from "./ShareButton.tsx";
 import { TaskArchitectureDiagram } from "./TaskArchitectureDiagram.tsx";
 
 interface EvalTaskDetailProps {
@@ -10,8 +16,11 @@ interface EvalTaskDetailProps {
   allTasks: EvalTaskSpec[];
   latestResult?: EvalTaskResult;
   modelName?: string;
-  onSelectTask: (taskId: string) => void;
-  onBack: () => void;
+  routeHash: string;
+  externalHashSeq: number;
+  onSetHash: (hash: string, opts?: { replace?: boolean }) => void;
+  backLinkProps: RouterLinkProps;
+  taskLinkProps: (taskId: string) => RouterLinkProps;
 }
 
 export function EvalTaskDetail({
@@ -19,10 +28,32 @@ export function EvalTaskDetail({
   allTasks,
   latestResult,
   modelName,
-  onSelectTask,
-  onBack,
+  routeHash,
+  externalHashSeq,
+  onSetHash,
+  backLinkProps,
+  taskLinkProps,
 }: EvalTaskDetailProps) {
-  const [showPrompt, setShowPrompt] = useState(false);
+  const parsedHash = useMemo(() => parseEvalTaskHash(routeHash), [routeHash]);
+  const [showPrompt, setShowPrompt] = useState<boolean>(parsedHash.expandPrompt);
+  const hashRef = useRef(routeHash);
+  hashRef.current = routeHash;
+
+  useEffect(() => {
+    const current = parseEvalTaskHash(hashRef.current);
+    setShowPrompt(current.expandPrompt);
+  }, [task.id]);
+
+  useEffect(() => {
+    if (!externalHashSeq) return;
+    const next = parseEvalTaskHash(routeHash);
+    if (next.expandPrompt) {
+      setShowPrompt(true);
+    }
+  }, [externalHashSeq, routeHash]);
+
+  useScrollToElement(parsedHash.sectionId, externalHashSeq);
+
   const guide = EVAL_TASK_GUIDES[task.id];
 
   return (
@@ -38,20 +69,20 @@ export function EvalTaskDetail({
             marginBottom: 14,
           }}
         >
-          <button type="button" className="btn btn-sm" onClick={onBack}>
+          <a className="btn btn-sm" {...backLinkProps}>
             ← Back to Agent Benchmarks
-          </button>
+          </a>
 
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            <ShareLinkButton label="Copy Share Link" />
             {allTasks.map((t) => (
-              <button
+              <a
                 key={t.id}
-                type="button"
                 className={`btn btn-sm ${t.id === task.id ? "btn-primary" : ""}`}
-                onClick={() => onSelectTask(t.id)}
+                {...taskLinkProps(t.id)}
               >
                 {t.id}
-              </button>
+              </a>
             ))}
           </div>
         </div>
@@ -112,8 +143,13 @@ export function EvalTaskDetail({
           </div>
         )}
 
-        <h3 className="card-title" style={{ marginBottom: 8 }}>
+        <h3 className="card-title" id="architecture" style={{ marginBottom: 8 }}>
           Cloudflare Architecture &amp; Data Flow
+          <SectionHashAnchor
+            hash="architecture"
+            title="Copy direct link to architecture diagram"
+            onSetHash={onSetHash}
+          />
         </h3>
         <TaskArchitectureDiagram taskId={task.id} />
 
@@ -148,9 +184,14 @@ export function EvalTaskDetail({
       </div>
 
       <div className="grid-2">
-        <div className="card">
+        <div className="card" id="grader">
           <h3 className="card-title" style={{ marginBottom: 10 }}>
             How We Grade It · Grader Checks &amp; Weights
+            <SectionHashAnchor
+              hash="grader"
+              title="Copy direct link to grader checks"
+              onSetHash={onSetHash}
+            />
           </h3>
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {(guide?.graderChecks ?? []).map((chk) => (
@@ -206,9 +247,14 @@ export function EvalTaskDetail({
           )}
         </div>
 
-        <div className="card">
+        <div className="card" id="sla">
           <h3 className="card-title" style={{ marginBottom: 10 }}>
             SLA Budgets &amp; Required HTTP/WS API
+            <SectionHashAnchor
+              hash="sla"
+              title="Copy direct link to SLA budgets"
+              onSetHash={onSetHash}
+            />
           </h3>
           <div className="grid-2 mono" style={{ fontSize: 12, marginBottom: 14 }}>
             <div style={{ background: "var(--bg-surface)", padding: 10, borderRadius: 7 }}>
@@ -269,11 +315,16 @@ export function EvalTaskDetail({
       </div>
 
       {latestResult && (
-        <div className="card">
+        <div className="card" id="telemetry">
           <div className="card-header">
             <div>
               <h3 className="card-title">
                 Measured Telemetry Snapshot · {modelName ?? latestResult.runId}
+                <SectionHashAnchor
+                  hash="telemetry"
+                  title="Copy direct link to telemetry snapshot"
+                  onSetHash={onSetHash}
+                />
               </h3>
               <div className="card-sub mono">
                 {latestResult.resources.workloadOps} measured ops · attempts{" "}
@@ -371,10 +422,18 @@ export function EvalTaskDetail({
         </div>
       )}
 
-      <div className="card">
+      <div className="card" id="prompt">
         <div className="card-header" style={{ marginBottom: showPrompt ? 12 : 0 }}>
           <div>
-            <h3 className="card-title">Full Agent Task Prompt Specification</h3>
+            <h3 className="card-title">
+              Full Agent Task Prompt Specification
+              <SectionHashAnchor
+                hash="prompt"
+                title="Copy direct link to full prompt spec"
+                onActivate={() => setShowPrompt(true)}
+                onSetHash={onSetHash}
+              />
+            </h3>
             <div className="card-sub">
               Exact specification passed to models/CLIs during Direction 1 evaluations
             </div>
@@ -382,7 +441,11 @@ export function EvalTaskDetail({
           <button
             type="button"
             className="btn btn-sm"
-            onClick={() => setShowPrompt((v) => !v)}
+            onClick={() => {
+              const next = !showPrompt;
+              setShowPrompt(next);
+              onSetHash(next ? "prompt" : "", { replace: true });
+            }}
           >
             {showPrompt ? "Hide Prompt" : "View Full Prompt"}
           </button>

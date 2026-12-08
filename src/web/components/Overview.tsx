@@ -13,6 +13,11 @@ import {
   type HealthInfo,
   type ReleaseCheckResponse,
 } from "../api.ts";
+import {
+  useScrollToElement,
+  type RouterControls,
+} from "../hooks/useRouter.ts";
+import { SectionHashAnchor } from "./ShareButton.tsx";
 
 interface OverviewProps {
   health: HealthInfo | null;
@@ -22,7 +27,10 @@ interface OverviewProps {
   latestMigration: MigrationRunSummary | null;
   releases: CfReleaseRecord[];
   totalEvalRuns: number;
-  onNavigate: (tab: "overview" | "evals" | "migrations" | "launch") => void;
+  routeHash: string;
+  externalHashSeq: number;
+  onSetHash: (hash: string, opts?: { replace?: boolean }) => void;
+  linkProps: RouterControls["linkProps"];
   onRefresh: () => Promise<void> | void;
 }
 
@@ -34,9 +42,15 @@ export function Overview({
   latestMigration,
   releases,
   totalEvalRuns,
-  onNavigate,
+  routeHash,
+  externalHashSeq,
+  onSetHash,
+  linkProps,
   onRefresh,
 }: OverviewProps) {
+  const scrollTarget =
+    routeHash === "probe" || routeHash === "releases" ? routeHash : null;
+  useScrollToElement(scrollTarget, externalHashSeq);
   const [probe, setProbe] = useState<DynamicProbeResult | null>(null);
   const [probing, setProbing] = useState(false);
   const [probeError, setProbeError] = useState<string | null>(null);
@@ -183,12 +197,12 @@ export function Overview({
                 Correctness-gated score (0–100) vs normalized USD per 1M edge ops
               </div>
             </div>
-            <button
+            <a
               className="btn btn-sm"
-              onClick={() => onNavigate("evals")}
+              {...linkProps({ page: "evals", hash: "" })}
             >
               View Leaderboard →
-            </button>
+            </a>
           </div>
           {leaderboard.length === 0 ? (
             <div className="empty-box">
@@ -289,12 +303,12 @@ export function Overview({
                 Framework generator pass counts from scaffold through cf deploy --dry-run & smoke
               </div>
             </div>
-            <button
+            <a
               className="btn btn-sm"
-              onClick={() => onNavigate("migrations")}
+              {...linkProps({ page: "migrations", hash: "" })}
             >
               Open Matrix →
-            </button>
+            </a>
           </div>
           {!latestMigration ? (
             <div className="empty-box">
@@ -355,11 +369,16 @@ export function Overview({
         </div>
       </div>
 
-      <div className="card">
+      <div className="card" id="probe">
         <div className="card-header">
           <div>
             <h3 className="card-title">
               Live Cloudflare Worker Loader Self-Probe (`env.LOADER`)
+              <SectionHashAnchor
+                hash="probe"
+                title="Copy direct link to Dynamic Worker Probe"
+                onSetHash={onSetHash}
+              />
             </h3>
             <div className="card-sub">
               Spawns an untrusted isolated Dynamic Worker directly inside this Worker with{" "}
@@ -417,11 +436,16 @@ export function Overview({
         )}
       </div>
 
-      <div className="card">
+      <div className="card" id="releases">
         <div className="card-header">
           <div>
             <h3 className="card-title">
               cf Release Watcher &amp; Retry Policy
+              <SectionHashAnchor
+                hash="releases"
+                title="Copy direct link to cf Release Watcher"
+                onSetHash={onSetHash}
+              />
             </h3>
             <div className="card-sub">
               Cron polls npm every 15m (<code className="mono">{health?.releaseWatchSchedule ?? "*/15 * * * *"}</code>),

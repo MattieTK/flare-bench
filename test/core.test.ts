@@ -18,6 +18,14 @@ import {
   buildMigrationReport,
   classifyMigrationFailure,
 } from "@flare-bench/migration-bench";
+import {
+  buildAppUrl,
+  buildMigrationDetailHash,
+  parseAppUrl,
+  parseEvalTaskHash,
+  parseEvalsHash,
+  parseMigrationDetailHash,
+} from "../src/web/utils/router.ts";
 
 describe("@flare-bench/core scoring & pricing", () => {
   it("estimates normalized $/1M ops across Workers, D1, DO, KV, R2, Queues, Workflows", () => {
@@ -502,5 +510,212 @@ describe("@flare-bench/core retry-at-least-once policy", () => {
     expect(res.flakyRecovered).toBe(true);
     expect(res.firstAttemptStatus).toBe("failed");
     expect(res.score.total).toBe(92);
+  });
+});
+
+describe("web URL path routing and hash codec", () => {
+  it("parses and builds all 6 application routes with query params and hash", () => {
+    expect(parseAppUrl("/", "", "#probe")).toEqual({
+      page: "overview",
+      hash: "probe",
+    });
+    expect(buildAppUrl({ page: "overview", hash: "releases" })).toBe(
+      "/#releases",
+    );
+
+    const evalsRoute = parseAppUrl(
+      "/evals/",
+      "?run=eval-123&sort=avgCostPer1M",
+      "#telemetry/edge-rate-ledger",
+    );
+    expect(evalsRoute).toEqual({
+      page: "evals",
+      runId: "eval-123",
+      sort: "avgCostPer1M",
+      hash: "telemetry/edge-rate-ledger",
+    });
+    expect(buildAppUrl(evalsRoute)).toBe(
+      "/evals?run=eval-123&sort=avgCostPer1M#telemetry/edge-rate-ledger",
+    );
+
+    const taskRoute = parseAppUrl(
+      "/evals/tasks/edge-rate-ledger",
+      "?run=eval-123",
+      "#prompt",
+    );
+    expect(taskRoute).toEqual({
+      page: "eval-task",
+      taskId: "edge-rate-ledger",
+      runId: "eval-123",
+      hash: "prompt",
+    });
+    expect(buildAppUrl(taskRoute)).toBe(
+      "/evals/tasks/edge-rate-ledger?run=eval-123#prompt",
+    );
+
+    const migRoute = parseAppUrl(
+      "/migrations",
+      "?run=mig-1&tier=T2",
+      "",
+    );
+    expect(migRoute).toEqual({
+      page: "migrations",
+      runId: "mig-1",
+      tier: "T2",
+      hash: "",
+    });
+    expect(buildAppUrl(migRoute)).toBe("/migrations?run=mig-1&tier=T2");
+
+    const fwRoute = parseAppUrl(
+      "/migrations/my%20fw/",
+      "?run=mig-1",
+      "#stage/build",
+    );
+    expect(fwRoute).toEqual({
+      page: "migration-framework",
+      frameworkId: "my fw",
+      runId: "mig-1",
+      hash: "stage/build",
+    });
+    expect(buildAppUrl(fwRoute)).toBe(
+      "/migrations/my%20fw?run=mig-1#stage/build",
+    );
+
+    // Alias /migrations/runs/:runId/:frameworkId
+    expect(
+      parseAppUrl("/migrations/runs/mig-run-99/hugo", "", "#terminal/build"),
+    ).toEqual({
+      page: "migration-framework",
+      frameworkId: "hugo",
+      runId: "mig-run-99",
+      hash: "terminal/build",
+    });
+
+    const launchRoute = parseAppUrl("/launch", "?run=mig-99", "#logs");
+    expect(launchRoute).toEqual({
+      page: "launch",
+      runId: "mig-99",
+      hash: "logs",
+    });
+    expect(buildAppUrl(launchRoute)).toBe("/launch?run=mig-99#logs");
+
+    // Unknown paths fall back to overview
+    expect(parseAppUrl("/unknown/nested/path", "", "#probe")).toEqual({
+      page: "overview",
+      hash: "probe",
+    });
+  });
+
+  it("parses and builds MigrationFrameworkDetail hashes accurately", () => {
+    expect(parseMigrationDetailHash("#terminal")).toEqual({
+      tab: "terminal",
+      stageFilter: "all",
+      openStages: [],
+      hasExplicitStages: false,
+      scrollTargetId: "detail-tabs",
+    });
+
+    expect(parseMigrationDetailHash("#terminal/build")).toEqual({
+      tab: "terminal",
+      stageFilter: "build",
+      openStages: [],
+      hasExplicitStages: false,
+      scrollTargetId: "detail-tabs",
+    });
+
+    expect(parseMigrationDetailHash("#container/attempt-2")).toEqual({
+      tab: "container",
+      stageFilter: "all",
+      attempt: 2,
+      openStages: [],
+      hasExplicitStages: false,
+      scrollTargetId: "detail-tabs",
+    });
+
+    expect(parseMigrationDetailHash("#stage/build")).toEqual({
+      tab: "stages",
+      stageFilter: "all",
+      openStages: ["build"],
+      hasExplicitStages: true,
+      scrollTargetId: "stage-build",
+    });
+
+    expect(
+      parseMigrationDetailHash("#stages/generate,bogus,migrate,build,build"),
+    ).toEqual({
+      tab: "stages",
+      stageFilter: "all",
+      openStages: ["generate", "migrate", "build"],
+      hasExplicitStages: true,
+      scrollTargetId: "stage-generate",
+    });
+
+    expect(parseMigrationDetailHash("#audit").tab).toBe("audit");
+    expect(parseMigrationDetailHash("#artifacts/canonical")).toEqual({
+      tab: "artifacts",
+      stageFilter: "all",
+      openStages: [],
+      hasExplicitStages: false,
+      artifactTarget: "canonical",
+      scrollTargetId: "detail-tabs",
+    });
+    expect(parseMigrationDetailHash("#artifacts/attempt-1")).toEqual({
+      tab: "artifacts",
+      stageFilter: "all",
+      openStages: [],
+      hasExplicitStages: false,
+      artifactTarget: 1,
+      scrollTargetId: "detail-tabs",
+    });
+
+    expect(
+      buildMigrationDetailHash({ tab: "terminal", stageFilter: "migrate" }),
+    ).toBe("terminal/migrate");
+    expect(buildMigrationDetailHash({ tab: "container", attempt: 2 })).toBe(
+      "container/attempt-2",
+    );
+    expect(buildMigrationDetailHash({ tab: "stages", openStages: [] })).toBe(
+      "stages",
+    );
+    expect(
+      buildMigrationDetailHash({ tab: "stages", openStages: ["build"] }),
+    ).toBe("stage/build");
+    expect(
+      buildMigrationDetailHash({
+        tab: "stages",
+        openStages: ["generate", "migrate", "build"],
+      }),
+    ).toBe("stages/generate,migrate,build");
+    expect(
+      buildMigrationDetailHash({ tab: "artifacts", artifactTarget: "canonical" }),
+    ).toBe("artifacts/canonical");
+    expect(
+      buildMigrationDetailHash({ tab: "artifacts", artifactTarget: 2 }),
+    ).toBe("artifacts/attempt-2");
+  });
+
+  it("parses EvalTaskDetail and AgentLeaderboard hashes", () => {
+    expect(parseEvalTaskHash("#prompt")).toEqual({
+      expandPrompt: true,
+      sectionId: "prompt",
+    });
+    expect(parseEvalTaskHash("#architecture")).toEqual({
+      expandPrompt: false,
+      sectionId: "architecture",
+    });
+    expect(parseEvalTaskHash("")).toEqual({
+      expandPrompt: false,
+      sectionId: null,
+    });
+
+    expect(parseEvalsHash("#methodology")).toEqual({
+      expandMethodology: true,
+      sectionId: "methodology",
+    });
+    expect(parseEvalsHash("#telemetry/edge-rate-ledger")).toEqual({
+      expandMethodology: false,
+      telemetryTaskId: "edge-rate-ledger",
+      sectionId: "telemetry",
+    });
   });
 });

@@ -6,18 +6,33 @@ import type {
   LiveRunEvent,
 } from "@flare-bench/core";
 import { api, connectRunWebSocket } from "../api.ts";
+import {
+  useScrollToElement,
+  type RouterControls,
+} from "../hooks/useRouter.ts";
+import { buildAppUrl, type AppRoute } from "../utils/router.ts";
+import { SectionHashAnchor, ShareLinkButton } from "./ShareButton.tsx";
 
 interface RunLauncherProps {
   tasks: EvalTaskSpec[];
   frameworks: FrameworkMigrationSpec[];
+  route: AppRoute;
+  externalHashSeq: number;
+  navigate: RouterControls["navigate"];
+  setHash: RouterControls["setHash"];
   onRefresh: () => void;
 }
 
 export function RunLauncher({
   tasks,
   frameworks,
+  route,
+  externalHashSeq,
+  navigate,
+  setHash,
   onRefresh,
 }: RunLauncherProps) {
+  const urlRunId = route.page === "launch" ? route.runId ?? null : null;
   const [provider, setProvider] = useState<AgentProvider>("reference");
   const [model, setModel] = useState("cloudflare-reference-v1");
   const [selectedTasks, setSelectedTasks] = useState<string[]>(
@@ -33,11 +48,24 @@ export function RunLauncher({
     "wrangler-complex",
   ]);
   const [refreshCf, setRefreshCf] = useState(true);
-  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const [activeRunId, setActiveRunId] = useState<string | null>(urlRunId);
   const [wsState, setWsState] = useState<string>("idle");
   const [logs, setLogs] = useState<LiveRunEvent[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setActiveRunId(urlRunId);
+  }, [urlRunId]);
+
+  const scrollTarget =
+    route.page === "launch" &&
+    (route.hash === "eval" ||
+      route.hash === "migration" ||
+      route.hash === "logs")
+      ? route.hash
+      : null;
+  useScrollToElement(scrollTarget, externalHashSeq);
 
   useEffect(() => {
     if (!activeRunId) return;
@@ -66,6 +94,7 @@ export function RunLauncher({
         taskIds: selectedTasks,
       });
       setActiveRunId(res.runId);
+      navigate({ page: "launch", runId: res.runId, hash: "logs" }, { replace: true });
       onRefresh();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -84,6 +113,7 @@ export function RunLauncher({
         refreshCfLatest: refreshCf,
       });
       setActiveRunId(res.runId);
+      navigate({ page: "launch", runId: res.runId, hash: "logs" }, { replace: true });
       onRefresh();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -101,10 +131,17 @@ export function RunLauncher({
       )}
 
       <div className="grid-2">
-        <div className="card">
+        <div className="card" id="eval">
           <div className="card-header">
             <div>
-              <h3 className="card-title">Launch Direction 1 · Agent Eval Workflow</h3>
+              <h3 className="card-title">
+                Launch Direction 1 · Agent Eval Workflow
+                <SectionHashAnchor
+                  hash="eval"
+                  title="Copy direct link to Agent Eval Launcher"
+                  onSetHash={setHash}
+                />
+              </h3>
               <div className="card-sub">
                 Dispatches <code className="mono">EvalRunWorkflow</code> → Cloudflare Container DO
               </div>
@@ -166,11 +203,16 @@ export function RunLauncher({
           </div>
         </div>
 
-        <div className="card">
+        <div className="card" id="migration">
           <div className="card-header">
             <div>
               <h3 className="card-title">
                 Launch Direction 2 · cf Migration Matrix Workflow
+                <SectionHashAnchor
+                  hash="migration"
+                  title="Copy direct link to Migration Launcher"
+                  onSetHash={setHash}
+                />
               </h3>
               <div className="card-sub">
                 Dispatches <code className="mono">MigrationMatrixWorkflow</code> across Containers
@@ -291,26 +333,37 @@ export function RunLauncher({
         </div>
       </div>
 
-      <div className="card">
+      <div className="card" id="logs">
         <div className="card-header">
           <div>
             <h3 className="card-title">
               Live WebSocket Stream (`BenchmarkRunnerDO` Hibernation API)
+              <SectionHashAnchor
+                hash="logs"
+                title="Copy direct link to Live Logs"
+                onSetHash={setHash}
+              />
             </h3>
             <div className="card-sub mono">
               Run: {activeRunId ?? "(none active)"} · socket: {wsState}
             </div>
           </div>
           {activeRunId && (
-            <button
-              className="btn btn-sm"
-              onClick={async () => {
-                const { logs: fetched } = await api.getRunLogs(activeRunId);
-                setLogs(fetched);
-              }}
-            >
-              Fetch DO SQLite Logs
-            </button>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <ShareLinkButton
+                url={buildAppUrl({ page: "launch", runId: activeRunId, hash: "logs" })}
+                label="Copy Live Logs Link"
+              />
+              <button
+                className="btn btn-sm"
+                onClick={async () => {
+                  const { logs: fetched } = await api.getRunLogs(activeRunId);
+                  setLogs(fetched);
+                }}
+              >
+                Fetch DO SQLite Logs
+              </button>
+            </div>
           )}
         </div>
         <div className="terminal">

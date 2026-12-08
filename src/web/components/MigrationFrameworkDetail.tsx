@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   FailureClassification,
   FrameworkMigrationSpec,
@@ -7,17 +7,30 @@ import type {
   MigrationStageName,
 } from "@flare-bench/core";
 import { api, type MigrationFrameworkLogsResponse } from "../api.ts";
+import {
+  useScrollToElement,
+  type RouterLinkProps,
+} from "../hooks/useRouter.ts";
+import {
+  MIGRATION_STAGES,
+  buildMigrationDetailHash,
+  parseMigrationDetailHash,
+  type MigrationDetailTab,
+} from "../utils/router.ts";
 import { cleanTerminalOutput } from "../utils/terminal.ts";
+import { SectionHashAnchor, ShareLinkButton } from "./ShareButton.tsx";
 
 interface MigrationFrameworkDetailProps {
   spec: FrameworkMigrationSpec;
   result?: MigrationFrameworkResult;
   run: MigrationRunSummary | null;
-  onBack: () => void;
-  onSelectSibling?: (delta: -1 | 1) => void;
+  routeHash: string;
+  externalHashSeq: number;
+  onSetHash: (hash: string, opts?: { replace?: boolean }) => void;
+  backLinkProps: RouterLinkProps;
+  prevLinkProps?: RouterLinkProps;
+  nextLinkProps?: RouterLinkProps;
 }
-
-type DetailTab = "terminal" | "container" | "stages" | "audit" | "artifacts";
 
 const FAILURE_CLASS_DESCRIPTIONS: Record<FailureClassification, string> = {
   none: "All executed stages and transfer audit checks passed cleanly.",
@@ -71,40 +84,118 @@ function stageCommandLabel(
   }
 }
 
+function openStagesToRecord(
+  openStages: MigrationStageName[],
+): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  for (const s of openStages) {
+    out[s] = true;
+  }
+  return out;
+}
+
+function recordToOpenStages(
+  expanded: Record<string, boolean>,
+): MigrationStageName[] {
+  return MIGRATION_STAGES.filter((s) => Boolean(expanded[s]));
+}
+
 export function MigrationFrameworkDetail({
   spec,
   result,
   run,
-  onBack,
-  onSelectSibling,
+  routeHash,
+  externalHashSeq,
+  onSetHash,
+  backLinkProps,
+  prevLinkProps,
+  nextLinkProps,
 }: MigrationFrameworkDetailProps) {
-  const [tab, setTab] = useState<DetailTab>("terminal");
+  const initialHash = useMemo(
+    () => parseMigrationDetailHash(routeHash),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  const [tab, setTab] = useState<MigrationDetailTab>(initialHash.tab);
   const [rawAnsi, setRawAnsi] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [stageFilter, setStageFilter] = useState<MigrationStageName | "all">("all");
-  const [expandedStages, setExpandedStages] = useState<Record<string, boolean>>({});
-  const [logsResp, setLogsResp] = useState<MigrationFrameworkLogsResponse | null>(null);
-  const [logsLoading, setLogsLoading] = useState(false);
-  const [logsError, setLogsError] = useState<string | null>(null);
-  const [selectedAttempt, setSelectedAttempt] = useState<number>(1);
-  const [artifactKey, setArtifactKey] = useState<string | null>(null);
-  const [artifactBody, setArtifactBody] = useState<string | null>(null);
-  const [artifactError, setArtifactError] = useState<string | null>(null);
-
-  useEffect(() => {
-    setStageFilter("all");
-    setExpandedStages(() => {
+  const [stageFilter, setStageFilter] = useState<MigrationStageName | "all">(
+    initialHash.stageFilter,
+  );
+  const [expandedStages, setExpandedStages] = useState<Record<string, boolean>>(
+    () => {
+      if (initialHash.hasExplicitStages) {
+        return openStagesToRecord(initialHash.openStages);
+      }
       const initial: Record<string, boolean> = {};
       for (const st of result?.stages ?? []) {
         if (st.status === "fail") initial[st.stage] = true;
       }
       return initial;
-    });
+    },
+  );
+  const [logsResp, setLogsResp] =
+    useState<MigrationFrameworkLogsResponse | null>(null);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logsError, setLogsError] = useState<string | null>(null);
+  const [selectedAttempt, setSelectedAttempt] = useState<number>(
+    initialHash.attempt ?? result?.attempts ?? 1,
+  );
+  const [artifactKey, setArtifactKey] = useState<string | null>(null);
+  const [artifactTarget, setArtifactTarget] = useState<
+    "canonical" | number | undefined
+  >(initialHash.artifactTarget);
+  const [artifactBody, setArtifactBody] = useState<string | null>(null);
+  const [artifactError, setArtifactError] = useState<string | null>(null);
+
+  const routeHashRef = useRef(routeHash);
+  routeHashRef.current = routeHash;
+
+  const parsedCurrentHash = useMemo(
+    () => parseMigrationDetailHash(routeHash),
+    [routeHash],
+  );
+
+  // Sync when spec/result changes, respecting explicit hash state
+  useEffect(() => {
+    const parsed = parseMigrationDetailHash(routeHashRef.current);
+    setTab(parsed.tab);
+    setStageFilter(parsed.stageFilter);
+    setArtifactTarget(parsed.artifactTarget);
     setArtifactKey(null);
     setArtifactBody(null);
     setArtifactError(null);
-    setSelectedAttempt(result?.attempts ?? 1);
+
+    if (parsed.hasExplicitStages) {
+      setExpandedStages(openStagesToRecord(parsed.openStages));
+    } else {
+      const initial: Record<string, boolean> = {};
+      for (const st of result?.stages ?? []) {
+        if (st.status === "fail") initial[st.stage] = true;
+      }
+      setExpandedStages(initial);
+    }
+
+    setSelectedAttempt(parsed.attempt ?? result?.attempts ?? 1);
   }, [spec.id, result?.id, result?.attempts, result?.stages]);
+
+  // Apply external hash navigation (initial deep link, browser back/forward, manual URL edit)
+  useEffect(() => {
+    if (!externalHashSeq) return;
+    const parsed = parseMigrationDetailHash(routeHash);
+    setTab(parsed.tab);
+    setStageFilter(parsed.stageFilter);
+    if (parsed.attempt) {
+      setSelectedAttempt(parsed.attempt);
+    }
+    if (parsed.hasExplicitStages) {
+      setExpandedStages(openStagesToRecord(parsed.openStages));
+    }
+    if (parsed.artifactTarget !== undefined) {
+      setArtifactTarget(parsed.artifactTarget);
+    }
+  }, [externalHashSeq, routeHash]);
 
   useEffect(() => {
     if (!run?.id || !result) {
@@ -119,7 +210,10 @@ export function MigrationFrameworkDetail({
       .then((res) => {
         if (!active) return;
         setLogsResp(res);
-        if (res.attempts.length > 0) {
+        const parsed = parseMigrationDetailHash(routeHashRef.current);
+        if (parsed.attempt) {
+          setSelectedAttempt(parsed.attempt);
+        } else if (res.attempts.length > 0) {
           setSelectedAttempt(res.attempts[res.attempts.length - 1].attempt);
         }
       })
@@ -134,6 +228,109 @@ export function MigrationFrameworkDetail({
       active = false;
     };
   }, [run?.id, spec.id, result]);
+
+  const fetchArtifactKey = useCallback(async (key: string) => {
+    setArtifactKey(key);
+    setArtifactError(null);
+    try {
+      const txt = await api.getArtifact(key);
+      setArtifactBody(txt);
+    } catch (err) {
+      setArtifactBody(null);
+      setArtifactError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  // Auto-load R2 JSON artifact when deep-linked via #artifacts/canonical or #artifacts/attempt-<n>
+  useEffect(() => {
+    if (tab !== "artifacts" || artifactTarget === undefined) return;
+    let resolvedKey: string | undefined;
+    if (artifactTarget === "canonical") {
+      resolvedKey = result?.artifactKey;
+    } else {
+      resolvedKey =
+        logsResp?.attempts.find((a) => a.attempt === artifactTarget)
+          ?.artifactKey ?? undefined;
+    }
+    if (resolvedKey && resolvedKey !== artifactKey) {
+      void fetchArtifactKey(resolvedKey);
+    }
+  }, [tab, artifactTarget, result?.artifactKey, logsResp, artifactKey, fetchArtifactKey]);
+
+  const scrollTrigger =
+    externalHashSeq > 0 && result ? `${externalHashSeq}:${result.id}` : 0;
+  useScrollToElement(parsedCurrentHash.scrollTargetId, scrollTrigger);
+
+  const selectTab = (nextTab: MigrationDetailTab) => {
+    setTab(nextTab);
+    onSetHash(
+      buildMigrationDetailHash({
+        tab: nextTab,
+        stageFilter,
+        attempt: selectedAttempt,
+        openStages: recordToOpenStages(expandedStages),
+        artifactTarget,
+      }),
+      { replace: true },
+    );
+  };
+
+  const selectStageFilter = (nextFilter: MigrationStageName | "all") => {
+    setStageFilter(nextFilter);
+    onSetHash(
+      buildMigrationDetailHash({
+        tab: "terminal",
+        stageFilter: nextFilter,
+      }),
+      { replace: true },
+    );
+  };
+
+  const selectAttemptTab = (attempt: number) => {
+    setSelectedAttempt(attempt);
+    onSetHash(
+      buildMigrationDetailHash({
+        tab: "container",
+        attempt,
+      }),
+      { replace: true },
+    );
+  };
+
+  const toggleStageAccordion = (stage: MigrationStageName) => {
+    const next = {
+      ...expandedStages,
+      [stage]: !expandedStages[stage],
+    };
+    setExpandedStages(next);
+    onSetHash(
+      buildMigrationDetailHash({
+        tab: "stages",
+        openStages: recordToOpenStages(next),
+      }),
+      { replace: true },
+    );
+  };
+
+  const openSingleStage = (stage: MigrationStageName) => {
+    setTab("stages");
+    setExpandedStages((prev) => ({
+      ...prev,
+      [stage]: true,
+    }));
+  };
+
+  const selectArtifact = (key: string, target: "canonical" | number) => {
+    setArtifactTarget(target);
+    onSetHash(
+      buildMigrationDetailHash({
+        tab: "artifacts",
+        artifactTarget: target,
+      }),
+      { replace: true },
+    );
+    void fetchArtifactKey(key);
+  };
 
   const formatOutput = (raw?: string): string => {
     if (!raw) return "";
@@ -160,22 +357,13 @@ export function MigrationFrameworkDetail({
       .join("\n\n");
   }, [result, stageFilter, rawAnsi, spec]);
 
-  const failedStageObj = result?.stages.find((s) => s.status === "fail") ?? null;
+  const failedStageObj =
+    result?.stages.find((s) => s.status === "fail") ?? null;
   const failedDiag = failedStageObj
-    ? cleanTerminalOutput(failedStageObj.stderrSnippet || failedStageObj.stdoutSnippet)
+    ? cleanTerminalOutput(
+        failedStageObj.stderrSnippet || failedStageObj.stdoutSnippet,
+      )
     : "";
-
-  const loadArtifact = async (key: string) => {
-    setArtifactKey(key);
-    setArtifactError(null);
-    try {
-      const txt = await api.getArtifact(key);
-      setArtifactBody(txt);
-    } catch (err) {
-      setArtifactBody(null);
-      setArtifactError(err instanceof Error ? err.message : String(err));
-    }
-  };
 
   const copyTerminal = async () => {
     try {
@@ -204,17 +392,26 @@ export function MigrationFrameworkDetail({
             marginBottom: 14,
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <button type="button" className="btn btn-sm" onClick={onBack}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              flexWrap: "wrap",
+            }}
+          >
+            <a className="btn btn-sm" {...backLinkProps}>
               ← Back to Matrix
-            </button>
+            </a>
             <span className="chip">{spec.category}</span>
             <span className="chip">{spec.migrationMode}</span>
             <span className="chip mono">{spec.generatorPackage}</span>
             {spec.audienceTier && (
               <span className="chip mono">
                 {spec.audienceTier}
-                {spec.audienceScore !== undefined ? ` · ${spec.audienceScore.toFixed(1)}` : ""}
+                {spec.audienceScore !== undefined
+                  ? ` · ${spec.audienceScore.toFixed(1)}`
+                  : ""}
               </span>
             )}
             {spec.cfRegistryStatus && (
@@ -222,24 +419,19 @@ export function MigrationFrameworkDetail({
             )}
           </div>
 
-          {onSelectSibling && (
-            <div style={{ display: "flex", gap: 6 }}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => onSelectSibling(-1)}
-              >
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            <ShareLinkButton label="Copy Share Link" />
+            {prevLinkProps && (
+              <a className="btn btn-sm" {...prevLinkProps}>
                 ← Prev Framework
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => onSelectSibling(1)}
-              >
+              </a>
+            )}
+            {nextLinkProps && (
+              <a className="btn btn-sm" {...nextLinkProps}>
                 Next Framework →
-              </button>
-            </div>
-          )}
+              </a>
+            )}
+          </div>
         </div>
 
         <div className="card-header" style={{ marginBottom: 10 }}>
@@ -251,7 +443,10 @@ export function MigrationFrameworkDetail({
               </span>
             </h2>
             <div className="card-sub mono" style={{ marginTop: 4 }}>
-              Generator command: <code style={{ color: "var(--accent)" }}>{spec.generatorCommand}</code>
+              Generator command:{" "}
+              <code style={{ color: "var(--accent)" }}>
+                {spec.generatorCommand}
+              </code>
               {spec.installCommand ? ` && ${spec.installCommand}` : ""}
             </div>
             {spec.notes && (
@@ -262,13 +457,24 @@ export function MigrationFrameworkDetail({
           </div>
 
           {result ? (
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <span className={`pill ${result.status}`} style={{ fontSize: 12, padding: "4px 10px" }}>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              <span
+                className={`pill ${result.status}`}
+                style={{ fontSize: 12, padding: "4px 10px" }}
+              >
                 {result.status}
               </span>
               <span className="chip mono">cf v{result.cfVersion}</span>
               <span className="chip mono">
-                {result.attempts ?? 1} attempt{(result.attempts ?? 1) === 1 ? "" : "s"}
+                {result.attempts ?? 1} attempt
+                {(result.attempts ?? 1) === 1 ? "" : "s"}
                 {result.flakyRecovered ? " · recovered" : ""}
               </span>
             </div>
@@ -278,7 +484,10 @@ export function MigrationFrameworkDetail({
         </div>
 
         {result && result.status !== "pass" && (
-          <div className={`detail-banner ${result.status}`} style={{ marginBottom: 14 }}>
+          <div
+            className={`detail-banner ${result.status}`}
+            style={{ marginBottom: 14 }}
+          >
             <div
               style={{
                 display: "flex",
@@ -296,12 +505,15 @@ export function MigrationFrameworkDetail({
               </strong>
               {result.attempts && result.attempts > 1 && (
                 <span className="card-sub mono">
-                  Retried across {result.attempts} isolated Container DO runs (attempt 1:{" "}
-                  {result.firstAttemptStatus ?? result.status})
+                  Retried across {result.attempts} isolated Container DO runs
+                  (attempt 1: {result.firstAttemptStatus ?? result.status})
                 </span>
               )}
             </div>
-            <div className="card-sub" style={{ marginBottom: failedDiag ? 8 : 0 }}>
+            <div
+              className="card-sub"
+              style={{ marginBottom: failedDiag ? 8 : 0 }}
+            >
               {FAILURE_CLASS_DESCRIPTIONS[result.failureClass]}
             </div>
             {failedDiag && (
@@ -314,18 +526,36 @@ export function MigrationFrameworkDetail({
 
         {result && (
           <div className="grid-4">
-            <div style={{ background: "var(--bg-surface)", padding: 11, borderRadius: 8 }}>
+            <div
+              style={{
+                background: "var(--bg-surface)",
+                padding: 11,
+                borderRadius: 8,
+              }}
+            >
               <div className="kpi-label">Generator / Framework Ver</div>
-              <div className="mono" style={{ fontSize: 13, fontWeight: 700, marginTop: 4 }}>
+              <div
+                className="mono"
+                style={{ fontSize: 13, fontWeight: 700, marginTop: 4 }}
+              >
                 {result.frameworkVersion ?? "—"}
               </div>
               <div className="card-sub mono">
                 CLI: {result.generatorVersion ?? "—"}
               </div>
             </div>
-            <div style={{ background: "var(--bg-surface)", padding: 11, borderRadius: 8 }}>
+            <div
+              style={{
+                background: "var(--bg-surface)",
+                padding: 11,
+                borderRadius: 8,
+              }}
+            >
               <div className="kpi-label">Bundle &amp; Assets</div>
-              <div className="mono" style={{ fontSize: 15, fontWeight: 700, marginTop: 4 }}>
+              <div
+                className="mono"
+                style={{ fontSize: 15, fontWeight: 700, marginTop: 4 }}
+              >
                 {result.bundleGzipBytes > 0
                   ? `${(result.bundleGzipBytes / 1024).toFixed(1)} KB gzip`
                   : "Assets / N/A"}
@@ -335,9 +565,18 @@ export function MigrationFrameworkDetail({
                 {(result.assetBytes / 1024).toFixed(1)} KB
               </div>
             </div>
-            <div style={{ background: "var(--bg-surface)", padding: 11, borderRadius: 8 }}>
+            <div
+              style={{
+                background: "var(--bg-surface)",
+                padding: 11,
+                borderRadius: 8,
+              }}
+            >
               <div className="kpi-label">Startup / Smoke TTFB</div>
-              <div className="mono" style={{ fontSize: 15, fontWeight: 700, marginTop: 4 }}>
+              <div
+                className="mono"
+                style={{ fontSize: 15, fontWeight: 700, marginTop: 4 }}
+              >
                 {result.startupMs > 0 ? `${result.startupMs}ms` : "—"} /{" "}
                 {result.smokeTtfbMs > 0 ? `${result.smokeTtfbMs}ms` : "—"}
               </div>
@@ -345,13 +584,23 @@ export function MigrationFrameworkDetail({
                 Total duration {(result.durationMs / 1000).toFixed(1)}s
               </div>
             </div>
-            <div style={{ background: "var(--bg-surface)", padding: 11, borderRadius: 8 }}>
+            <div
+              style={{
+                background: "var(--bg-surface)",
+                padding: 11,
+                borderRadius: 8,
+              }}
+            >
               <div className="kpi-label">Git Diff Footprint</div>
-              <div className="mono" style={{ fontSize: 15, fontWeight: 700, marginTop: 4 }}>
+              <div
+                className="mono"
+                style={{ fontSize: 15, fontWeight: 700, marginTop: 4 }}
+              >
                 {result.gitDiffSummary.totalFilesChanged} files changed
               </div>
               <div className="card-sub mono">
-                +{result.gitDiffSummary.added.length} / ~{result.gitDiffSummary.modified.length} / -
+                +{result.gitDiffSummary.added.length} / ~
+                {result.gitDiffSummary.modified.length} / -
                 {result.gitDiffSummary.deleted.length}
               </div>
             </div>
@@ -360,42 +609,44 @@ export function MigrationFrameworkDetail({
       </div>
 
       {result && (
-        <div className="card">
+        <div className="card" id="detail-tabs">
           <div className="subtab-bar">
             <button
               type="button"
               className={`subtab-btn ${tab === "terminal" ? "active" : ""}`}
-              onClick={() => setTab("terminal")}
+              onClick={() => selectTab("terminal")}
             >
               Stage Terminal Output
             </button>
             <button
               type="button"
               className={`subtab-btn ${tab === "container" ? "active" : ""}`}
-              onClick={() => setTab("container")}
+              onClick={() => selectTab("container")}
             >
               Container DO Logs (
-              {logsResp?.attempts.reduce((s, a) => s + a.logs.length, 0) ?? "…"})
+              {logsResp?.attempts.reduce((s, a) => s + a.logs.length, 0) ??
+                "…"}
+              )
             </button>
             <button
               type="button"
               className={`subtab-btn ${tab === "stages" ? "active" : ""}`}
-              onClick={() => setTab("stages")}
+              onClick={() => selectTab("stages")}
             >
               7-Stage Breakdown ({result.stages.length})
             </button>
             <button
               type="button"
               className={`subtab-btn ${tab === "audit" ? "active" : ""}`}
-              onClick={() => setTab("audit")}
+              onClick={() => selectTab("audit")}
             >
-              Transfer Audit &amp; Git Diff ({result.transferAudit.requiredPassed}/
-              {result.transferAudit.requiredTotal})
+              Transfer Audit &amp; Git Diff ({result.transferAudit.requiredPassed}
+              /{result.transferAudit.requiredTotal})
             </button>
             <button
               type="button"
               className={`subtab-btn ${tab === "artifacts" ? "active" : ""}`}
-              onClick={() => setTab("artifacts")}
+              onClick={() => selectTab("artifacts")}
             >
               R2 JSON Artifacts
             </button>
@@ -417,7 +668,7 @@ export function MigrationFrameworkDetail({
                   <button
                     type="button"
                     className={`btn btn-sm ${stageFilter === "all" ? "btn-primary" : ""}`}
-                    onClick={() => setStageFilter("all")}
+                    onClick={() => selectStageFilter("all")}
                   >
                     All Stages
                   </button>
@@ -426,7 +677,7 @@ export function MigrationFrameworkDetail({
                       key={st.stage}
                       type="button"
                       className={`btn btn-sm ${stageFilter === st.stage ? "btn-primary" : ""}`}
-                      onClick={() => setStageFilter(st.stage)}
+                      onClick={() => selectStageFilter(st.stage)}
                     >
                       {st.stage} ({st.status})
                     </button>
@@ -452,7 +703,8 @@ export function MigrationFrameworkDetail({
               </div>
 
               <pre className="terminal" style={{ maxHeight: 540 }}>
-                {unifiedTerminalText || "No terminal output was recorded for this run."}
+                {unifiedTerminalText ||
+                  "No terminal output was recorded for this run."}
               </pre>
             </>
           )}
@@ -475,7 +727,7 @@ export function MigrationFrameworkDetail({
                       key={att.attempt}
                       type="button"
                       className={`btn btn-sm ${selectedAttempt === att.attempt ? "btn-primary" : ""}`}
-                      onClick={() => setSelectedAttempt(att.attempt)}
+                      onClick={() => selectAttemptTab(att.attempt)}
                     >
                       Attempt #{att.attempt} ({att.logs.length} events)
                     </button>
@@ -505,7 +757,9 @@ export function MigrationFrameworkDetail({
                 </pre>
               ) : (
                 <div className="empty-box">
-                  No Container DO stream events stored for this attempt (locally ingested runs record full stdout/stderr in Stage Terminal Output and R2 JSON Artifacts).
+                  No Container DO stream events stored for this attempt (locally
+                  ingested runs record full stdout/stderr in Stage Terminal Output
+                  and R2 JSON Artifacts).
                 </div>
               )}
             </>
@@ -518,42 +772,70 @@ export function MigrationFrameworkDetail({
                 const cleanedOut = formatOutput(st.stdoutSnippet);
                 const cleanedErr = formatOutput(st.stderrSnippet);
                 return (
-                  <div key={st.stage} className="stage-accordion">
-                    <button
-                      type="button"
-                      className="stage-accordion-head"
-                      onClick={() =>
-                        setExpandedStages((prev) => ({
-                          ...prev,
-                          [st.stage]: !prev[st.stage],
-                        }))
-                      }
-                    >
-                      <div>
-                        <strong className="mono">{st.stage}</strong>
-                        <span className="card-sub" style={{ marginLeft: 10 }}>
-                          {st.summary}
-                        </span>
-                      </div>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                        {st.exitCode !== undefined && (
-                          <span className="chip mono">exit {st.exitCode}</span>
-                        )}
-                        <span className="card-sub mono">{st.durationMs}ms</span>
-                        <span className={`pill ${st.status}`}>{st.status}</span>
-                        <span className="card-sub mono">{isOpen ? "▼" : "▶"}</span>
-                      </div>
-                    </button>
+                  <div
+                    key={st.stage}
+                    id={`stage-${st.stage}`}
+                    className="stage-accordion"
+                  >
+                    <div className="stage-accordion-bar">
+                      <button
+                        type="button"
+                        className="stage-accordion-head"
+                        aria-expanded={isOpen}
+                        onClick={() => toggleStageAccordion(st.stage)}
+                      >
+                        <div>
+                          <strong className="mono">{st.stage}</strong>
+                          <span className="card-sub" style={{ marginLeft: 10 }}>
+                            {st.summary}
+                          </span>
+                        </div>
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 8,
+                          }}
+                        >
+                          {st.exitCode !== undefined && (
+                            <span className="chip mono">
+                              exit {st.exitCode}
+                            </span>
+                          )}
+                          <span className="card-sub mono">
+                            {st.durationMs}ms
+                          </span>
+                          <span className={`pill ${st.status}`}>
+                            {st.status}
+                          </span>
+                          <span className="card-sub mono">
+                            {isOpen ? "▼" : "▶"}
+                          </span>
+                        </div>
+                      </button>
+                      <SectionHashAnchor
+                        hash={`stage/${st.stage}`}
+                        title={`Copy direct link to ${st.stage} stage`}
+                        onActivate={() => openSingleStage(st.stage)}
+                        onSetHash={onSetHash}
+                      />
+                    </div>
 
                     {isOpen && (
                       <div className="stage-accordion-body">
-                        <div className="card-sub mono" style={{ margin: "10px 0 8px" }}>
+                        <div
+                          className="card-sub mono"
+                          style={{ margin: "10px 0 8px" }}
+                        >
                           Command: <code>{stageCommandLabel(st.stage, spec)}</code>
                         </div>
                         {cleanedOut && (
                           <>
                             <div className="field-label">stdout</div>
-                            <pre className="terminal" style={{ marginBottom: 10, maxHeight: 260 }}>
+                            <pre
+                              className="terminal"
+                              style={{ marginBottom: 10, maxHeight: 260 }}
+                            >
                               {cleanedOut}
                             </pre>
                           </>
@@ -583,12 +865,15 @@ export function MigrationFrameworkDetail({
             <div className="grid-2">
               <div>
                 <h4 style={{ margin: "0 0 10px" }}>
-                  Transfer Completeness Audit ({result.transferAudit.requiredPassed}/
+                  Transfer Completeness Audit (
+                  {result.transferAudit.requiredPassed}/
                   {result.transferAudit.requiredTotal} required ·{" "}
                   {result.transferAudit.recommendedPassed}/
                   {result.transferAudit.recommendedTotal} recommended)
                 </h4>
-                <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+                <div
+                  style={{ display: "flex", flexDirection: "column", gap: 7 }}
+                >
                   {result.transferAudit.checks.map((chk) => (
                     <div
                       key={chk.id}
@@ -599,8 +884,16 @@ export function MigrationFrameworkDetail({
                         border: "1px solid var(--border)",
                       }}
                     >
-                      <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                        <span style={{ fontSize: 12, fontWeight: 600 }}>{chk.label}</span>
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          gap: 8,
+                        }}
+                      >
+                        <span style={{ fontSize: 12, fontWeight: 600 }}>
+                          {chk.label}
+                        </span>
                         <span
                           className={`pill ${chk.passed ? "pass" : chk.severity === "required" ? "fail" : "partial"}`}
                         >
@@ -617,14 +910,16 @@ export function MigrationFrameworkDetail({
 
               <div>
                 <h4 style={{ margin: "0 0 10px" }}>
-                  Git Diff Footprint ({result.gitDiffSummary.totalFilesChanged} files)
+                  Git Diff Footprint ({result.gitDiffSummary.totalFilesChanged}{" "}
+                  files)
                 </h4>
                 <pre className="terminal" style={{ maxHeight: 260 }}>
                   {[
                     ...result.gitDiffSummary.added.map((f) => `+ ${f}`),
                     ...result.gitDiffSummary.modified.map((f) => `~ ${f}`),
                     ...result.gitDiffSummary.deleted.map((f) => `- ${f}`),
-                  ].join("\n") || "(no file changes recorded before stage stopped)"}
+                  ].join("\n") ||
+                    "(no file changes recorded before stage stopped)"}
                 </pre>
 
                 {result.transferAudit.todoItems.length > 0 && (
@@ -638,7 +933,9 @@ export function MigrationFrameworkDetail({
 
                 {result.transferAudit.conflictingAdapters.length > 0 && (
                   <>
-                    <h4 style={{ margin: "14px 0 8px" }}>Conflicting Adapters</h4>
+                    <h4 style={{ margin: "14px 0 8px" }}>
+                      Conflicting Adapters
+                    </h4>
                     <pre className="terminal" style={{ maxHeight: 120 }}>
                       {result.transferAudit.conflictingAdapters.join("\n")}
                     </pre>
@@ -650,12 +947,21 @@ export function MigrationFrameworkDetail({
 
           {tab === "artifacts" && (
             <>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+              <div
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  gap: 8,
+                  marginBottom: 12,
+                }}
+              >
                 {result.artifactKey && (
                   <button
                     type="button"
                     className={`btn btn-sm ${artifactKey === result.artifactKey ? "btn-primary" : ""}`}
-                    onClick={() => loadArtifact(result.artifactKey!)}
+                    onClick={() =>
+                      selectArtifact(result.artifactKey!, "canonical")
+                    }
                   >
                     Canonical R2 Result ({result.artifactKey})
                   </button>
@@ -667,7 +973,9 @@ export function MigrationFrameworkDetail({
                       key={a.attempt}
                       type="button"
                       className={`btn btn-sm ${artifactKey === a.artifactKey ? "btn-primary" : ""}`}
-                      onClick={() => loadArtifact(a.artifactKey!)}
+                      onClick={() =>
+                        selectArtifact(a.artifactKey!, a.attempt)
+                      }
                     >
                       Attempt #{a.attempt} Raw Snapshot
                     </button>
@@ -681,7 +989,8 @@ export function MigrationFrameworkDetail({
                 </pre>
               ) : (
                 <div className="empty-box">
-                  Click one of the R2 artifact buttons above to fetch the stored JSON snapshot.
+                  Click one of the R2 artifact buttons above to fetch the stored
+                  JSON snapshot.
                 </div>
               )}
             </>

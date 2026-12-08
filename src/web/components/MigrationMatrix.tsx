@@ -6,15 +6,38 @@ import type {
   MigrationStageName,
 } from "@flare-bench/core";
 import { api } from "../api.ts";
+import type { RouterControls } from "../hooks/useRouter.ts";
+import { buildAppUrl, type AppRoute } from "../utils/router.ts";
 import { InfoTooltip, type TooltipOutcomes } from "./InfoTooltip.tsx";
 import { MigrationFrameworkDetail } from "./MigrationFrameworkDetail.tsx";
+import { ShareLinkButton } from "./ShareButton.tsx";
 
 type MatrixFilter = "all" | AudienceTier | "cf-registry";
+
+const VALID_MATRIX_FILTERS = new Set<string>([
+  "all",
+  "T1",
+  "T2",
+  "T3",
+  "T4",
+  "T5",
+  "cf-registry",
+]);
+
+function parseMatrixFilter(raw?: string): MatrixFilter {
+  return raw && VALID_MATRIX_FILTERS.has(raw) ? (raw as MatrixFilter) : "all";
+}
 
 interface MigrationMatrixProps {
   frameworks: FrameworkMigrationSpec[];
   runs: MigrationRunSummary[];
   latestRun: MigrationRunSummary | null;
+  route: AppRoute;
+  loading: boolean;
+  externalHashSeq: number;
+  navigate: RouterControls["navigate"];
+  setHash: RouterControls["setHash"];
+  linkProps: RouterControls["linkProps"];
 }
 
 const STAGES: Array<{
@@ -118,26 +141,33 @@ export function MigrationMatrix({
   frameworks,
   runs,
   latestRun,
+  route,
+  loading,
+  externalHashSeq,
+  navigate,
+  setHash,
+  linkProps,
 }: MigrationMatrixProps) {
-  const [selectedRunId, setSelectedRunId] = useState<string>(
-    latestRun?.id ?? runs[0]?.id ?? "",
-  );
+  const urlRunId =
+    route.page === "migrations" || route.page === "migration-framework"
+      ? route.runId
+      : undefined;
+  const selectedRunId = urlRunId || latestRun?.id || runs[0]?.id || "";
+  const filter: MatrixFilter =
+    route.page === "migrations" ? parseMatrixFilter(route.tier) : "all";
+  const selectedFrameworkId =
+    route.page === "migration-framework" ? route.frameworkId : null;
+
   const [runDetail, setRunDetail] = useState<MigrationRunSummary | null>(
     latestRun,
   );
-  const [selectedFrameworkId, setSelectedFrameworkId] = useState<string | null>(
-    null,
-  );
-  const [filter, setFilter] = useState<MatrixFilter>("all");
-
-  useEffect(() => {
-    if (!selectedRunId && (latestRun?.id || runs[0]?.id)) {
-      setSelectedRunId(latestRun?.id ?? runs[0]?.id ?? "");
-    }
-  }, [latestRun, runs, selectedRunId]);
 
   useEffect(() => {
     if (!selectedRunId) return;
+    if (latestRun?.id === selectedRunId && latestRun.results) {
+      setRunDetail(latestRun);
+      return;
+    }
     let active = true;
     api
       .getMigrationRun(selectedRunId)
@@ -161,7 +191,9 @@ export function MigrationMatrix({
     if (filter === "all") return frameworks;
     if (filter === "cf-registry") {
       return frameworks.filter(
-        (f) => f.cfRegistryStatus !== undefined && f.cfRegistryStatus !== "unregistered",
+        (f) =>
+          f.cfRegistryStatus !== undefined &&
+          f.cfRegistryStatus !== "unregistered",
       );
     }
     return frameworks.filter((f) => f.audienceTier === filter);
@@ -171,66 +203,148 @@ export function MigrationMatrix({
     ? frameworks.find((f) => f.id === selectedFrameworkId) ?? null
     : null;
 
-  if (selectedSpec) {
+  if (selectedFrameworkId) {
+    const backRoute: AppRoute = {
+      page: "migrations",
+      ...(urlRunId ? { runId: urlRunId } : {}),
+      hash: "",
+    };
+
+    if (!selectedSpec) {
+      if (loading && frameworks.length === 0) {
+        return (
+          <div className="card">
+            <div className="empty-box">Loading framework catalog…</div>
+          </div>
+        );
+      }
+      return (
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h3 className="card-title">Framework Not Found</h3>
+              <div className="card-sub mono">
+                Unknown framework ID: {selectedFrameworkId}
+              </div>
+            </div>
+            <a className="btn btn-sm" {...linkProps(backRoute)}>
+              ← Back to Matrix
+            </a>
+          </div>
+        </div>
+      );
+    }
+
     const navList = visibleFrameworks.some((f) => f.id === selectedSpec.id)
       ? visibleFrameworks
       : frameworks;
     const selectedIndex = navList.findIndex((f) => f.id === selectedSpec.id);
-    const selectSibling = (delta: -1 | 1) => {
-      if (navList.length === 0) return;
-      const nextIndex = (selectedIndex + delta + navList.length) % navList.length;
-      setSelectedFrameworkId(navList[nextIndex].id);
-    };
+    const prevFw =
+      navList.length > 0
+        ? navList[(selectedIndex - 1 + navList.length) % navList.length]
+        : undefined;
+    const nextFw =
+      navList.length > 0
+        ? navList[(selectedIndex + 1) % navList.length]
+        : undefined;
+
+    const siblingRoute = (targetId: string): AppRoute => ({
+      page: "migration-framework",
+      frameworkId: targetId,
+      ...(urlRunId ? { runId: urlRunId } : {}),
+      hash: "",
+    });
 
     return (
       <MigrationFrameworkDetail
         spec={selectedSpec}
         result={resultsById.get(selectedSpec.id)}
         run={runDetail}
-        onBack={() => setSelectedFrameworkId(null)}
-        onSelectSibling={selectSibling}
+        routeHash={route.hash}
+        externalHashSeq={externalHashSeq}
+        onSetHash={setHash}
+        backLinkProps={linkProps(backRoute)}
+        prevLinkProps={prevFw ? linkProps(siblingRoute(prevFw.id)) : undefined}
+        nextLinkProps={nextFw ? linkProps(siblingRoute(nextFw.id)) : undefined}
       />
     );
   }
 
   const filterOptions: Array<{ key: MatrixFilter; label: string }> = [
     { key: "all", label: `All (${frameworks.length})` },
-    { key: "T1", label: `T1 (${frameworks.filter((f) => f.audienceTier === "T1").length})` },
-    { key: "T2", label: `T2 (${frameworks.filter((f) => f.audienceTier === "T2").length})` },
-    { key: "T3", label: `T3 (${frameworks.filter((f) => f.audienceTier === "T3").length})` },
-    { key: "T4", label: `T4 (${frameworks.filter((f) => f.audienceTier === "T4").length})` },
-    { key: "T5", label: `T5 (${frameworks.filter((f) => f.audienceTier === "T5").length})` },
+    {
+      key: "T1",
+      label: `T1 (${frameworks.filter((f) => f.audienceTier === "T1").length})`,
+    },
+    {
+      key: "T2",
+      label: `T2 (${frameworks.filter((f) => f.audienceTier === "T2").length})`,
+    },
+    {
+      key: "T3",
+      label: `T3 (${frameworks.filter((f) => f.audienceTier === "T3").length})`,
+    },
+    {
+      key: "T4",
+      label: `T4 (${frameworks.filter((f) => f.audienceTier === "T4").length})`,
+    },
+    {
+      key: "T5",
+      label: `T5 (${frameworks.filter((f) => f.audienceTier === "T5").length})`,
+    },
     {
       key: "cf-registry",
       label: `In cf registry (${frameworks.filter((f) => f.cfRegistryStatus !== undefined && f.cfRegistryStatus !== "unregistered").length})`,
     },
   ];
 
+  const shareUrl = buildAppUrl({
+    page: "migrations",
+    ...(selectedRunId ? { runId: selectedRunId } : {}),
+    ...(filter !== "all" ? { tier: filter } : {}),
+    hash: route.hash,
+  });
+
   return (
     <div className="card">
       <div className="card-header">
         <div>
           <h3 className="card-title">
-            Direction 2 · Framework Generator &amp; <code className="inline-code">cf</code> Migration Matrix
+            Direction 2 · Framework Generator &amp;{" "}
+            <code className="inline-code">cf</code> Migration Matrix
           </h3>
           <div className="card-sub">
-            Click any framework row to open full stage terminal output, recorded Container DO logs, transfer audit &amp; R2 artifacts. Hover any{" "}
+            Click any framework row to open full stage terminal output, recorded
+            Container DO logs, transfer audit &amp; R2 artifacts. Hover any{" "}
             <code className="mono">?</code> badge for stage criteria.
           </div>
         </div>
-        {runs.length > 0 && (
-          <select
-            value={selectedRunId}
-            onChange={(e) => setSelectedRunId(e.target.value)}
-            style={{ width: 310 }}
-          >
-            {runs.map((r) => (
-              <option key={r.id} value={r.id}>
-                cf {r.cfVersion} · {r.passed}/{r.totalFrameworks} pass · {r.id}
-              </option>
-            ))}
-          </select>
-        )}
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          {runs.length > 0 && (
+            <select
+              value={selectedRunId}
+              onChange={(e) => {
+                navigate(
+                  {
+                    page: "migrations",
+                    runId: e.target.value || undefined,
+                    ...(filter !== "all" ? { tier: filter } : {}),
+                    hash: route.hash,
+                  },
+                  { replace: true },
+                );
+              }}
+              style={{ width: 310 }}
+            >
+              {runs.map((r) => (
+                <option key={r.id} value={r.id}>
+                  cf {r.cfVersion} · {r.passed}/{r.totalFrameworks} pass · {r.id}
+                </option>
+              ))}
+            </select>
+          )}
+          <ShareLinkButton url={shareUrl} label="Share View" />
+        </div>
       </div>
 
       <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }}>
@@ -239,7 +353,17 @@ export function MigrationMatrix({
             key={opt.key}
             type="button"
             className={`btn btn-sm ${filter === opt.key ? "btn-primary" : ""}`}
-            onClick={() => setFilter(opt.key)}
+            onClick={() => {
+              navigate(
+                {
+                  page: "migrations",
+                  ...(urlRunId ? { runId: urlRunId } : {}),
+                  ...(opt.key !== "all" ? { tier: opt.key } : {}),
+                  hash: "",
+                },
+                { replace: true },
+              );
+            }}
           >
             {opt.label}
           </button>
@@ -312,11 +436,23 @@ export function MigrationMatrix({
               const stageMap = new Map(
                 (res?.stages ?? []).map((s) => [s.stage, s]),
               );
+              const detailRoute: AppRoute = {
+                page: "migration-framework",
+                frameworkId: fw.id,
+                ...(urlRunId
+                  ? { runId: urlRunId }
+                  : selectedRunId
+                    ? { runId: selectedRunId }
+                    : {}),
+                hash: "",
+              };
+              const detailLink = linkProps(detailRoute);
+
               return (
                 <tr
                   key={fw.id}
                   className="clickable"
-                  onClick={() => setSelectedFrameworkId(fw.id)}
+                  onClick={() => navigate(detailRoute)}
                 >
                   <td>
                     <strong>{fw.name}</strong>
@@ -399,8 +535,20 @@ export function MigrationMatrix({
                   <td className="mono" style={{ fontSize: 11 }}>
                     {res ? res.failureClass : "—"}
                   </td>
-                  <td className="mono" style={{ fontSize: 11, color: "var(--accent)" }}>
-                    Inspect →
+                  <td
+                    className="mono"
+                    style={{ fontSize: 11, whiteSpace: "nowrap" }}
+                  >
+                    <a
+                      href={detailLink.href}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        detailLink.onClick(e);
+                      }}
+                      style={{ color: "var(--accent)", textDecoration: "none" }}
+                    >
+                      Inspect →
+                    </a>
                   </td>
                 </tr>
               );
