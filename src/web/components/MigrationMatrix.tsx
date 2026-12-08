@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type {
+  AudienceTier,
   FrameworkMigrationSpec,
   MigrationRunSummary,
   MigrationStageName,
@@ -7,6 +8,8 @@ import type {
 import { api } from "../api.ts";
 import { InfoTooltip, type TooltipOutcomes } from "./InfoTooltip.tsx";
 import { MigrationFrameworkDetail } from "./MigrationFrameworkDetail.tsx";
+
+type MatrixFilter = "all" | AudienceTier | "cf-registry";
 
 interface MigrationMatrixProps {
   frameworks: FrameworkMigrationSpec[];
@@ -125,6 +128,7 @@ export function MigrationMatrix({
   const [selectedFrameworkId, setSelectedFrameworkId] = useState<string | null>(
     null,
   );
+  const [filter, setFilter] = useState<MatrixFilter>("all");
 
   useEffect(() => {
     if (!selectedRunId && (latestRun?.id || runs[0]?.id)) {
@@ -153,16 +157,29 @@ export function MigrationMatrix({
     (runDetail?.results ?? []).map((r) => [r.frameworkId, r]),
   );
 
+  const visibleFrameworks = useMemo(() => {
+    if (filter === "all") return frameworks;
+    if (filter === "cf-registry") {
+      return frameworks.filter(
+        (f) => f.cfRegistryStatus !== undefined && f.cfRegistryStatus !== "unregistered",
+      );
+    }
+    return frameworks.filter((f) => f.audienceTier === filter);
+  }, [frameworks, filter]);
+
   const selectedSpec = selectedFrameworkId
     ? frameworks.find((f) => f.id === selectedFrameworkId) ?? null
     : null;
 
   if (selectedSpec) {
-    const selectedIndex = frameworks.findIndex((f) => f.id === selectedSpec.id);
+    const navList = visibleFrameworks.some((f) => f.id === selectedSpec.id)
+      ? visibleFrameworks
+      : frameworks;
+    const selectedIndex = navList.findIndex((f) => f.id === selectedSpec.id);
     const selectSibling = (delta: -1 | 1) => {
-      if (frameworks.length === 0) return;
-      const nextIndex = (selectedIndex + delta + frameworks.length) % frameworks.length;
-      setSelectedFrameworkId(frameworks[nextIndex].id);
+      if (navList.length === 0) return;
+      const nextIndex = (selectedIndex + delta + navList.length) % navList.length;
+      setSelectedFrameworkId(navList[nextIndex].id);
     };
 
     return (
@@ -175,6 +192,19 @@ export function MigrationMatrix({
       />
     );
   }
+
+  const filterOptions: Array<{ key: MatrixFilter; label: string }> = [
+    { key: "all", label: `All (${frameworks.length})` },
+    { key: "T1", label: `T1 (${frameworks.filter((f) => f.audienceTier === "T1").length})` },
+    { key: "T2", label: `T2 (${frameworks.filter((f) => f.audienceTier === "T2").length})` },
+    { key: "T3", label: `T3 (${frameworks.filter((f) => f.audienceTier === "T3").length})` },
+    { key: "T4", label: `T4 (${frameworks.filter((f) => f.audienceTier === "T4").length})` },
+    { key: "T5", label: `T5 (${frameworks.filter((f) => f.audienceTier === "T5").length})` },
+    {
+      key: "cf-registry",
+      label: `In cf registry (${frameworks.filter((f) => f.cfRegistryStatus !== undefined && f.cfRegistryStatus !== "unregistered").length})`,
+    },
+  ];
 
   return (
     <div className="card">
@@ -203,11 +233,31 @@ export function MigrationMatrix({
         )}
       </div>
 
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }}>
+        {filterOptions.map((opt) => (
+          <button
+            key={opt.key}
+            type="button"
+            className={`btn btn-sm ${filter === opt.key ? "btn-primary" : ""}`}
+            onClick={() => setFilter(opt.key)}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+
       <div className="table-wrap">
         <table>
           <thead>
             <tr>
               <th>Framework</th>
+              <th>
+                <InfoTooltip
+                  label="Tier"
+                  title="Framework Audience Scale (T1–T5)"
+                  description="0–100 Audience Index combining 50% core framework 30d npm downloads, 30% greenfield generator CLI downloads, and 20% GitHub stars. T1 (80+ Ubiquitous) · T2 (65–79.9 Mainstream) · T3 (50–64.9 Specialist) · T4 (35–49.9 Challenger) · T5 (<35 Emerging)."
+                />
+              </th>
               <th>Mode</th>
               <th>Gen / FW Ver</th>
               {STAGES.map((st) => (
@@ -257,7 +307,7 @@ export function MigrationMatrix({
             </tr>
           </thead>
           <tbody>
-            {frameworks.map((fw) => {
+            {visibleFrameworks.map((fw) => {
               const res = resultsById.get(fw.id);
               const stageMap = new Map(
                 (res?.stages ?? []).map((s) => [s.stage, s]),
@@ -271,6 +321,25 @@ export function MigrationMatrix({
                   <td>
                     <strong>{fw.name}</strong>
                     <div className="card-sub mono">{fw.generatorPackage}</div>
+                  </td>
+                  <td className="mono" style={{ whiteSpace: "nowrap" }}>
+                    {fw.audienceTier ? (
+                      <span
+                        className="chip"
+                        title={
+                          fw.cfRegistryStatus
+                            ? `cf registry: ${fw.cfRegistryStatus}`
+                            : undefined
+                        }
+                      >
+                        {fw.audienceTier}
+                        {fw.audienceScore !== undefined
+                          ? ` · ${fw.audienceScore.toFixed(1)}`
+                          : ""}
+                      </span>
+                    ) : (
+                      <span className="chip">fixture</span>
+                    )}
                   </td>
                   <td>
                     <span className="chip">{fw.migrationMode}</span>

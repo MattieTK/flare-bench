@@ -175,14 +175,28 @@ export interface LeaderboardRow {
   lastRunAt: string;
 }
 
-export type FrameworkCategory = "fullstack" | "frontend" | "wrangler-migration";
+export type FrameworkCategory =
+  | "fullstack"
+  | "frontend"
+  | "docs-ssg"
+  | "ai-cms"
+  | "wrangler-migration";
 export type MigrationMode = "autoconfig" | "wrangler-migrate";
+export type AudienceTier = "T1" | "T2" | "T3" | "T4" | "T5";
+export type CfRegistryStatus =
+  | "supported"
+  | "unsupported"
+  | "rejected"
+  | "unregistered";
 
 export interface FrameworkMigrationSpec {
   id: string;
   name: string;
   category: FrameworkCategory;
   migrationMode: MigrationMode;
+  audienceTier?: AudienceTier;
+  audienceScore?: number;
+  cfRegistryStatus?: CfRegistryStatus;
   generatorPackage: string;
   generatorCommand: string;
   installCommand?: string;

@@ -178,9 +178,69 @@ export function RunLauncher({
             </div>
           </div>
 
-          <label className="field-label">
-            Target Generators ({selectedFrameworks.length}/{frameworks.length})
-          </label>
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 8,
+              marginBottom: 8,
+            }}
+          >
+            <label className="field-label" style={{ marginBottom: 0 }}>
+              Target Generators ({selectedFrameworks.length}/{frameworks.length})
+            </label>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setSelectedFrameworks(frameworks.map((f) => f.id))}
+              >
+                All
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() =>
+                  setSelectedFrameworks(
+                    frameworks
+                      .filter(
+                        (f) =>
+                          f.audienceTier === "T1" || f.audienceTier === "T2",
+                      )
+                      .map((f) => f.id),
+                  )
+                }
+              >
+                T1–T2
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() =>
+                  setSelectedFrameworks(
+                    frameworks
+                      .filter(
+                        (f) =>
+                          f.cfRegistryStatus !== undefined &&
+                          f.cfRegistryStatus !== "unregistered",
+                      )
+                      .map((f) => f.id),
+                  )
+                }
+              >
+                cf Registry
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setSelectedFrameworks([])}
+              >
+                Clear
+              </button>
+            </div>
+          </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }}>
             {frameworks.map((f) => {
               const on = selectedFrameworks.includes(f.id);

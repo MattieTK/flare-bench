@@ -113,6 +113,9 @@ async function execCommand(
         ASTRO_TELEMETRY_DISABLED: "1",
         NEXT_TELEMETRY_DISABLED: "1",
         NUXT_TELEMETRY_DISABLED: "1",
+        DO_NOT_TRACK: "1",
+        EXPO_NO_TELEMETRY: "1",
+        WRANGLER_SEND_METRICS: "false",
       },
     });
 
@@ -208,6 +211,21 @@ function extractVersions(
   projectDir: string,
   spec: FrameworkMigrationSpec,
 ): { generatorVersion: string | null; frameworkVersion: string | null } {
+  if (spec.generatorPackage.startsWith("binary:")) {
+    const bin = spec.generatorPackage.slice("binary:".length);
+    const proc = spawnSync(bin, ["version"], {
+      encoding: "utf8",
+      timeout: 8000,
+    });
+    const out = `${proc.stdout ?? ""}\n${proc.stderr ?? ""}`;
+    const match = out.match(/v?(\d+\.\d+\.\d+)/);
+    const ver = match ? match[1] : null;
+    return {
+      generatorVersion: ver,
+      frameworkVersion: ver ? `${bin}@${ver}` : null,
+    };
+  }
+
   const pkgPath = join(projectDir, "package.json");
   if (!existsSync(pkgPath)) {
     return { generatorVersion: null, frameworkVersion: null };
@@ -234,6 +252,19 @@ function extractVersions(
       "vite-react": ["react", "vite"],
       "hono-wrangler": ["hono"],
       "wrangler-complex": ["wrangler"],
+      expo: ["expo", "expo-router"],
+      "cloudflare-c3": ["wrangler", "cf"],
+      vitepress: ["vitepress"],
+      docusaurus: ["@docusaurus/core"],
+      mastra: ["@mastra/core", "mastra"],
+      payload: ["payload", "@payloadcms/db-d1-sqlite"],
+      "t3-app": ["next", "@trpc/server"],
+      fumadocs: ["fumadocs-core", "fumadocs-ui"],
+      rsbuild: ["@rsbuild/core"],
+      vike: ["vike"],
+      hydrogen: ["@shopify/hydrogen"],
+      waku: ["waku"],
+      honox: ["honox", "hono"],
     };
 
     const keys = fwCandidates[spec.id] ?? [];

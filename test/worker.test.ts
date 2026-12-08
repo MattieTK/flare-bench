@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { EvalRunSummary, MigrationRunSummary } from "@flare-bench/core";
 
 describe("flare-bench Cloudflare Worker integration", () => {
-  it("serves health, tasks catalog, and 14-framework migration catalog", async () => {
+  it("serves health, tasks catalog, and 28-framework migration catalog", async () => {
     const healthRes = await exports.default.fetch("https://flare-bench.test/api/health");
     expect(healthRes.status).toBe(200);
     const health = (await healthRes.json()) as {
@@ -22,7 +22,7 @@ describe("flare-bench Cloudflare Worker integration", () => {
 
     const fwRes = await exports.default.fetch("https://flare-bench.test/api/frameworks");
     const fws = (await fwRes.json()) as { frameworks: Array<{ id: string }> };
-    expect(fws.frameworks.length).toBe(14);
+    expect(fws.frameworks.length).toBe(28);
   });
 
   it("ingests eval runs into D1 + R2, invalidates KV cache, and returns leaderboard", async () => {

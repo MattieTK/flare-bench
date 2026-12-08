@@ -23,7 +23,7 @@ export function classifyMigrationFailure(
     case "generate":
       return "generator_error";
     case "migrate":
-      if (/does not support .* projects yet/i.test(combinedErr)) {
+      if (/does not support .* projects yet|can't set up .* automatically yet|cannot be automatically configured|not supported by cf/i.test(combinedErr)) {
         return "framework_unsupported";
       }
       if (/install|ERR_PNPM|npm error|ERESOLVE/i.test(combinedErr)) {
@@ -36,7 +36,7 @@ export function classifyMigrationFailure(
     case "audit":
       return "config_incomplete";
     case "build":
-      if (/output\/v1|config\.json/i.test(combinedErr)) {
+      if (/no build output found|\.cloudflare\/output|output\/v1|config\.json/i.test(combinedErr)) {
         return "build_output_invalid";
       }
       return "build_failed";

@@ -4,7 +4,7 @@ import {
   readFileSync,
   statSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import type {
   FrameworkMigrationSpec,
@@ -92,9 +92,16 @@ function findMatchingFiles(projectDir: string, pattern: string): string[] {
   if (!pattern.includes("*")) {
     return existsSync(join(projectDir, pattern)) ? [pattern] : [];
   }
-  const prefix = pattern.split("*")[0];
+  const relDir = dirname(pattern);
+  const searchDir = relDir === "." ? projectDir : join(projectDir, relDir);
+  if (!existsSync(searchDir)) {
+    return [];
+  }
+  const prefix = basename(pattern).split("*")[0];
   try {
-    return readdirSync(projectDir).filter((name) => name.startsWith(prefix));
+    return readdirSync(searchDir)
+      .filter((name) => name.startsWith(prefix))
+      .map((name) => (relDir === "." ? name : join(relDir, name)));
   } catch {
     return [];
   }
@@ -192,7 +199,23 @@ export function auditTransferCompleteness(
   // Inspect framework config files for adapter mentions
   const rootConfigTexts = [
     cfCfgText,
-    ...["vite.config.ts", "vite.config.mts", "vite.config.js", "astro.config.mjs", "astro.config.ts", "nuxt.config.ts", "svelte.config.js", "next.config.ts", "next.config.mjs"]
+    ...[
+      "vite.config.ts",
+      "vite.config.mts",
+      "vite.config.js",
+      "astro.config.mjs",
+      "astro.config.ts",
+      "nuxt.config.ts",
+      "svelte.config.js",
+      "next.config.ts",
+      "next.config.mjs",
+      "rsbuild.config.ts",
+      "docusaurus.config.ts",
+      "waku.config.ts",
+      "hugo.toml",
+      "app.json",
+      "docs/.vitepress/config.ts",
+    ]
       .filter((f) => existsSync(join(projectDir, f)))
       .map((f) => readFileSync(join(projectDir, f), "utf8")),
   ].join("\n");

@@ -300,7 +300,7 @@ export function Overview({
             <div className="empty-box">
               No migration sweep recorded yet. Run{" "}
               <code className="mono">pnpm bench:migrate run --docker</code> to
-              populate the 14-framework matrix.
+              populate the {frameworks.length}-framework matrix.
             </div>
           ) : (
             <svg viewBox="0 0 540 210" style={{ width: "100%", height: 210 }}>

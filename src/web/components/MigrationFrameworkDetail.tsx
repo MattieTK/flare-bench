@@ -211,6 +211,15 @@ export function MigrationFrameworkDetail({
             <span className="chip">{spec.category}</span>
             <span className="chip">{spec.migrationMode}</span>
             <span className="chip mono">{spec.generatorPackage}</span>
+            {spec.audienceTier && (
+              <span className="chip mono">
+                {spec.audienceTier}
+                {spec.audienceScore !== undefined ? ` · ${spec.audienceScore.toFixed(1)}` : ""}
+              </span>
+            )}
+            {spec.cfRegistryStatus && (
+              <span className="chip mono">cf:{spec.cfRegistryStatus}</span>
+            )}
           </div>
 
           {onSelectSibling && (

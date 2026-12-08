@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  FRAMEWORK_SPECS,
   computeFrontierScore,
   estimateCostPer1MOps,
   getEvalTaskById,
@@ -206,6 +207,142 @@ describe("@flare-bench/migration-bench auditor & reporting", () => {
       });
       expect(report.markdown).toContain("Astro");
       expect(report.markdown).toContain("**PASS**");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("includes 28 unique frameworks with Batch A/B additions and Audience Tiers", () => {
+    expect(FRAMEWORK_SPECS).toHaveLength(28);
+    const ids = new Set(FRAMEWORK_SPECS.map((f) => f.id));
+    expect(ids.size).toBe(28);
+
+    const expectedNewIds = [
+      "hugo",
+      "vike",
+      "hydrogen",
+      "waku",
+      "honox",
+      "expo",
+      "cloudflare-c3",
+      "vitepress",
+      "docusaurus",
+      "mastra",
+      "payload",
+      "t3-app",
+      "fumadocs",
+      "rsbuild",
+    ];
+    for (const id of expectedNewIds) {
+      expect(ids.has(id)).toBe(true);
+    }
+
+    const validTiers = new Set(["T1", "T2", "T3", "T4", "T5"]);
+    for (const fw of FRAMEWORK_SPECS) {
+      if (fw.generatorPackage.startsWith("fixture:")) continue;
+      expect(validTiers.has(fw.audienceTier ?? "")).toBe(true);
+      expect(typeof fw.audienceScore).toBe("number");
+      expect(fw.audienceScore).toBeGreaterThan(0);
+    }
+  });
+
+  it("classifies HonoX autoconfig rejection and missing Hugo build output accurately", () => {
+    const emptyAudit = {
+      passed: true,
+      requiredPassed: 1,
+      requiredTotal: 1,
+      recommendedPassed: 1,
+      recommendedTotal: 1,
+      hasCloudflareConfig: true,
+      hasBuildOutput: false,
+      hasExpectedAdapter: true,
+      hasModuleType: true,
+      hasUnresolvedTodos: false,
+      todoItems: [],
+      conflictingAdapters: [],
+      checks: [],
+    };
+
+    expect(
+      classifyMigrationFailure(
+        [
+          {
+            stage: "migrate",
+            status: "fail",
+            durationMs: 500,
+            summary: "cf init failed",
+            stderrSnippet: "cf can't set up HonoX projects automatically yet.",
+          },
+        ],
+        emptyAudit,
+      ),
+    ).toBe("framework_unsupported");
+
+    expect(
+      classifyMigrationFailure(
+        [
+          {
+            stage: "migrate",
+            status: "fail",
+            durationMs: 500,
+            summary: "cf init failed",
+            stderrSnippet: 'The detected framework ("Hydrogen") cannot be automatically configured.',
+          },
+        ],
+        emptyAudit,
+      ),
+    ).toBe("framework_unsupported");
+
+    expect(
+      classifyMigrationFailure(
+        [
+          {
+            stage: "migrate",
+            status: "fail",
+            durationMs: 500,
+            summary: "cf init failed",
+            stderrSnippet: "OpenNext builds are not supported by cf. To use cf, migrate this project to vinext",
+          },
+        ],
+        emptyAudit,
+      ),
+    ).toBe("framework_unsupported");
+
+    expect(
+      classifyMigrationFailure(
+        [
+          {
+            stage: "build",
+            status: "fail",
+            durationMs: 800,
+            summary: "cf build failed",
+            stderrSnippet:
+              "Build Output Specification: No Build Output found in /tmp/app/.cloudflare/output.",
+          },
+        ],
+        emptyAudit,
+      ),
+    ).toBe("build_output_invalid");
+  });
+
+  it("audits nested expectedConfigFiles patterns such as docs/.vitepress/config.*", () => {
+    const dir = join(tmpdir(), `fb-vitepress-${Date.now()}`);
+    mkdirSync(join(dir, "docs", ".vitepress"), { recursive: true });
+    try {
+      writeFileSync(
+        join(dir, "package.json"),
+        JSON.stringify({ name: "vp-test", type: "module", devDependencies: { cf: "^1.0.0-rc.9" } }),
+      );
+      writeFileSync(
+        join(dir, "cloudflare.config.ts"),
+        `import { defineConfig } from "cf/config";\nexport default defineConfig({ worker: { name: "vp", compatibilityDate: "2026-12-03" } });\n`,
+      );
+      writeFileSync(join(dir, "docs", ".vitepress", "config.mts"), "export default {};");
+
+      const spec = getFrameworkSpecById("vitepress")!;
+      const audit = auditTransferCompleteness(dir, spec);
+      const expectedCheck = audit.checks.find((c) => c.id === "expected-config-files");
+      expect(expectedCheck?.passed).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
