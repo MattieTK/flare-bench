@@ -1,0 +1,49 @@
+name: cf Release Watcher
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      cf_version:
+        description: "Optional explicit cf CLI version (defaults to npm dist-tags latest)"
+        required: false
+        type: string
+      force:
+        description: "Force trigger migration matrix even if version already recorded"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  notify-flare-bench:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Notify flare-bench cf release hook
+        env:
+          FLARE_BENCH_URL: ${{ vars.FLARE_BENCH_URL }}
+          FLARE_BENCH_WEBHOOK_SECRET: ${{ secrets.FLARE_BENCH_WEBHOOK_SECRET }}
+          CF_VERSION: ${{ inputs.cf_version }}
+          FORCE_RUN: ${{ inputs.force }}
+        run: |
+          if [ -z "$FLARE_BENCH_URL" ]; then
+            echo "FLARE_BENCH_URL repository variable is not set; skipping."
+            exit 0
+          fi
+
+          PAYLOAD=$(node -e '
+            const body = { retryFailedCount: 1 };
+            if (process.env.CF_VERSION) body.version = process.env.CF_VERSION;
+            if (process.env.FORCE_RUN === "true") body.force = true;
+            process.stdout.write(JSON.stringify(body));
+          ')
+
+          AUTH_HEADER=()
+          if [ -n "$FLARE_BENCH_WEBHOOK_SECRET" ]; then
+            AUTH_HEADER=(-H "Authorization: Bearer $FLARE_BENCH_WEBHOOK_SECRET")
+          fi
+
+          curl -fsSL -X POST "${FLARE_BENCH_URL%/}/api/hooks/cf-release" \
+            -H "Content-Type: application/json" \
+            "${AUTH_HEADER[@]}" \
+            -d "$PAYLOAD"

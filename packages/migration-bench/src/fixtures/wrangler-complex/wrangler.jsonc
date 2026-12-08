@@ -1,0 +1,75 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "wrangler-complex-app",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-03",
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    "APP_MODE": "production"
+  },
+  "d1_databases": [
+    {
+      "binding": "APP_DB",
+      "database_name": "complex-app-db",
+      "database_id": "00000000-0000-0000-0000-000000000001"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "APP_BUCKET",
+      "bucket_name": "complex-app-bucket"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "APP_KV",
+      "id": "00000000000000000000000000000002"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "STATE_DO",
+        "class_name": "StateDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["StateDO"]
+    }
+  ],
+  "queues": {
+    "producers": [
+      {
+        "binding": "EVENTS_QUEUE",
+        "queue": "complex-events"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "complex-events",
+        "max_batch_size": 10
+      }
+    ]
+  },
+  "workflows": [
+    {
+      "name": "sample-workflow",
+      "binding": "SAMPLE_WORKFLOW",
+      "class_name": "SampleWorkflow"
+    }
+  ],
+  "triggers": {
+    "crons": ["*/15 * * * *"]
+  },
+  "env": {
+    "staging": {
+      "name": "wrangler-complex-app-staging",
+      "vars": {
+        "APP_MODE": "staging"
+      }
+    }
+  }
+}

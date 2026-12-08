@@ -1,0 +1,610 @@
+import { createHash } from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import {
+  computeFrontierScore,
+  estimateCostPer1MOps,
+  EVAL_TASKS,
+  getEvalTaskById,
+  runEvalWithRetries,
+  type EvalRunSummary,
+  type EvalTaskResult,
+  type LiveRunEvent,
+  type ResourceMetrics,
+} from "@flare-bench/core";
+import { runAgentOnWorkspace } from "./agent-runner.ts";
+import {
+  computeLatencyHistogram,
+  inspectMiniflareState,
+  readProcessGroupCpuMs,
+  resolveCfBin,
+} from "./metrics.ts";
+import { auditTaskArchitecture } from "./static-audit.ts";
+import { getTaskModule } from "./tasks/registry.ts";
+import type { EvaluateAllOptions, EvaluateTaskOptions } from "./types.ts";
+
+async function findFreePort(): Promise<number> {
+  return new Promise((res, rej) => {
+    const srv = createServer();
+    srv.unref();
+    srv.on("error", rej);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      if (addr && typeof addr === "object") {
+        const port = addr.port;
+        srv.close(() => res(port));
+      } else {
+        rej(new Error("Could not acquire ephemeral port"));
+      }
+    });
+  });
+}
+
+function findRepoRoot(start = import.meta.dirname): string {
+  let cur = resolve(start);
+  while (true) {
+    if (existsSync(join(cur, "pnpm-workspace.yaml"))) return cur;
+    const parent = resolve(cur, "..");
+    if (parent === cur) return process.cwd();
+    cur = parent;
+  }
+}
+
+function ensureWorkspaceDependencies(projectDir: string): void {
+  if (existsSync(join(projectDir, "node_modules", ".bin", "cf"))) return;
+  const pkgPath = join(projectDir, "package.json");
+  if (!existsSync(pkgPath)) return;
+
+  const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as {
+    dependencies?: Record<string, string>;
+    devDependencies?: Record<string, string>;
+  };
+  const depFingerprint = createHash("sha256")
+    .update(
+      JSON.stringify({
+        d: pkg.dependencies ?? {},
+        dd: pkg.devDependencies ?? {},
+      }),
+    )
+    .digest("hex")
+    .slice(0, 12);
+
+  const repoRoot = findRepoRoot();
+  const cacheDir = join(
+    repoRoot,
+    ".flare-bench-work",
+    "task-deps-cache",
+    depFingerprint,
+  );
+  const cachedNm = join(cacheDir, "node_modules");
+
+  if (!existsSync(join(cachedNm, ".bin", "cf"))) {
+    mkdirSync(cacheDir, { recursive: true });
+    cpSync(pkgPath, join(cacheDir, "package.json"));
+    const install = spawnSync(
+      "npm",
+      ["install", "--no-audit", "--no-fund", "--prefer-offline"],
+      {
+        cwd: cacheDir,
+        encoding: "utf8",
+        env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0" },
+        timeout: 180_000,
+      },
+    );
+    if (install.status !== 0) {
+      // Fall back to direct install inside projectDir so npm reports full error cleanly
+      const direct = spawnSync("npm", ["install", "--no-audit", "--no-fund"], {
+        cwd: projectDir,
+        encoding: "utf8",
+        env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0" },
+        timeout: 180_000,
+      });
+      if (direct.status !== 0) {
+        throw new Error(
+          `npm install failed: ${(direct.stderr || direct.stdout).slice(-1200)}`,
+        );
+      }
+      return;
+    }
+  }
+
+  symlinkSync(cachedNm, join(projectDir, "node_modules"), "dir");
+}
+
+function killProcessGroup(pid: number | undefined): void {
+  if (!pid) return;
+  try {
+    process.kill(-pid, "SIGTERM");
+  } catch {
+    // ignore
+  }
+  setTimeout(() => {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {
+      // ignore
+    }
+  }, 800);
+}
+
+async function startCfDevServer(
+  projectDir: string,
+  port: number,
+  onLog: (line: string) => void,
+): Promise<{ baseUrl: string; pid: number }> {
+  const cfBin = resolveCfBin(projectDir);
+
+  const child = spawn(
+    cfBin,
+    ["dev", "--port", String(port), "--host", "127.0.0.1"],
+    {
+      cwd: projectDir,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0" },
+    },
+  );
+
+  let detectedUrl: string | null = null;
+  let logs = "";
+
+  const scan = (chunk: Buffer) => {
+    const text = chunk.toString("utf8");
+    logs += text;
+    if (logs.length > 20_000) logs = logs.slice(-20_000);
+    const m = text.match(/https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)/i);
+    if (m) {
+      detectedUrl = `http://127.0.0.1:${m[1]}`;
+    }
+    for (const line of text.split("\n")) {
+      if (line.trim()) onLog(line.trim());
+    }
+  };
+
+  child.stdout?.on("data", scan);
+  child.stderr?.on("data", scan);
+
+  const deadline = Date.now() + 45_000;
+  let exitedEarly = false;
+  let exitCode: number | null = null;
+  child.once("exit", (code) => {
+    exitedEarly = true;
+    exitCode = code;
+  });
+
+  while (Date.now() < deadline) {
+    if (exitedEarly) {
+      throw new Error(`cf dev exited early (${exitCode}): ${logs.slice(-1500)}`);
+    }
+    const candidate = detectedUrl ?? `http://127.0.0.1:${port}`;
+    try {
+      const res = await fetch(`${candidate}/_health`, {
+        signal: AbortSignal.timeout(1200),
+      });
+      if (res.status < 500) {
+        return { baseUrl: candidate, pid: child.pid! };
+      }
+    } catch {
+      // still booting
+    }
+    await new Promise((r) => setTimeout(r, 400));
+  }
+
+  killProcessGroup(child.pid);
+  throw new Error(`Timed out waiting for cf dev on port ${port}: ${logs.slice(-1500)}`);
+}
+
+export async function evaluateTask(
+  taskId: string,
+  options: EvaluateTaskOptions,
+): Promise<EvalTaskResult> {
+  const spec = getEvalTaskById(taskId);
+  if (!spec) throw new Error(`Unknown eval task: ${taskId}`);
+  const taskModule = getTaskModule(taskId);
+  if (!taskModule) throw new Error(`No grader module registered for: ${taskId}`);
+
+  const runId = options.runId ?? `eval-${Date.now()}`;
+  const startMs = Date.now();
+  const emit = (
+    level: LiveRunEvent["level"],
+    stage: string,
+    message: string,
+    data?: Record<string, unknown>,
+  ) => {
+    options.onEvent?.({
+      runId,
+      kind: "eval",
+      timestamp: new Date().toISOString(),
+      level,
+      stage,
+      targetId: taskId,
+      message,
+      data,
+    });
+  };
+
+  const workDir =
+    options.agent.workspaceOverrideDir ??
+    join(
+      tmpdir(),
+      `flare-bench-eval-${taskId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    );
+  const persistDir = join(workDir, ".cloudflare", "state");
+
+  let devPid: number | undefined;
+  let agentTurns = 0;
+  let agentDurationMs = 0;
+
+  try {
+    if (!options.agent.workspaceOverrideDir) {
+      mkdirSync(workDir, { recursive: true });
+      const seedDir =
+        options.agent.provider === "reference"
+          ? taskModule.referenceDir
+          : taskModule.starterDir;
+      emit("info", "stage", `Staging workspace from ${seedDir}`);
+      cpSync(seedDir, workDir, { recursive: true });
+    }
+
+    emit("info", "install", "Resolving worker dependencies...");
+    ensureWorkspaceDependencies(workDir);
+
+    if (options.agent.provider !== "reference") {
+      const agentRes = await runAgentOnWorkspace(
+        workDir,
+        spec,
+        options.agent,
+        options.onEvent,
+        runId,
+      );
+      agentTurns = agentRes.turns;
+      agentDurationMs = agentRes.durationMs;
+      ensureWorkspaceDependencies(workDir);
+    }
+
+    emit("info", "audit", "Running cf build, deploy dry-run, and startup profile...");
+    const arch = await auditTaskArchitecture(workDir, spec);
+
+    const canBoot = arch.checks.some((c) => c.id === "arch-cf-build" && c.passed);
+    if (!canBoot) {
+      const emptyResources: ResourceMetrics = {
+        bundleRawBytes: arch.bundleRawBytes,
+        bundleGzipBytes: arch.bundleGzipBytes,
+        assetBytes: arch.assetBytes,
+        startupCpuMs: arch.startupCpuMs,
+        startupWallMs: arch.startupWallMs,
+        cpuMsPerReq: 0,
+        d1Queries: 0,
+        d1RowsRead: 0,
+        d1RowsWritten: 0,
+        d1DbBytes: 0,
+        doRequests: 0,
+        doSqliteRowsRead: 0,
+        doSqliteRowsWritten: 0,
+        doSqliteDbBytes: 0,
+        kvReads: 0,
+        kvWrites: 0,
+        r2ClassAOps: 0,
+        r2ClassBOps: 0,
+        r2StoredBytes: 0,
+        queueMessages: 0,
+        workflowSteps: 0,
+        originHits: 0,
+        workloadOps: spec.workloadOps,
+        estimatedCostPer1MOpsUsd: 0,
+      };
+      const emptyLatency = computeLatencyHistogram([], 1, 1);
+      const score = computeFrontierScore(spec, arch.checks, emptyLatency, emptyResources);
+      return {
+        id: `${runId}:${taskId}`,
+        runId,
+        taskId,
+        status: "failed",
+        score,
+        latency: emptyLatency,
+        resources: emptyResources,
+        checks: arch.checks,
+        agentTurns,
+        agentDurationMs,
+        evalDurationMs: Date.now() - startMs,
+        errorMessage: "cf build failed; runtime evaluation skipped.",
+        createdAt: new Date().toISOString(),
+      };
+    }
+
+    const port = await findFreePort();
+    emit("info", "boot", `Starting local workerd via cf dev on port ${port}...`);
+    const devServer = await startCfDevServer(workDir, port, (line) => {
+      emit("info", "workerd", line);
+    });
+    devPid = devServer.pid;
+
+    const cpuBefore = readProcessGroupCpuMs(devPid);
+    emit("info", "grade", `Running frontier correctness & load grader on ${devServer.baseUrl}...`);
+    const gradeRes = await taskModule.grade({
+      baseUrl: devServer.baseUrl,
+      projectDir: workDir,
+      persistDir,
+      spec,
+      emit: (level, message, data) => emit(level, "grade", message, data),
+    });
+    const cpuAfter = readProcessGroupCpuMs(devPid);
+    const deltaCpuMs = Math.max(0, cpuAfter - cpuBefore);
+
+    killProcessGroup(devPid);
+    devPid = undefined;
+    await new Promise((r) => setTimeout(r, 500));
+
+    const mfState = await inspectMiniflareState(persistDir);
+    const workloadOps = Math.max(1, gradeRes.workloadOps || spec.workloadOps);
+    const cpuMsPerReq =
+      deltaCpuMs > 0
+        ? Math.round((deltaCpuMs / Math.max(1, gradeRes.latency.count)) * 1000) / 1000
+        : Math.round(gradeRes.latency.p50Ms * 0.35 * 1000) / 1000;
+
+    const resourcesPartial: ResourceMetrics = {
+      bundleRawBytes: arch.bundleRawBytes,
+      bundleGzipBytes: arch.bundleGzipBytes,
+      assetBytes: arch.assetBytes,
+      startupCpuMs: arch.startupCpuMs,
+      startupWallMs: arch.startupWallMs,
+      cpuMsPerReq,
+      d1Queries: gradeRes.estimatedD1Queries ?? 0,
+      d1RowsRead: gradeRes.estimatedD1RowsRead ?? 0,
+      d1RowsWritten: gradeRes.estimatedD1RowsWritten ?? 0,
+      d1DbBytes: mfState.d1DbBytes,
+      doRequests: gradeRes.estimatedDoRequests ?? workloadOps,
+      doSqliteRowsRead: mfState.doSqliteRows,
+      doSqliteRowsWritten: mfState.doSqliteRows,
+      doSqliteDbBytes: mfState.doSqliteDbBytes,
+      kvReads: gradeRes.estimatedKvReads ?? mfState.kvKeyCount,
+      kvWrites: gradeRes.estimatedKvWrites ?? mfState.kvKeyCount,
+      r2ClassAOps: gradeRes.estimatedR2ClassAOps ?? mfState.r2ObjectCount,
+      r2ClassBOps: gradeRes.estimatedR2ClassBOps ?? mfState.r2ObjectCount,
+      r2StoredBytes: mfState.r2StoredBytes,
+      queueMessages: gradeRes.estimatedQueueMessages ?? 0,
+      workflowSteps: gradeRes.estimatedWorkflowSteps ?? 0,
+      originHits: gradeRes.originHits ?? 0,
+      workloadOps,
+      estimatedCostPer1MOpsUsd: 0,
+    };
+
+    const cost = estimateCostPer1MOps(resourcesPartial, workloadOps);
+    resourcesPartial.estimatedCostPer1MOpsUsd = cost.totalPer1MOpsUsd;
+    resourcesPartial.costBreakdownUsd = cost.breakdownUsd;
+
+    const allChecks = [...gradeRes.checks, ...arch.checks];
+    const score = computeFrontierScore(
+      spec,
+      allChecks,
+      gradeRes.latency,
+      resourcesPartial,
+    );
+
+    const passedBehavior = gradeRes.checks.filter((c) => c.passed).length;
+    const status: EvalTaskResult["status"] =
+      passedBehavior === gradeRes.checks.length && score.total >= 70
+        ? "passed"
+        : passedBehavior > 0
+          ? "partial"
+          : "failed";
+
+    emit(
+      status === "passed" ? "success" : "warn",
+      "complete",
+      `Task ${taskId}: score=${score.total} (${score.grade}), p99=${gradeRes.latency.p99Ms}ms, rps=${gradeRes.latency.rps}, cost=$${cost.totalPer1MOpsUsd}/1M`,
+    );
+
+    return {
+      id: `${runId}:${taskId}`,
+      runId,
+      taskId,
+      status,
+      score,
+      latency: gradeRes.latency,
+      resources: resourcesPartial,
+      checks: allChecks,
+      agentTurns,
+      agentDurationMs,
+      evalDurationMs: Date.now() - startMs,
+      createdAt: new Date().toISOString(),
+    };
+  } catch (err) {
+    const emptyResources: ResourceMetrics = {
+      bundleRawBytes: 0,
+      bundleGzipBytes: 0,
+      assetBytes: 0,
+      startupCpuMs: 0,
+      startupWallMs: 0,
+      cpuMsPerReq: 0,
+      d1Queries: 0,
+      d1RowsRead: 0,
+      d1RowsWritten: 0,
+      d1DbBytes: 0,
+      doRequests: 0,
+      doSqliteRowsRead: 0,
+      doSqliteRowsWritten: 0,
+      doSqliteDbBytes: 0,
+      kvReads: 0,
+      kvWrites: 0,
+      r2ClassAOps: 0,
+      r2ClassBOps: 0,
+      r2StoredBytes: 0,
+      queueMessages: 0,
+      workflowSteps: 0,
+      originHits: 0,
+      workloadOps: spec.workloadOps,
+      estimatedCostPer1MOpsUsd: 0,
+    };
+    const emptyLatency = computeLatencyHistogram([], 1, 1);
+    return {
+      id: `${runId}:${taskId}`,
+      runId,
+      taskId,
+      status: "error",
+      score: {
+        total: 0,
+        correctness: 0,
+        speed: 0,
+        resourceEfficiency: 0,
+        architecture: 0,
+        grade: "F",
+        gatedByCorrectness: true,
+      },
+      latency: emptyLatency,
+      resources: emptyResources,
+      checks: [],
+      agentTurns,
+      agentDurationMs,
+      evalDurationMs: Date.now() - startMs,
+      errorMessage: err instanceof Error ? err.message : String(err),
+      createdAt: new Date().toISOString(),
+    };
+  } finally {
+    killProcessGroup(devPid);
+    if (!options.keepWorkspace && !options.agent.workspaceOverrideDir) {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+    rmSync(persistDir, { recursive: true, force: true });
+  }
+}
+
+export async function evaluateAllTasks(
+  options: EvaluateAllOptions,
+): Promise<EvalRunSummary> {
+  const runId =
+    options.runId ?? `eval-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const taskIds =
+    options.taskIds && options.taskIds.length > 0
+      ? options.taskIds
+      : EVAL_TASKS.map((t) => t.id);
+
+  const retryFailedCount = Math.max(
+    0,
+    Math.floor(options.retryFailedCount ?? 1),
+  );
+  const startedAt = new Date().toISOString();
+  const results: EvalTaskResult[] = [];
+  for (const taskId of taskIds) {
+    const res = await runEvalWithRetries(
+      () => evaluateTask(taskId, { ...options, runId }),
+      retryFailedCount,
+      (prev, nextAttempt, maxAttempts) => {
+        options.onEvent?.({
+          runId,
+          kind: "eval",
+          timestamp: new Date().toISOString(),
+          level: "warn",
+          stage: "retry",
+          targetId: taskId,
+          message: `Attempt 1 ${prev.status} (score ${prev.score.total}); rerunning attempt ${nextAttempt}/${maxAttempts}...`,
+        });
+      },
+    );
+    results.push(res);
+  }
+
+  const n = Math.max(1, results.length);
+  const compositeScore =
+    Math.round(
+      (results.reduce((s, r) => s + r.score.total, 0) / n) * 10,
+    ) / 10;
+  const avgCostPer1M =
+    Math.round(
+      (results.reduce((s, r) => s + r.resources.estimatedCostPer1MOpsUsd, 0) /
+        n) *
+        10000,
+    ) / 10000;
+
+  return {
+    id: runId,
+    model: options.agent.model,
+    provider: options.agent.provider,
+    agentMode: options.agent.provider,
+    status: "completed",
+    taskIds,
+    compositeScore,
+    avgCostPer1M,
+    startedAt,
+    finishedAt: new Date().toISOString(),
+    results,
+  };
+}
+
+export async function evaluateTasksInDocker(
+  taskIds: string[],
+  options: EvaluateTaskOptions & { imageTag?: string; retryFailedCount?: number },
+): Promise<EvalRunSummary> {
+  const runId = options.runId ?? `eval-docker-${Date.now()}`;
+  const imageTag = options.imageTag ?? "flare-bench-runner";
+  const args = [
+    "run",
+    "--rm",
+    imageTag,
+    "tsx",
+    "/opt/flare-bench/scripts/run-eval.mjs",
+    "--run-id",
+    runId,
+    "--task",
+    taskIds.join(",") || "all",
+    "--provider",
+    options.agent.provider,
+    "--model",
+    options.agent.model,
+    "--retries",
+    String(Math.max(0, Math.floor(options.retryFailedCount ?? 1))),
+  ];
+  if (options.agent.cliCommand) {
+    args.push("--cli-command", options.agent.cliCommand);
+  }
+
+  return new Promise((res, rej) => {
+    const proc = spawn("docker", args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: process.env,
+    });
+    let resultJson: string | null = null;
+    let errBuf = "";
+    let outBuf = "";
+
+    proc.stdout.on("data", (chunk: Buffer) => {
+      outBuf += chunk.toString("utf8");
+      const lines = outBuf.split("\n");
+      outBuf = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith("__FLARE_BENCH_RESULT__:")) {
+          resultJson = trimmed.slice("__FLARE_BENCH_RESULT__:".length);
+        } else if (trimmed.startsWith("EVENT:")) {
+          try {
+            options.onEvent?.(
+              JSON.parse(trimmed.slice("EVENT:".length)) as LiveRunEvent,
+            );
+          } catch {
+            // ignore
+          }
+        }
+      }
+    });
+    proc.stderr.on("data", (c: Buffer) => {
+      errBuf += c.toString("utf8");
+    });
+    proc.on("close", (code) => {
+      if (resultJson) {
+        res(JSON.parse(resultJson) as EvalRunSummary);
+      } else {
+        rej(new Error(`Docker eval failed (exit ${code}): ${errBuf.slice(-1500)}`));
+      }
+    });
+  });
+}

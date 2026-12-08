@@ -1,0 +1,21 @@
+{
+  "name": "@flare-bench/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "flare-bench": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@flare-bench/core": "workspace:*",
+    "@flare-bench/eval-harness": "workspace:*",
+    "@flare-bench/migration-bench": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.3"
+  }
+}

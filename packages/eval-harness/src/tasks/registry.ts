@@ -1,0 +1,18 @@
+import type { TaskGraderModule } from "../types.ts";
+import { edgeRateLedgerTask } from "./edge-rate-ledger/grader.ts";
+import { collabCrdtEngineTask } from "./collab-crdt-engine/grader.ts";
+import { durableEtlPipelineTask } from "./durable-etl-pipeline/grader.ts";
+import { edgeCacheShieldTask } from "./edge-cache-shield/grader.ts";
+import { sandboxedPluginMeshTask } from "./sandboxed-plugin-mesh/grader.ts";
+
+export const TASK_MODULES: Record<string, TaskGraderModule> = {
+  "edge-rate-ledger": edgeRateLedgerTask,
+  "collab-crdt-engine": collabCrdtEngineTask,
+  "durable-etl-pipeline": durableEtlPipelineTask,
+  "edge-cache-shield": edgeCacheShieldTask,
+  "sandboxed-plugin-mesh": sandboxedPluginMeshTask,
+};
+
+export function getTaskModule(taskId: string): TaskGraderModule | undefined {
+  return TASK_MODULES[taskId];
+}

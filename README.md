@@ -2,4 +2,91 @@
 
 # Flare-bench
 
-Created in [T3 Code](https://t3.codes).
+**Flare-bench** is a dual-direction Cloudflare benchmarking and verification platform that runs natively on the **Cloudflare Developer Platform** (`cf` CLI + `cloudflare.config.ts` + `@cloudflare/vite-plugin` + Workers + Durable Objects SQLite/WebSocket Hibernation + `schedulingPolicy: "durable-object"` Containers + Workflows + D1 + R2 + KV + Dynamic Worker Loader `env.LOADER` + Workers Static Assets).
+
+---
+
+## Architecture (Runs Natively on Cloudflare)
+
+- **Control Plane & API ([src/worker/index.ts](src/worker/index.ts))**: Hono Worker serving `/api/*` endpoints, automated `cf` CLI release watcher ([src/worker/release-watch.ts](src/worker/release-watch.ts)), scheduled `scheduled()` triggers (`*/15 * * * *` npm release watcher + `0 4 * * *` daily full matrix sweep), live Dynamic Worker probe (`POST /api/dynamic-probe` via `env.LOADER`), and the React observability UI (`env.ASSETS`).
+- **Release Triggering & Guaranteed Reruns**:
+  - **Automatic `cf` Release Watch**: Polls `https://registry.npmjs.org/-/package/cf/dist-tags` every 15 minutes (`*/15 * * * *`), deduplicates versions in D1 (`cf_releases`) + KV (`cf:release:latest`), and immediately launches `MigrationMatrixWorkflow` with `refreshCfLatest: true` on any newly published `cf` version. Also exposes `POST /api/hooks/cf-release` (optional `RELEASE_WEBHOOK_SECRET`), `POST /api/releases/check`, `GET /api/releases`, and [.github/workflows/cf-release-watch.yml](.github/workflows/cf-release-watch.yml).
+  - **Guaranteed Retry-at-Least-Once Policy**: Both `MigrationMatrixWorkflow` and `EvalRunWorkflow` (as well as local/Docker CLI runners via `--retries <n>`, default `1`) automatically rerun every failing or partial task/framework at least once in a fresh isolated `BenchmarkRunnerDO` container after a cooldown (`step.sleep`), tracking `attempts`, `retried`, `flakyRecovered`, `firstAttemptStatus`, and `firstAttemptFailureClass` in D1 and R2.
+- **Durable Execution & State**:
+  - `BenchmarkRunnerDO` ([src/worker/container-do.ts](src/worker/container-do.ts)): SQLite-backed Durable Object managing `schedulingPolicy: "durable-object"` container execution (`this.ctx.container.start` / `this.ctx.container.exec`) and WebSocket Hibernation log streaming (`/api/ws/:runId`).
+  - `EvalRunWorkflow` & `MigrationMatrixWorkflow` ([src/worker/workflows.ts](src/worker/workflows.ts)): Multi-step durable Cloudflare Workflows orchestrating parallel container runs, storing artifacts in R2 (`BENCH_ARTIFACTS`), persisting queryable metrics in D1 (`BENCH_DB`, [migrations/0001_init.sql](migrations/0001_init.sql)), and caching summaries in KV (`BENCH_CACHE`).
+- **Container Runner ([containers/runner/Dockerfile](containers/runner/Dockerfile))**: Debian Trixie + Node 24 image preloaded with `pnpm`, `cf@latest`, `tsx`, and workspace packages for isolated generator/eval execution both inside Cloudflare Containers and locally via Docker.
+- **Dashboard UI ([src/web/](src/web/))**: Dark developer observatory built with React 19 + Vite, featuring Overview charts, Direction 1 Leaderboard + telemetry drilldown, Direction 2 Migration Matrix + Transfer Audit inspector, and live WebSocket Workflow launcher.
+
+---
+
+## Direction 1 — Frontier Multi-Primitive Agent Evaluations
+
+Located in [packages/eval-harness/](packages/eval-harness/) and defined in [packages/core/src/tasks.ts](packages/core/src/tasks.ts). Each task tests an agent's ability to architect and tune complex, multi-primitive Cloudflare systems — scored by **Correctness & Concurrency (45%, gated)**, **Speed & Throughput (25%)**, **Resource & Cost Efficiency in $/1M Ops (20%)**, and **Architecture & Deployability (10%)**:
+
+| Task ID | Primitives Exercised | Verified Reference Score |
+|---|---|---:|
+| `edge-rate-ledger` | Worker + DO SQLite + Alarms + Queue + D1 + KV + R2 | **97.5 (S)** — 10/10 checks, p99 42.28ms, 575.4 RPS |
+| `collab-crdt-engine` | Worker + DO SQLite WS Hibernation + Alarms + R2 + D1 FTS5 + Cache API | **100.0 (S)** — 9/9 checks, p99 3.51ms, 653.2 RPS |
+| `durable-etl-pipeline` | Worker + `TransformStream` + Queue + Workflow + DO SQLite + R2 + D1 | **94.5 (S)** — 9/9 checks, p99 130.11ms, 605.5 RPS |
+| `edge-cache-shield` | Worker + Cache API (`caches.default`) + DO SQLite Singleflight + R2 Range + KV | **94.4 (S)** — 9/9 checks, p99 57.68ms, 692.6 RPS |
+| `sandboxed-plugin-mesh` | Worker + Dynamic Worker Loader (`env.LOADER`) + DO SQLite + R2 + Queue + D1 | **99.4 (S)** — 9/9 checks, p99 39.87ms, 427.9 RPS |
+
+**Composite Reference Baseline:** `97.2` · Avg estimated cost `$1.9566 / 1M ops` (verified against live `workerd` via `cf build`, `cf deploy --prebuilt --dry-run`, `cf workers check --prebuilt`, and `cf dev`).
+
+---
+
+## Direction 2 — Containerized `cf` CLI & Framework Generator Matrix
+
+Located in [packages/migration-bench/](packages/migration-bench/) and [packages/core/src/frameworks.ts](packages/core/src/frameworks.ts). Runs isolated inside the `flare-bench-runner` container against the latest upstream generator and latest `cf` CLI through a **7-stage pipeline**:
+
+1. `generate` — Non-interactive scaffold via latest generator (`@tanstack/cli`, `create-next-app`, `nuxi`, `create-astro`, `sv`, `create-react-router`, `create-solid`, `create-qwik`, `create-vue`, `@angular/cli`, `create-analog`, `create-vite`, `create-hono`, plus multi-primitive `wrangler-complex` fixture)
+2. `migrate` — `cf init .` (autoconfig) or `cf migrate --force` (Wrangler migration)
+3. `audit` — Transfer Completeness Audit (`cloudflare.config.ts`, adapter/plugin, `"type": "module"`, scripts, `.gitignore`, unresolved TODOs, conflicting adapters)
+4. `build` — `cf build` + Build Output Specification v1 (`.cloudflare/output/v1/config.json`) validation
+5. `deploy_dry_run` — Offline `cf deploy --prebuilt --dry-run`
+6. `workers_check` — `cf workers check --prebuilt` startup CPU profiling (skipped for assets-only builds)
+7. `smoke_test` — Live `cf dev` boot + HTTP route & content checks
+
+### Observed Docker Matrix Results (`cf@1.0.0-rc.9`)
+
+- **Passed (10/14):** `tanstack-start`, `nextjs` (via `vinext`), `nuxt`, `astro`, `react-router`, `solid-start` (`--v2`), `vue`, `vite-react`, `hono-wrangler` (`create-hono`), `wrangler-complex` (`cf migrate --force`)
+- **Failed — Unsupported in `cf@1.0.0-rc.9` (`framework_unsupported` / `detection_failed`, 4/14):** `sveltekit`, `qwik`, `angular`, `analog` (`cf does not support <Framework> projects yet`)
+
+---
+
+## Commands
+
+```bash
+# Install dependencies & typecheck across root + all workspace packages
+pnpm install
+pnpm typecheck
+
+# Run unit tests + Cloudflare Workers runtime tests (@cloudflare/vitest-plugin)
+pnpm test
+
+# Local development & Cloudflare dry-run checks for flare-bench itself
+pnpm dev
+pnpm build
+pnpm deploy:dry-run
+pnpm check:startup
+
+# Build the container runner image
+pnpm docker:build
+
+# Direction 1: Verify calibrated reference tasks or evaluate an agent
+pnpm bench:eval list
+pnpm bench:eval verify-reference --task all
+pnpm bench:eval run --task all --provider anthropic --model <model-id>
+
+# Direction 2: Run the containerized cf migration matrix (all 14 or subset; reruns failing frameworks >= 1x by default)
+pnpm bench:migrate list
+pnpm bench:migrate run --frameworks all --docker --concurrency 3 --retries 1
+
+# Remote management & release check against deployed Worker
+pnpm exec tsx packages/cli/src/index.ts remote check-release --url https://flare-bench.tk.gg
+pnpm exec tsx packages/cli/src/index.ts remote status --url https://flare-bench.tk.gg
+
+# Deploy flare-bench itself to Cloudflare (requires `cf auth login` or CLOUDFLARE_API_TOKEN)
+pnpm deploy
+```
