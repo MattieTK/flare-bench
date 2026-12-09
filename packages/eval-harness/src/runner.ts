@@ -12,17 +12,20 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  analyzeCliUsage,
   computeFrontierScore,
   estimateCostPer1MOps,
   EVAL_TASKS,
   getEvalTaskById,
   runEvalWithRetries,
   type EvalRunSummary,
+  type CliUsabilityReport,
   type EvalTaskResult,
   type LiveRunEvent,
   type ResourceMetrics,
 } from "@flare-bench/core";
 import { runAgentOnWorkspace } from "./agent-runner.ts";
+import { readCliLog, recorderEnv } from "./cli-recorder/index.ts";
 import {
   computeLatencyHistogram,
   inspectMiniflareState,
@@ -241,9 +244,15 @@ export async function evaluateTask(
     );
   const persistDir = join(workDir, ".cloudflare", "state");
 
+  // Session telemetry lives beside the workspace, not in it, so the agent
+  // neither sees it nor ships it as part of its solution.
+  const telemetryDir = `${workDir}.telemetry`;
+  const cliLogFile = join(telemetryDir, "cli.jsonl");
+
   let devPid: number | undefined;
   let agentTurns = 0;
   let agentDurationMs = 0;
+  let cli: CliUsabilityReport | undefined;
 
   try {
     if (!options.agent.workspaceOverrideDir) {
@@ -260,15 +269,28 @@ export async function evaluateTask(
     ensureWorkspaceDependencies(workDir);
 
     if (options.agent.provider !== "reference") {
-      const agentRes = await runAgentOnWorkspace(
-        workDir,
-        spec,
-        options.agent,
-        options.onEvent,
-        runId,
-      );
-      agentTurns = agentRes.turns;
-      agentDurationMs = agentRes.durationMs;
+      mkdirSync(telemetryDir, { recursive: true });
+      const sessionStartedAt = new Date().toISOString();
+      try {
+        const agentRes = await runAgentOnWorkspace(
+          workDir,
+          spec,
+          options.agent,
+          options.onEvent,
+          runId,
+          recorderEnv({
+            logFile: cliLogFile,
+            offline: true,
+            nodeOptions: process.env.NODE_OPTIONS,
+          }),
+        );
+        agentTurns = agentRes.turns;
+        agentDurationMs = agentRes.durationMs;
+      } finally {
+        // Read the log even when the agent crashed or timed out: how the CLI
+        // was used in a failed session is exactly what this measures.
+        cli = analyzeCliUsage(readCliLog(cliLogFile), sessionStartedAt);
+      }
       ensureWorkspaceDependencies(workDir);
     }
 
@@ -316,6 +338,7 @@ export async function evaluateTask(
         checks: arch.checks,
         agentTurns,
         agentDurationMs,
+        cli,
         evalDurationMs: Date.now() - startMs,
         errorMessage: "cf build failed; runtime evaluation skipped.",
         createdAt: new Date().toISOString(),
@@ -416,6 +439,7 @@ export async function evaluateTask(
       checks: allChecks,
       agentTurns,
       agentDurationMs,
+      cli,
       evalDurationMs: Date.now() - startMs,
       createdAt: new Date().toISOString(),
     };
@@ -466,6 +490,7 @@ export async function evaluateTask(
       checks: [],
       agentTurns,
       agentDurationMs,
+      cli,
       evalDurationMs: Date.now() - startMs,
       errorMessage: err instanceof Error ? err.message : String(err),
       createdAt: new Date().toISOString(),
@@ -476,6 +501,7 @@ export async function evaluateTask(
       rmSync(workDir, { recursive: true, force: true });
     }
     rmSync(persistDir, { recursive: true, force: true });
+    rmSync(telemetryDir, { recursive: true, force: true });
   }
 }
 

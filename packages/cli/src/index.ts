@@ -2,6 +2,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import {
+  analyzeCliUsage,
   compareAxis,
   EVAL_TASKS,
   expandMatrix,
@@ -19,6 +20,7 @@ import {
 import {
   evaluateAllTasks,
   evaluateTasksInDocker,
+  readCliLog,
 } from "@flare-bench/eval-harness";
 import {
   buildMigrationReport,
@@ -38,6 +40,8 @@ Commands:
   matrix axes
   matrix plan [--id <name>] [--tasks <ids|all>] [--harnesses <ids>] [--models <ids|aliases>] [--skills <ids>] [--trials <n>] [--seed <n>] [--max-minutes <n>] [--out <file>]
   matrix report --in <results.json> [--compare <axis>:<baseline>:<treatment>]... [--out <file>]
+
+  cli analyze --log <cli.jsonl> [--session-start <iso>]
 
   migrate list
   migrate run [--frameworks <comma-ids|all>] [--docker] [--refresh-cf] [--retries <n>] [--concurrency <n>] [--upload <workerUrl>] [--out <file>] [--markdown <file>]
@@ -231,6 +235,25 @@ async function main(): Promise<void> {
     const markdown = renderExperimentReport(results, comparisons);
     if (values.out) writeFileSync(values.out, markdown);
     console.log(markdown);
+    return;
+  }
+
+  if (group === "cli" && sub === "analyze") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        log: { type: "string" },
+        "session-start": { type: "string" },
+      },
+    });
+    if (!values.log) throw new Error("--log <cli.jsonl> is required");
+    console.log(
+      JSON.stringify(
+        analyzeCliUsage(readCliLog(values.log), values["session-start"]),
+        null,
+        2,
+      ),
+    );
     return;
   }
 

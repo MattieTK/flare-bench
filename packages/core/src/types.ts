@@ -1,3 +1,5 @@
+import type { CliUsabilityReport } from "./cli-usability.ts";
+
 export type CloudflarePrimitive =
   | "worker"
   | "durable-object-sqlite"
@@ -134,6 +136,8 @@ export interface EvalTaskResult {
   checks: CheckResult[];
   agentTurns?: number;
   agentDurationMs?: number;
+  /** How the agent used the `cf` CLI during its session; absent for reference runs. */
+  cli?: CliUsabilityReport;
   evalDurationMs: number;
   attempts?: number;
   retried?: boolean;

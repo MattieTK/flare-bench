@@ -81,6 +81,7 @@ function executeWorkspaceTool(
   workspaceDir: string,
   name: string,
   input: Record<string, unknown>,
+  sessionEnv: Record<string, string> = {},
 ): string {
   try {
     if (name === "list_files") {
@@ -120,7 +121,7 @@ function executeWorkspaceTool(
       const proc = spawnSync("bash", ["-lc", cmd], {
         cwd: workspaceDir,
         encoding: "utf8",
-        env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0" },
+        env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0", ...sessionEnv },
         timeout: 60_000,
       });
       return `exit=${proc.status}\nSTDOUT:\n${(proc.stdout ?? "").slice(-6000)}\nSTDERR:\n${(proc.stderr ?? "").slice(-4000)}`;
@@ -131,7 +132,7 @@ function executeWorkspaceTool(
       const proc = spawnSync(cfBin, ["docs", "search", String(input.query ?? "")], {
         cwd: workspaceDir,
         encoding: "utf8",
-        env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0" },
+        env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0", ...sessionEnv },
         timeout: 20_000,
       });
       return (proc.stdout || proc.stderr || "").slice(0, 8000);
@@ -149,6 +150,8 @@ export async function runAgentOnWorkspace(
   agent: AgentConfig,
   onEvent?: (ev: LiveRunEvent) => void,
   runId = "eval",
+  /** Extra environment for every process the agent starts (e.g. the CLI recorder). */
+  sessionEnv: Record<string, string> = {},
 ): Promise<{ turns: number; durationMs: number; notes: string[] }> {
   const start = Date.now();
   const emit = (level: LiveRunEvent["level"], message: string) => {
@@ -184,6 +187,7 @@ export async function runAgentOnWorkspace(
         CI: "true",
         FLARE_BENCH_TASK_ID: task.id,
         FLARE_BENCH_PROMPT_FILE: promptFile,
+        ...sessionEnv,
       },
       timeout: agent.timeoutMs ?? 15 * 60 * 1000,
     });
@@ -260,7 +264,7 @@ Inspect existing files first, write production code, run \`npx cf workers types\
       const toolResults = calls.map((call) => ({
         type: "tool_result",
         tool_use_id: call.id,
-        content: executeWorkspaceTool(workspaceDir, call.name, call.input),
+        content: executeWorkspaceTool(workspaceDir, call.name, call.input, sessionEnv),
       }));
       messages.push({ role: "user", content: toolResults });
     }
@@ -346,6 +350,7 @@ Inspect existing files first, write production code, run \`npx cf workers types\
           workspaceDir,
           call.function.name,
           parsedArgs,
+          sessionEnv,
         );
         messages.push({
           role: "tool",
@@ -408,6 +413,7 @@ Inspect existing files first, write production code, run \`npx cf workers types\
               workspaceDir,
               p.functionCall!.name,
               p.functionCall!.args ?? {},
+              sessionEnv,
             ),
           },
         },
