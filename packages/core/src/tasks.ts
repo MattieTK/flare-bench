@@ -1,3 +1,4 @@
+import { TASK_CONTRACTS } from "./task-contracts.ts";
 import type { EvalTaskSpec } from "./types.ts";
 
 export const EVAL_TASKS: EvalTaskSpec[] = [
@@ -54,6 +55,7 @@ export const EVAL_TASKS: EvalTaskSpec[] = [
         },
       ],
     },
+    contract: TASK_CONTRACTS["edge-rate-ledger"],
     scale: {
       description: "100M metered API calls a month across 5,000 tenants, each settled to the ledger",
       phases: [
@@ -130,6 +132,7 @@ Performance & Resource Constraints:
         },
       ],
     },
+    contract: TASK_CONTRACTS["collab-crdt-engine"],
     scale: {
       description:
         "50M edits a month over 20,000 documents, 10,000 sockets open at once (5 per document), 500k compactions",
@@ -227,6 +230,7 @@ Performance & Resource Constraints:
         },
       ],
     },
+    contract: TASK_CONTRACTS["durable-etl-pipeline"],
     scale: {
       description: "3M ingested batches and 10M analytical queries a month",
       phases: [
@@ -301,6 +305,7 @@ Required HTTP API:
         },
       ],
     },
+    contract: TASK_CONTRACTS["edge-cache-shield"],
     scale: {
       description: "500M cached reads a month",
       phases: [
@@ -389,6 +394,7 @@ Required HTTP API:
         },
       ],
     },
+    contract: TASK_CONTRACTS["sandboxed-plugin-mesh"],
     scale: {
       description: "30M plugin invocations a month across 2,000 tenants",
       phases: [

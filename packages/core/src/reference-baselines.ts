@@ -4,7 +4,7 @@ import type { ReferenceBaseline } from "./efficiency-score.ts";
 export const REFERENCE_BASELINES: Record<string, ReferenceBaseline> = {
   "collab-crdt-engine": {
     "taskId": "collab-crdt-engine",
-    "monthlyUsd": 336.8786,
+    "monthlyUsd": 336.8752,
     "phases": [
       {
         "phaseId": "edit",
@@ -12,14 +12,14 @@ export const REFERENCE_BASELINES: Record<string, ReferenceBaseline> = {
       },
       {
         "phaseId": "compact",
-        "usdPerMillionOps": 165.4642
+        "usdPerMillionOps": 165.4594
       }
     ],
     "runs": 3,
-    "spread": 0.0005,
-    "fingerprint": "f2f49082c169348a",
+    "spread": 0,
+    "fingerprint": "3a73e5a69f8ef456",
     "rateCardRetrievedAt": "2026-12-09",
-    "measuredAt": "2026-12-09T02:47:30.968Z"
+    "measuredAt": "2026-12-09T03:16:27.750Z"
   },
   "durable-etl-pipeline": {
     "taskId": "durable-etl-pipeline",

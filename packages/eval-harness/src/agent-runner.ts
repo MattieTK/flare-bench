@@ -7,7 +7,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import type { AgentConfig, EvalTaskSpec, LiveRunEvent } from "@flare-bench/core";
+import { renderTaskPrompt, type AgentConfig, type EvalTaskSpec, type LiveRunEvent } from "@flare-bench/core";
 import { resolveCfBin } from "./metrics.ts";
 import { hostSandboxEnv } from "./sandbox.ts";
 
@@ -173,7 +173,7 @@ export async function runAgentOnWorkspace(
   }
 
   const promptFile = join(workspaceDir, ".flare-bench-prompt.md");
-  writeFileSync(promptFile, task.prompt, "utf8");
+  writeFileSync(promptFile, renderTaskPrompt(task), "utf8");
 
   if (agent.provider === "cli") {
     if (!agent.cliCommand) {
@@ -215,7 +215,7 @@ Inspect existing files first, write production code, run \`npx cf workers types\
     const apiKey = process.env.ANTHROPIC_API_KEY;
     if (!apiKey) throw new Error("ANTHROPIC_API_KEY is required for provider='anthropic'");
     const messages: Array<Record<string, unknown>> = [
-      { role: "user", content: task.prompt },
+      { role: "user", content: renderTaskPrompt(task) },
     ];
     const tools = TOOL_SCHEMAS.map((t) => ({
       name: t.name,
@@ -295,7 +295,7 @@ Inspect existing files first, write production code, run \`npx cf workers types\
 
     const messages: Array<Record<string, unknown>> = [
       { role: "system", content: systemPrompt },
-      { role: "user", content: task.prompt },
+      { role: "user", content: renderTaskPrompt(task) },
     ];
     const tools = TOOL_SCHEMAS.map((t) => ({
       type: "function",
@@ -370,7 +370,7 @@ Inspect existing files first, write production code, run \`npx cf workers types\
     if (!apiKey) throw new Error("GOOGLE_API_KEY is required for provider='google'");
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(agent.model)}:generateContent?key=${apiKey}`;
     const contents: Array<Record<string, unknown>> = [
-      { role: "user", parts: [{ text: task.prompt }] },
+      { role: "user", parts: [{ text: renderTaskPrompt(task) }] },
     ];
     const functionDeclarations = TOOL_SCHEMAS.map((t) => ({
       name: t.name,

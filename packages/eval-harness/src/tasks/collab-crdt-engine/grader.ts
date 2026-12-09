@@ -18,7 +18,12 @@ interface WsSession {
   close: () => void;
 }
 
-async function openWsSession(wsUrl: string): Promise<WsSession> {
+const WS_ENDPOINT = "WS /v1/docs/:docId/ws";
+
+async function openWsSession(
+  wsUrl: string,
+  observe: GraderContext["observe"],
+): Promise<WsSession> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(wsUrl);
     const messages: Array<Record<string, unknown>> = [];
@@ -30,7 +35,7 @@ async function openWsSession(wsUrl: string): Promise<WsSession> {
 
     ws.addEventListener("message", (ev) => {
       try {
-        const parsed = JSON.parse(String(ev.data)) as Record<string, unknown>;
+        const parsed = observe(WS_ENDPOINT, JSON.parse(String(ev.data)) as Record<string, unknown>);
         messages.push(parsed);
         if (parsed.type === "ack" && typeof parsed.opId === "string") {
           const w = ackWaiters.get(parsed.opId);
@@ -93,9 +98,9 @@ export const collabCrdtEngineTask: TaskGraderModule = {
 
     // 1. Connect 3 concurrent WebSocket clients + send conflicting out-of-order LWW ops
     const tWs = Date.now();
-    const s1 = await openWsSession(`${wsBase}/v1/docs/${docId}/ws?clientId=alice&sinceSeq=0`);
-    const s2 = await openWsSession(`${wsBase}/v1/docs/${docId}/ws?clientId=bob&sinceSeq=0`);
-    const s3 = await openWsSession(`${wsBase}/v1/docs/${docId}/ws?clientId=carol&sinceSeq=0`);
+    const s1 = await openWsSession(`${wsBase}/v1/docs/${docId}/ws?clientId=alice&sinceSeq=0`, ctx.observe);
+    const s2 = await openWsSession(`${wsBase}/v1/docs/${docId}/ws?clientId=bob&sinceSeq=0`, ctx.observe);
+    const s3 = await openWsSession(`${wsBase}/v1/docs/${docId}/ws?clientId=carol&sinceSeq=0`, ctx.observe);
 
     try {
       // Conflicting HLC ops arriving out of order on shared field "title"
@@ -162,8 +167,7 @@ export const collabCrdtEngineTask: TaskGraderModule = {
       // 2. Reconnect gap-sync sinceSeq=1
       const tGap = Date.now();
       const s4 = await openWsSession(
-        `${wsBase}/v1/docs/${docId}/ws?clientId=dave&sinceSeq=1`,
-      );
+        `${wsBase}/v1/docs/${docId}/ws?clientId=dave&sinceSeq=1`, ctx.observe);
       await new Promise((r) => setTimeout(r, 150));
       const syncMsg = s4.messages.find((m) => m.type === "sync") as
         | { ops?: Array<{ seq: number }> }

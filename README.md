@@ -52,7 +52,7 @@ Cells run trial-major with variant order shuffled per (trial, task) block, so an
 
 ```bash
 pnpm bench:matrix plan --id pilot --tasks all --harnesses reference,claude-code --models sonnet,opus --skills none,cloudflare --trials 3 --out plan.json
-pnpm bench:matrix run --plan plan.json --concurrency 2        # resumable; writes results.json
+pnpm bench:matrix run --plan plan.json                        # resumable; writes results.json
 pnpm bench:matrix report --in .flare-bench-work/matrix/pilot/results.json --compare skills:none:cloudflare
 ```
 
@@ -71,6 +71,7 @@ One cell is one directory ([packages/eval-harness/src/cells.ts](packages/eval-ha
 - **Staging** copies the task starter, gives the workspace its own copy of `node_modules` (a copy-on-write clone, so an agent that installs a package cannot change what the next cell sees) and wraps the workspace's `cf` so every invocation is recorded and cannot reach a Cloudflare account, whatever environment it is run from.
 - **Grading never touches the workspace.** It copies the project's source to a scratch directory, installs from its manifest, builds and serves that. The result does not depend on build output, local state or packages the agent left behind, and any cell can be graded again later (`matrix grade --cell-dir`). Apps are graded one at a time even when sessions run concurrently, because latency is part of the score.
 - **An agent that crashes, times out or builds nothing is a result.** Only infrastructure failures (harness not installed, staging failed) are errors; those cells are retried on the next `matrix run`.
+- **One session at a time on a shared host.** `--concurrency` above 1 runs sessions side by side on this machine, and they are not isolated from each other: in the first pilot two sessions took the same port and one ran `pkill -f workerd`, stopping every other cell's server. The brief now tells agents to pick an unusual port and to stop only their own processes by id, and the CLI warns, but comparable results need one session at a time until cells run in containers.
 - **Invalid cells are kept but not counted.** If the session-start audit shows the cell did not run in its assigned skills arm, or the session never reached the model, the cell is graded, marked `valid: false` with reasons, and listed under "Excluded cells" in the report.
 
 #### Handoff: agents the benchmark does not launch
@@ -97,7 +98,7 @@ A harness adapter ([packages/eval-harness/src/harnesses/adapters.ts](packages/ev
 - **A wall-clock budget enforced from outside.** The process group gets SIGINT at the limit (so the harness can still write its result), then SIGKILL. Turn and cost caps are passed to harnesses that support them.
 - **An audited skills arm.** "Skills on" loads Cloudflare's official skills from a checkout pinned to an exact commit ([packages/eval-harness/src/harnesses/skills.ts](packages/eval-harness/src/harnesses/skills.ts)) — as a session-only plugin for Claude Code, as copied skill folders for Codex — without the bundle's remote MCP server, so the arm measures guidance only. The two arms differ by that one flag. After the run, `auditArm()` checks the harness's own session-start report: a skills-off cell that loaded a plugin, an MCP server or any Cloudflare skill, or a skills-on cell whose plugin failed to load, is marked invalid instead of scored.
 
-Every agent gets the same brief: the task prompt plus fixed ground rules that describe the environment and the finish line, never how to build the app ([packages/eval-harness/src/harnesses/brief.ts](packages/eval-harness/src/harnesses/brief.ts)).
+Every agent gets the same brief: the task prompt, the task's response contract, and fixed ground rules that describe the environment and the finish line, never how to build the app ([packages/eval-harness/src/harnesses/brief.ts](packages/eval-harness/src/harnesses/brief.ts)).
 
 ```bash
 pnpm exec tsx packages/cli/src/index.ts harness list
@@ -128,6 +129,8 @@ pnpm exec tsx packages/cli/src/index.ts cli analyze --log cli.jsonl
 ```
 
 Known limit: output from a child process that inherits stdio (e.g. Vite rejecting a flag forwarded by `cf dev`) is not captured, so those failures are classified by command rather than by message.
+
+A command ended by a signal (exit 129, 130, 137 or 143) counts as terminated, not failed: that is how an agent stops a dev server, and the first pilot showed every session being charged an "unrecovered `cf dev`" for doing so.
 
 ---
 
@@ -169,6 +172,21 @@ Storage is not yet part of the scored bill: local SQLite file sizes are dominate
 pnpm bench:eval rebaseline --task all --runs 3      # re-measure references, rewrite reference-baselines.ts
 pnpm bench:eval efficiency --file results.json      # bill, per-phase cost and findings for a saved run
 ```
+
+---
+
+### Response contracts: the grader reads only what the brief defines
+
+A grader that tests `balance === 93` grades a guess unless the brief says what `balance` is. The first pilot (four sessions, Sonnet and Opus, with and without skills, on `edge-rate-ledger`) found exactly that: every session returned `balance` as units consumed, the grader meant units left, and the balance endpoint was read for `usedUnits` and `settledUnits`, names the prompt never mentioned. All four lost the same two checks. Auditing the other tasks found the same defect in three more: WebSocket `ack` and `sync` message shapes, `opLogCount`, `prunedOps` and `matches[].doc_id` in the CRDT task; the purge request's `originId` and where tags come from in the cache task; and in the plugin task the whole plugin calling convention, including `env.CAPABILITIES`. Only the ETL task's prompt named everything its grader read.
+
+So the contract is data ([packages/core/src/contract.ts](packages/core/src/contract.ts), [packages/core/src/task-contracts.ts](packages/core/src/task-contracts.ts)). Each task lists every response field, header and message its grader reads, with a meaning precise enough that two careful engineers would return the same number, plus the behaviour the grader relies on that is not a field (thresholds, ordering, request extras). It is used twice:
+
+- **Rendered into the brief.** `renderTaskPrompt()` appends a "Response contract" section to the prompt for every harness, the API loop and the web UI, so the text an agent reads and the text the grader was checked against cannot drift apart.
+- **Enforced against what the grader reads.** While a grader runs, `ContractObserver` ([packages/eval-harness/src/contract-observer.ts](packages/eval-harness/src/contract-observer.ts)) wraps `fetch` to the app and records each field and header the grader looks at, by endpoint (`POST /v1/consume balance`, `GET /cdn/:originId/* header x-cache-status`). Graders are unchanged; serializing a body for a log line does not count as reading it. WebSocket messages a grader parses itself go through `ctx.observe()`. `eval verify-reference` exits non-zero when a grader read something the contract does not declare, or when the reference never returns something it does.
+
+Every result carries the observation (`contract.reads`, `undeclared`, `neverReturned`). For a candidate, `neverReturned` separates "did not follow the stated contract" from a logic bug when reading failures.
+
+What this does not check is whether a meaning is right; a person writes those. It guarantees that every graded value has one.
 
 ---
 
