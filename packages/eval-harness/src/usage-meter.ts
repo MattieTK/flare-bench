@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import {
   attributeSpansToPhases,
+  auditPlatformLimits,
   emptyCounters,
   findCeilingInvocations,
   measureBackground,
@@ -337,6 +338,8 @@ export async function collectUsage(
     spans: recorded.length,
     ...(whole.inferredRequests > 0 ? { inferredRequests: whole.inferredRequests } : {}),
     ...(ceiling.invocations > 0 || ceiling.warnings.length > 0 ? { ceiling } : {}),
+    // Counted from what the runtime recorded: the limits are on calls, and a call that was made was recorded.
+    limits: auditPlatformLimits(recorded, { workflowServices }),
     warnings,
   };
 }

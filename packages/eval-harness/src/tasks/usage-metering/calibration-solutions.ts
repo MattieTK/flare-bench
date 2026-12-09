@@ -66,4 +66,12 @@ export const usageMeteringCalibration: CalibrationSolution[] = [
     layers: [layer("sync-fold")],
     expect: { status: "passed", costRatio: { min: 1.3, max: 1.5 } },
   },
+  {
+    // Right answers, an ordinary bill, and an invoice that would fail in production:
+    // 10,001 D1 queries in one invocation where the platform allows 1,000.
+    id: "invoice-per-customer",
+    design: "The same counter rows, with the invoice built by one query per customer",
+    layers: [layer("counter-rows"), layer("invoice-per-customer")],
+    expect: { status: "partial", failing: ["platform-limits"] },
+  },
 ];

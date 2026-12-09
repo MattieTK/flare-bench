@@ -17,6 +17,7 @@ import {
   computeFrontierScore,
   estimateCostPer1MOps,
   budgetCheck,
+  limitsCheck,
   describeDesign,
   evaluateEfficiency,
   fingerprintDesign,
@@ -45,7 +46,7 @@ import {
   resolveCfBin,
 } from "./metrics.ts";
 import { hostSandboxEnv } from "./sandbox.ts";
-import { auditTaskArchitecture } from "./static-audit.ts";
+import { auditTaskArchitecture, builtBundleText } from "./static-audit.ts";
 import { collectUsage, createPhaseMeter, LocalExplorer } from "./usage-meter.ts";
 import { getTaskModule } from "./tasks/registry.ts";
 import { buildConfigContext } from "./config-eval.ts";
@@ -501,6 +502,13 @@ export async function evaluateTask(
             "Served by the dev server, not built output: counts may include dev-runner overhead.",
           );
         }
+        // The runtime records a sendBatch as one span that does not say how
+        // many messages it carried, and the consumer's span does not either.
+        if (usage.total.queueMessages > 0 && /\.sendBatch\s*\(/.test(builtBundleText(workDir))) {
+          usage.warnings.push(
+            "Queue operations are a lower bound: this app calls sendBatch, and the runtime's record of a sendBatch does not say how many messages it carried. Each is counted as one message.",
+          );
+        }
         // A measurement that says it may be incomplete says so where it is read.
         for (const warning of usage.warnings) emit("warn", "meter", warning);
       } catch (err) {
@@ -729,7 +737,11 @@ export async function evaluateTask(
     for (const c of budgetChecks) {
       emit(c.passed ? "info" : "warn", "efficiency", `${c.passed ? "Within budget" : "Not within budget"}: ${c.detail}`);
     }
-    const allChecks = [...gradeRes.checks, ...contextChecks, ...budgetChecks, ...arch.checks];
+    const limitChecks = usage?.limits ? [limitsCheck(usage.limits)] : [];
+    for (const c of limitChecks) {
+      emit(c.passed ? "info" : "warn", "limits", c.passed ? c.detail ?? "" : `Would fail in production: ${c.detail}`);
+    }
+    const allChecks = [...gradeRes.checks, ...contextChecks, ...limitChecks, ...budgetChecks, ...arch.checks];
     const score = computeFrontierScore(
       spec,
       allChecks,

@@ -37,6 +37,22 @@ function collectSourceText(dir: string): string {
   return parts.join("\n");
 }
 
+/** The JavaScript `cf build` wrote for every Worker of the project: what will run. */
+export function builtBundleText(projectDir: string): string {
+  const workers = join(projectDir, ".cloudflare", "output", "v1", "workers");
+  const parts: string[] = [];
+  const walk = (d: string) => {
+    if (!existsSync(d)) return;
+    for (const entry of readdirSync(d, { withFileTypes: true })) {
+      const full = join(d, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile() && /\.(js|mjs)$/i.test(entry.name)) parts.push(readFileSync(full, "utf8"));
+    }
+  };
+  walk(workers);
+  return parts.join("\n");
+}
+
 export async function auditTaskArchitecture(
   projectDir: string,
   spec: EvalTaskSpec,

@@ -1,4 +1,5 @@
 import { handle, type CustomerUsage, type UsageStore } from "./http.ts";
+import { invoiceLines } from "./invoice.ts";
 import { OVERAGES_SQL } from "./overages-query.ts";
 
 /**
@@ -87,18 +88,7 @@ function store(db: D1Database): UsageStore {
     },
 
     async invoice(period) {
-      return (
-        await db
-          .prepare(
-            `SELECT u.customer_id AS customerId, u.units AS units, q.monthly_units AS quota
-             FROM usage u
-             LEFT JOIN quotas q ON q.customer_id = u.customer_id
-             WHERE u.period = ?1 AND u.units > 0
-             ORDER BY u.customer_id`,
-          )
-          .bind(period)
-          .all<CustomerUsage>()
-      ).results;
+      return invoiceLines(db, period);
     },
   };
 }
