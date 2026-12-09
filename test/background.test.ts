@@ -7,7 +7,7 @@ import {
   splitScheduled,
   type ObservedSpan,
 } from "@flare-bench/core";
-import { pacedCount, runPaced } from "../packages/eval-harness/src/paced.ts";
+import { DEFAULT_MAX_IN_FLIGHT, pacedCount, runPaced } from "../packages/eval-harness/src/paced.ts";
 
 let nextId = 0;
 const span = (set: Partial<ObservedSpan>): ObservedSpan => ({
@@ -204,6 +204,73 @@ describe("runPaced", () => {
     ]);
     expect(result.sent.x).toBe(5);
     expect(result.failed.x).toBe(2);
+  });
+
+  it("holds a request back when too many are in flight, and sends it late instead of dropping it", async () => {
+    let now = 0;
+    let most = 0;
+    const started = performance.now();
+    const result = await runPaced(
+      0.2,
+      [
+        {
+          id: "x",
+          perSecond: 200,
+          // The app stops answering for the first 150 ms, then answers at once.
+          send: async () => {
+            now += 1;
+            most = Math.max(most, now);
+            const stalled = 150 - (performance.now() - started);
+            if (stalled > 0) await new Promise((r) => setTimeout(r, stalled));
+            now -= 1;
+            return true;
+          },
+        },
+      ],
+      { maxInFlight: 8 },
+    );
+    expect(most).toBe(8);
+    expect(result.maxInFlight).toBe(8);
+    expect(result.scheduled.x).toBe(40);
+    expect(result.sent.x).toBe(40);
+    expect(result.failed.x).toBe(0);
+    // The ninth request was due at 40 ms and went out when the stall ended.
+    expect(result.maxLagMs).toBeGreaterThanOrEqual(90);
+    expect(result.seconds).toBeLessThan(0.4);
+  });
+
+  it("bounds what is in flight by default", async () => {
+    let now = 0;
+    let most = 0;
+    const result = await runPaced(0.1, [
+      {
+        id: "x",
+        perSecond: 2000,
+        send: async () => {
+          now += 1;
+          most = Math.max(most, now);
+          await new Promise((r) => setTimeout(r, 80));
+          now -= 1;
+          return true;
+        },
+      },
+    ]);
+    expect(most).toBe(DEFAULT_MAX_IN_FLIGHT);
+    expect(result.sent.x).toBe(200);
+  });
+
+  it("can end on time, leaving unsent what the app could not keep up with", async () => {
+    const result = await runPaced(
+      0.2,
+      [{ id: "x", perSecond: 100, send: async () => new Promise<boolean>((r) => setTimeout(() => r(true), 50)) }],
+      { maxInFlight: 2, stopAtEnd: true },
+    );
+    // Two at a time, 50 ms each: about eight fit in 200 ms where twenty were scheduled.
+    expect(result.scheduled.x).toBe(20);
+    expect(result.sent.x).toBeGreaterThanOrEqual(6);
+    expect(result.sent.x).toBeLessThanOrEqual(10);
+    expect(result.failed.x).toBe(0);
+    expect(result.seconds).toBeLessThan(0.32);
   });
 
   it("sends a whole number of requests, and at least one of any stream with a rate", () => {
