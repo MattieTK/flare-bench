@@ -10,6 +10,7 @@ import {
   EVAL_TASKS,
   getEvalTaskById,
   projectEfficiency,
+  BACKGROUND_PHASE_ID,
   RATE_CARD_RETRIEVED_AT,
   REFERENCE_BASELINES,
   renderEfficiencyResult,
@@ -233,7 +234,8 @@ describe("reference baselines", () => {
     expect(baseline.rateCardRetrievedAt).toBe(RATE_CARD_RETRIEVED_AT);
     expect(baseline.monthlyUsd).toBeGreaterThan(0);
     expect(baseline.spread).toBeLessThan(0.05);
-    expect(baseline.phases.map((p) => p.phaseId)).toEqual(
+    // A reference that does work on a timer has that work as a phase of its own, after the task's.
+    expect(baseline.phases.map((p) => p.phaseId).filter((id) => id !== BACKGROUND_PHASE_ID)).toEqual(
       getEvalTaskById(taskId)!.scale!.phases.map((p) => p.id),
     );
   });
