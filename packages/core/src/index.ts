@@ -5,3 +5,6 @@ export * from "./tasks.ts";
 export * from "./popularity.ts";
 export * from "./frameworks.ts";
 export * from "./retry.ts";
+export * from "./experiment.ts";
+export * from "./stats.ts";
+export * from "./experiment-report.ts";

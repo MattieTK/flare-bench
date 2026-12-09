@@ -1,0 +1,340 @@
+import {
+  totalTokens,
+  variantKey,
+  type AgentTelemetry,
+  type CellAxes,
+  type ExperimentCell,
+  type HarnessId,
+} from "./experiment.ts";
+import {
+  bootstrapMeanInterval,
+  mean,
+  median,
+  passAtK,
+  signTestPValue,
+  wilsonInterval,
+  type Interval,
+} from "./stats.ts";
+import type { EvalTaskResult } from "./types.ts";
+
+/** One graded cell: what was run, how the agent behaved, what it built. */
+export interface CellResult {
+  cell: ExperimentCell;
+  result: EvalTaskResult;
+  /** Null for the reference harness, which runs no agent. */
+  agent: AgentTelemetry | null;
+  startedAt: string;
+  finishedAt: string;
+}
+
+export interface VariantSummary {
+  key: string;
+  harness: HarnessId;
+  model: string;
+  skills: string;
+  cells: number;
+  tasks: number;
+  passes: number;
+  passRate: number;
+  passRateInterval: Interval;
+  /** Mean over tasks of pass@1 — each task counts equally however many trials it had. */
+  passAt1: number;
+  /** Mean over tasks of pass@k for the largest k every task has trials for. */
+  passAtK: number;
+  k: number;
+  meanScore: number;
+  meanScoreInterval: Interval;
+  medianWallMs: number | null;
+  meanTurns: number | null;
+  meanTokens: number | null;
+  /** Agent spend per cell, over cells that reported a cost. */
+  meanAgentCostUsd: number | null;
+  /** Total agent spend divided by passes: what one working app costs to obtain. */
+  agentCostPerPassUsd: number | null;
+  /** Mean projected app cost ($/1M ops) over passing cells only. */
+  meanAppCostPer1M: number | null;
+}
+
+function isPass(r: CellResult): boolean {
+  return r.result.status === "passed";
+}
+
+function groupBy<T>(items: T[], key: (item: T) => string): Map<string, T[]> {
+  const out = new Map<string, T[]>();
+  for (const item of items) {
+    const k = key(item);
+    const bucket = out.get(k);
+    if (bucket) bucket.push(item);
+    else out.set(k, [item]);
+  }
+  return out;
+}
+
+function meanOrNull(values: number[]): number | null {
+  return values.length > 0 ? mean(values) : null;
+}
+
+/** One row per (harness, model, skills) variant, ordered by pass rate then score. */
+export function summarizeVariants(results: CellResult[]): VariantSummary[] {
+  const rows: VariantSummary[] = [];
+  for (const [key, group] of groupBy(results, (r) => variantKey(r.cell))) {
+    const first = group[0].cell;
+    const byTask = groupBy(group, (r) => r.cell.taskId);
+    const passes = group.filter(isPass).length;
+    const scores = group.map((r) => r.result.score.total);
+
+    const k = Math.min(...[...byTask.values()].map((t) => t.length));
+    const perTask = [...byTask.values()].map((t) => ({
+      n: t.length,
+      c: t.filter(isPass).length,
+    }));
+
+    const agents = group
+      .map((r) => r.agent)
+      .filter((a): a is AgentTelemetry => a !== null);
+    const costs = agents
+      .map((a) => a.costUsd)
+      .filter((c): c is number => c !== null);
+    // Cost per pass is only meaningful when every agent cell reported a cost;
+    // otherwise the numerator silently omits spend.
+    const costComplete = agents.length > 0 && costs.length === agents.length;
+
+    rows.push({
+      key,
+      harness: first.harness,
+      model: first.model,
+      skills: first.skills,
+      cells: group.length,
+      tasks: byTask.size,
+      passes,
+      passRate: passes / group.length,
+      passRateInterval: wilsonInterval(passes, group.length),
+      passAt1: mean(perTask.map((t) => passAtK(t.c, t.n, 1))),
+      passAtK: mean(perTask.map((t) => passAtK(t.c, t.n, k))),
+      k,
+      meanScore: mean(scores),
+      meanScoreInterval: bootstrapMeanInterval(scores),
+      medianWallMs: agents.length ? median(agents.map((a) => a.wallMs)) : null,
+      meanTurns: meanOrNull(agents.map((a) => a.turns)),
+      meanTokens: meanOrNull(
+        agents.flatMap((a) => (a.tokens ? [totalTokens(a.tokens)] : [])),
+      ),
+      meanAgentCostUsd: meanOrNull(costs),
+      agentCostPerPassUsd:
+        costComplete && passes > 0
+          ? costs.reduce((s, c) => s + c, 0) / passes
+          : null,
+      meanAppCostPer1M: meanOrNull(
+        group
+          .filter(isPass)
+          .map((r) => r.result.resources.estimatedCostPer1MOpsUsd),
+      ),
+    });
+  }
+  return rows.sort(
+    (a, b) => b.passRate - a.passRate || b.meanScore - a.meanScore,
+  );
+}
+
+export type ComparisonAxis = "skills" | "model" | "harness";
+
+export interface PairedTaskDelta {
+  /** The axes held fixed for this pair (task plus the two non-compared axes). */
+  taskId: string;
+  context: string;
+  baselinePassRate: number;
+  treatmentPassRate: number;
+  baselineScore: number;
+  treatmentScore: number;
+  scoreDelta: number;
+}
+
+export interface AxisComparison {
+  axis: ComparisonAxis;
+  baseline: string;
+  treatment: string;
+  /** Number of (task, context) pairs present under both values. */
+  pairs: number;
+  passRateDelta: number;
+  scoreDelta: number;
+  scoreDeltaInterval: Interval;
+  /** Exact sign test on per-pair score deltas. */
+  pValue: number;
+  /** Pairs that went from never passing to passing at least once, and the reverse. */
+  gained: string[];
+  lost: string[];
+  wallMsDelta: number | null;
+  tokensDelta: number | null;
+  agentCostDelta: number | null;
+  perPair: PairedTaskDelta[];
+}
+
+interface PairSide {
+  passRate: number;
+  score: number;
+  wallMs: number | null;
+  tokens: number | null;
+  costUsd: number | null;
+}
+
+function summarizeSide(cells: CellResult[]): PairSide {
+  const agents = cells
+    .map((r) => r.agent)
+    .filter((a): a is AgentTelemetry => a !== null);
+  return {
+    passRate: cells.filter(isPass).length / cells.length,
+    score: mean(cells.map((r) => r.result.score.total)),
+    wallMs: meanOrNull(agents.map((a) => a.wallMs)),
+    tokens: meanOrNull(
+      agents.flatMap((a) => (a.tokens ? [totalTokens(a.tokens)] : [])),
+    ),
+    costUsd: meanOrNull(
+      agents.flatMap((a) => (a.costUsd !== null ? [a.costUsd] : [])),
+    ),
+  };
+}
+
+function meanDelta(
+  pairs: Array<{ base: PairSide; treat: PairSide }>,
+  pick: (s: PairSide) => number | null,
+): number | null {
+  const deltas = pairs.flatMap(({ base, treat }) => {
+    const b = pick(base);
+    const t = pick(treat);
+    return b !== null && t !== null ? [t - b] : [];
+  });
+  return meanOrNull(deltas);
+}
+
+/**
+ * Compares two values of one axis while holding the task and the other two axes
+ * fixed. Trials are averaged within each side of a pair first, so a pair counts
+ * once regardless of how many trials it has; pairs missing either side are dropped.
+ */
+export function compareAxis(
+  results: CellResult[],
+  axis: ComparisonAxis,
+  baseline: string,
+  treatment: string,
+): AxisComparison {
+  const contextOf = (c: CellAxes): string => {
+    const parts: string[] = [];
+    if (axis !== "harness") parts.push(c.harness);
+    if (axis !== "model") parts.push(c.model);
+    if (axis !== "skills") parts.push(c.skills);
+    return parts.join(" / ");
+  };
+
+  const relevant = results.filter(
+    (r) => r.cell[axis] === baseline || r.cell[axis] === treatment,
+  );
+  const paired: Array<{
+    taskId: string;
+    context: string;
+    base: PairSide;
+    treat: PairSide;
+  }> = [];
+  for (const group of groupBy(
+    relevant,
+    (r) => `${r.cell.taskId}\u0000${contextOf(r.cell)}`,
+  ).values()) {
+    const base = group.filter((r) => r.cell[axis] === baseline);
+    const treat = group.filter((r) => r.cell[axis] === treatment);
+    if (base.length === 0 || treat.length === 0) continue;
+    paired.push({
+      taskId: group[0].cell.taskId,
+      context: contextOf(group[0].cell),
+      base: summarizeSide(base),
+      treat: summarizeSide(treat),
+    });
+  }
+  paired.sort(
+    (a, b) =>
+      a.taskId.localeCompare(b.taskId) || a.context.localeCompare(b.context),
+  );
+
+  const scoreDeltas = paired.map((p) => p.treat.score - p.base.score);
+  const label = (p: { taskId: string; context: string }) =>
+    p.context ? `${p.taskId} (${p.context})` : p.taskId;
+
+  return {
+    axis,
+    baseline,
+    treatment,
+    pairs: paired.length,
+    passRateDelta: mean(paired.map((p) => p.treat.passRate - p.base.passRate)),
+    scoreDelta: mean(scoreDeltas),
+    scoreDeltaInterval: bootstrapMeanInterval(scoreDeltas),
+    pValue: signTestPValue(scoreDeltas),
+    gained: paired
+      .filter((p) => p.base.passRate === 0 && p.treat.passRate > 0)
+      .map(label),
+    lost: paired
+      .filter((p) => p.base.passRate > 0 && p.treat.passRate === 0)
+      .map(label),
+    wallMsDelta: meanDelta(paired, (s) => s.wallMs),
+    tokensDelta: meanDelta(paired, (s) => s.tokens),
+    agentCostDelta: meanDelta(paired, (s) => s.costUsd),
+    perPair: paired.map((p) => ({
+      taskId: p.taskId,
+      context: p.context,
+      baselinePassRate: p.base.passRate,
+      treatmentPassRate: p.treat.passRate,
+      baselineScore: p.base.score,
+      treatmentScore: p.treat.score,
+      scoreDelta: p.treat.score - p.base.score,
+    })),
+  };
+}
+
+const pct = (v: number) => `${(v * 100).toFixed(0)}%`;
+const num = (v: number | null, digits = 1) =>
+  v === null ? "—" : v.toFixed(digits);
+const usd = (v: number | null) => (v === null ? "—" : `$${v.toFixed(2)}`);
+const signed = (v: number | null, digits = 1) =>
+  v === null ? "—" : `${v >= 0 ? "+" : ""}${v.toFixed(digits)}`;
+const minutes = (ms: number | null) =>
+  ms === null ? "—" : `${(ms / 60000).toFixed(1)}m`;
+
+/** Markdown report: variant leaderboard plus one section per requested comparison. */
+export function renderExperimentReport(
+  results: CellResult[],
+  comparisons: AxisComparison[] = [],
+): string {
+  const lines: string[] = [];
+  lines.push(
+    "| Harness | Model | Skills | Cells | Pass rate (95% CI) | pass@1 | pass@k | Score (95% CI) | Wall | Turns | Agent $/cell | Agent $/pass | App $/1M |",
+    "|---|---|---|---:|---|---:|---:|---|---:|---:|---:|---:|---:|",
+  );
+  for (const v of summarizeVariants(results)) {
+    lines.push(
+      `| ${v.harness} | ${v.model} | ${v.skills} | ${v.cells} | ${pct(v.passRate)} (${pct(v.passRateInterval.low)}–${pct(v.passRateInterval.high)}) | ${pct(v.passAt1)} | ${pct(v.passAtK)} (k=${v.k}) | ${num(v.meanScore)} (${num(v.meanScoreInterval.low)}–${num(v.meanScoreInterval.high)}) | ${minutes(v.medianWallMs)} | ${num(v.meanTurns, 0)} | ${usd(v.meanAgentCostUsd)} | ${usd(v.agentCostPerPassUsd)} | ${usd(v.meanAppCostPer1M)} |`,
+    );
+  }
+
+  for (const c of comparisons) {
+    lines.push(
+      "",
+      `### ${c.axis}: ${c.treatment} vs ${c.baseline}`,
+      "",
+      c.pairs === 0
+        ? "No task was run under both values, so there is nothing to pair."
+        : `Across ${c.pairs} paired task/variant combinations: pass rate ${signed(c.passRateDelta * 100, 0)} pts, score ${signed(c.scoreDelta)} (95% CI ${signed(c.scoreDeltaInterval.low)} to ${signed(c.scoreDeltaInterval.high)}, sign test p=${c.pValue.toFixed(3)}), wall ${signed(c.wallMsDelta === null ? null : c.wallMsDelta / 60000)}m, tokens ${signed(c.tokensDelta, 0)}, agent cost ${signed(c.agentCostDelta, 2)} USD.`,
+    );
+    if (c.gained.length) lines.push("", `Newly passing: ${c.gained.join(", ")}`);
+    if (c.lost.length) lines.push("", `No longer passing: ${c.lost.join(", ")}`);
+    if (c.perPair.length) {
+      lines.push(
+        "",
+        `| Task | Held fixed | ${c.baseline} pass | ${c.treatment} pass | ${c.baseline} score | ${c.treatment} score | Δ score |`,
+        "|---|---|---:|---:|---:|---:|---:|",
+      );
+      for (const p of c.perPair) {
+        lines.push(
+          `| ${p.taskId} | ${p.context || "—"} | ${pct(p.baselinePassRate)} | ${pct(p.treatmentPassRate)} | ${num(p.baselineScore)} | ${num(p.treatmentScore)} | ${signed(p.scoreDelta)} |`,
+        );
+      }
+    }
+  }
+  return lines.join("\n") + "\n";
+}

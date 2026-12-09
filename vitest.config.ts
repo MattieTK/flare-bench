@@ -7,7 +7,8 @@ export default defineConfig({
       {
         test: {
           name: "core",
-          include: ["test/core.test.ts"],
+          include: ["test/**/*.test.ts"],
+          exclude: ["test/worker.test.ts"],
           environment: "node",
         },
       },

@@ -36,6 +36,20 @@ Located in [packages/eval-harness/](packages/eval-harness/) and defined in [pack
 
 ---
 
+### Experiment matrix: harness × model × skills
+
+An agent evaluation is a matrix over four axes — task × harness × model × skills — repeated for N trials ([packages/core/src/experiment.ts](packages/core/src/experiment.ts)). Each point is one agent session in one fresh container, so variants can be paired: "Cloudflare skills on vs off, same task, same harness, same model".
+
+```bash
+pnpm bench:matrix axes      # harnesses and skills variants
+pnpm bench:matrix plan --tasks all --harnesses claude-code --models opus,sonnet --skills none,cloudflare --trials 3
+pnpm bench:matrix report --in results.json --compare skills:none:cloudflare --compare model:claude-sonnet-5-5:claude-opus-5-5
+```
+
+Cells run trial-major with variant order shuffled per (trial, task) block, so an interrupted run stays balanced. Reports give every pass rate a Wilson interval, pass@1 / pass@k per task, agent cost per passing app, and paired comparisons with a bootstrap interval and exact sign test ([packages/core/src/experiment-report.ts](packages/core/src/experiment-report.ts)).
+
+---
+
 ## Direction 2 — Containerized `cf` CLI & Framework Generator Matrix
 
 Located in [packages/migration-bench/](packages/migration-bench/) and [packages/core/src/frameworks.ts](packages/core/src/frameworks.ts). Runs isolated inside the `flare-bench-runner` container against the latest upstream generator and latest `cf` CLI through a **7-stage pipeline**:

@@ -1,10 +1,19 @@
 #!/usr/bin/env node
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import {
+  compareAxis,
   EVAL_TASKS,
+  expandMatrix,
   FRAMEWORK_SPECS,
+  HARNESS_SPECS,
+  renderExperimentReport,
+  SKILLS_VARIANTS,
   type AgentProvider,
+  type CellResult,
+  type ComparisonAxis,
+  type ExperimentMatrix,
+  type HarnessId,
   type LiveRunEvent,
 } from "@flare-bench/core";
 import {
@@ -26,6 +35,10 @@ Commands:
   eval run [--task <id|all>] [--provider <reference|anthropic|openai|google|openrouter|cli>] [--model <name>] [--cli-command <cmd>] [--retries <n>] [--docker] [--upload <workerUrl>] [--out <file>]
   eval verify-reference [--task <id|all>] [--retries <n>] [--docker] [--upload <workerUrl>] [--out <file>]
 
+  matrix axes
+  matrix plan [--id <name>] [--tasks <ids|all>] [--harnesses <ids>] [--models <ids|aliases>] [--skills <ids>] [--trials <n>] [--seed <n>] [--max-minutes <n>] [--out <file>]
+  matrix report --in <results.json> [--compare <axis>:<baseline>:<treatment>]... [--out <file>]
+
   migrate list
   migrate run [--frameworks <comma-ids|all>] [--docker] [--refresh-cf] [--retries <n>] [--concurrency <n>] [--upload <workerUrl>] [--out <file>] [--markdown <file>]
 
@@ -34,6 +47,13 @@ Commands:
   remote check-release --url <workerUrl> [--force]
   remote status --url <workerUrl>
 `);
+}
+
+function csv(value: string | undefined): string[] {
+  return (value ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
 }
 
 function logEvent(ev: LiveRunEvent): void {
@@ -122,6 +142,95 @@ async function main(): Promise<void> {
     }
 
     console.log(JSON.stringify(summary, null, 2));
+    return;
+  }
+
+  if (group === "matrix" && sub === "axes") {
+    console.log("Harnesses:");
+    for (const h of HARNESS_SPECS) {
+      console.log(`  ${h.id.padEnd(12)} [${h.status}] ${h.description}`);
+    }
+    console.log("\nSkills variants:");
+    for (const v of SKILLS_VARIANTS) {
+      console.log(`  ${v.id.padEnd(12)} ${v.description}`);
+    }
+    return;
+  }
+
+  if (group === "matrix" && sub === "plan") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        id: { type: "string" },
+        tasks: { type: "string", default: "all" },
+        harnesses: { type: "string", default: "claude-code" },
+        models: { type: "string", default: "opus,sonnet" },
+        skills: { type: "string", default: "none,cloudflare" },
+        trials: { type: "string", default: "3" },
+        seed: { type: "string", default: "1" },
+        "max-minutes": { type: "string", default: "30" },
+        out: { type: "string" },
+      },
+    });
+    const matrix: ExperimentMatrix = {
+      id: values.id ?? `matrix-${new Date().toISOString().slice(0, 10)}`,
+      tasks:
+        values.tasks === "all" ? EVAL_TASKS.map((t) => t.id) : csv(values.tasks),
+      harnesses: csv(values.harnesses) as HarnessId[],
+      models: csv(values.models),
+      skills: csv(values.skills),
+      trials: Number.parseInt(values.trials, 10) || 1,
+      seed: Number.parseInt(values.seed, 10) || 1,
+      budget: {
+        maxWallMs: (Number.parseFloat(values["max-minutes"]) || 30) * 60_000,
+      },
+    };
+    const unknownTasks = matrix.tasks.filter(
+      (id) => !EVAL_TASKS.some((t) => t.id === id),
+    );
+    if (unknownTasks.length > 0) {
+      throw new Error(`Unknown task ids: ${unknownTasks.join(", ")}`);
+    }
+    const plan = expandMatrix(matrix);
+    if (values.out) {
+      writeFileSync(values.out, JSON.stringify({ matrix, ...plan }, null, 2));
+    }
+    for (const s of plan.skipped) {
+      console.error(`skipped ${s.harness}/${s.model}/${s.skills}: ${s.reason}`);
+    }
+    for (const c of plan.cells) console.log(c.id);
+    console.error(
+      `${plan.cells.length} cells (${matrix.tasks.length} tasks x ${matrix.trials} trials), up to ${Math.round((plan.cells.length * matrix.budget!.maxWallMs) / 3_600_000 * 10) / 10} agent-hours`,
+    );
+    return;
+  }
+
+  if (group === "matrix" && sub === "report") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        in: { type: "string" },
+        compare: { type: "string", multiple: true },
+        out: { type: "string" },
+      },
+    });
+    if (!values.in) throw new Error("--in <results.json> is required");
+    const parsed = JSON.parse(readFileSync(values.in, "utf8")) as
+      | CellResult[]
+      | { results: CellResult[] };
+    const results = Array.isArray(parsed) ? parsed : parsed.results;
+    const comparisons = (values.compare ?? []).map((spec) => {
+      const [axis, baseline, treatment] = spec.split(":");
+      if (!["skills", "model", "harness"].includes(axis) || !baseline || !treatment) {
+        throw new Error(
+          `--compare expects <skills|model|harness>:<baseline>:<treatment>, got "${spec}"`,
+        );
+      }
+      return compareAxis(results, axis as ComparisonAxis, baseline, treatment);
+    });
+    const markdown = renderExperimentReport(results, comparisons);
+    if (values.out) writeFileSync(values.out, markdown);
+    console.log(markdown);
     return;
   }
 

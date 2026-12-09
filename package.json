@@ -13,7 +13,8 @@
     "test": "vitest run",
     "bench:eval": "tsx packages/cli/src/index.ts eval",
     "bench:migrate": "tsx packages/cli/src/index.ts migrate",
-    "docker:build": "docker build -t flare-bench-runner -f containers/runner/Dockerfile ."
+    "docker:build": "docker build -t flare-bench-runner -f containers/runner/Dockerfile .",
+    "bench:matrix": "tsx packages/cli/src/index.ts matrix"
   },
   "dependencies": {
     "@cloudflare/sandbox": "^1.0.3",
