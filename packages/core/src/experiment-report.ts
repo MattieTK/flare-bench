@@ -178,6 +178,97 @@ export function summarizeDesigns(results: CellResult[]): DesignSummary[] {
   );
 }
 
+/** One side of a brief comparison: the cells of one task under one (harness, model, skills). */
+export interface BriefSide {
+  taskId: string;
+  cells: number;
+  passes: number;
+  /** Cells whose bill was compared with the task's budget, stated or not. */
+  budgeted: number;
+  overBudget: number;
+  medianMonthlyUsd: number | null;
+  medianCostRatio: number | null;
+  /** Each cell's design as measured, cheapest first. */
+  designs: string[];
+}
+
+/**
+ * A task and a variant of it, run by the same harness and model with the
+ * same skills. The grading is the same on both sides, so what differs
+ * between them is what the brief's difference did.
+ */
+export interface BriefComparison {
+  baseTaskId: string;
+  variantTaskId: string;
+  harness: HarnessId;
+  model: string;
+  skills: string;
+  base: BriefSide;
+  variant: BriefSide;
+  /** The variant's median bill over the base's. Null when either side has no bill. */
+  billRatio: number | null;
+}
+
+function briefSide(taskId: string, cells: CellResult[]): BriefSide {
+  const hot = getEvalTaskById(taskId)?.scale?.phases.find((p) => p.hot)?.id;
+  const bills = cells
+    .map((r) => r.result.efficiency?.monthlyUsd)
+    .filter((v): v is number => typeof v === "number");
+  const ratios = cells.map(costRatioOf).filter((v): v is number => v !== null);
+  const budgeted = cells.filter((r) => r.result.checks.some((c) => c.id === BUDGET_CHECK_ID));
+  return {
+    taskId,
+    cells: cells.length,
+    passes: cells.filter(isPass).length,
+    budgeted: budgeted.length,
+    overBudget: budgeted.filter((r) => r.result.checks.some((c) => c.id === BUDGET_CHECK_ID && !c.passed)).length,
+    medianMonthlyUsd: bills.length ? median(bills) : null,
+    medianCostRatio: ratios.length ? median(ratios) : null,
+    designs: [...cells]
+      .filter((r) => r.result.design)
+      .sort((a, b) => (a.result.efficiency?.monthlyUsd ?? Infinity) - (b.result.efficiency?.monthlyUsd ?? Infinity))
+      .map((r) => describeDesign(r.result.design!, hot)),
+  };
+}
+
+/** One row per variant task and (harness, model, skills) that also ran the task it is a variant of. */
+export function compareBriefVariants(results: CellResult[]): BriefComparison[] {
+  const rows: BriefComparison[] = [];
+  const byTask = groupBy(scoredCells(results), (r) => r.cell.taskId);
+  for (const [variantTaskId, variantCells] of byTask) {
+    const baseTaskId = getEvalTaskById(variantTaskId)?.variantOf;
+    const baseCells = baseTaskId ? byTask.get(baseTaskId) : undefined;
+    if (!baseTaskId || !baseCells) continue;
+    const baseByWho = groupBy(baseCells, (r) => variantKey(r.cell));
+    for (const [who, cells] of groupBy(variantCells, (r) => variantKey(r.cell))) {
+      const matching = baseByWho.get(who);
+      if (!matching) continue;
+      const base = briefSide(baseTaskId, matching);
+      const variant = briefSide(variantTaskId, cells);
+      rows.push({
+        baseTaskId,
+        variantTaskId,
+        harness: cells[0].cell.harness,
+        model: cells[0].cell.model,
+        skills: cells[0].cell.skills,
+        base,
+        variant,
+        billRatio:
+          base.medianMonthlyUsd && variant.medianMonthlyUsd !== null
+            ? Math.round((variant.medianMonthlyUsd / base.medianMonthlyUsd) * 100) / 100
+            : null,
+      });
+    }
+  }
+  return rows.sort(
+    (a, b) =>
+      a.variantTaskId.localeCompare(b.variantTaskId) ||
+      a.model.localeCompare(b.model) ||
+      a.skills.localeCompare(b.skills) ||
+      a.harness.localeCompare(b.harness),
+  );
+}
+
 function groupBy<T>(items: T[], key: (item: T) => string): Map<string, T[]> {
   const out = new Map<string, T[]>();
   for (const item of items) {
@@ -495,6 +586,32 @@ export function renderExperimentReport(
       const rows = d.rowsWrittenPerOp;
       lines.push(
         `| ${d.taskId} | ${d.label} | ${d.cells} | ${d.passes} | ${d.overBudget === null ? "—" : d.overBudget} | ${d.medianMonthlyUsd === null ? "—" : `$${d.medianMonthlyUsd.toFixed(2)}/mo`} | ${d.medianCostRatio === null ? "—" : `${d.medianCostRatio.toFixed(2)}×`} | ${rows === null ? "—" : rows.min === rows.max ? rows.min : `${rows.min}–${rows.max}`} | ${d.chosenBy.join("; ")} |`,
+      );
+    }
+  }
+  const briefs = compareBriefVariants(results);
+  if (briefs.length > 0) {
+    lines.push(
+      "",
+      "### What the brief changed",
+      "",
+      "A task and a variant of it are graded by the same grader against the same reference; only the brief differs. Each row is one harness, model and skill set that ran both.",
+      "",
+      "| Task | Variant | Model | Skills | Passed | Passed (variant) | Over budget | Over budget (variant) | Median bill | Median bill (variant) | Variant / task |",
+      "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|",
+    );
+    const bill = (side: BriefSide) => (side.medianMonthlyUsd === null ? "—" : `$${side.medianMonthlyUsd.toFixed(2)}/mo`);
+    const over = (side: BriefSide) => (side.budgeted ? `${side.overBudget}/${side.budgeted}` : "—");
+    for (const b of briefs) {
+      lines.push(
+        `| ${b.baseTaskId} | ${b.variantTaskId} | ${b.model} | ${b.skills} | ${b.base.passes}/${b.base.cells} | ${b.variant.passes}/${b.variant.cells} | ${over(b.base)} | ${over(b.variant)} | ${bill(b.base)} | ${bill(b.variant)} | ${b.billRatio === null ? "—" : `${b.billRatio.toFixed(2)}×`} |`,
+      );
+    }
+    lines.push("");
+    for (const b of briefs) {
+      if (!b.base.designs.length && !b.variant.designs.length) continue;
+      lines.push(
+        `- ${b.model} / ${b.skills}: ${b.baseTaskId} built ${b.base.designs.join("; ") || "nothing measured"}. ${b.variantTaskId} built ${b.variant.designs.join("; ") || "nothing measured"}.`,
       );
     }
   }

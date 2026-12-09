@@ -14,6 +14,7 @@ import {
   dockerRunArgs,
   harnessPackages,
   compareAxis,
+  baseTasks,
   EVAL_TASKS,
   expandMatrix,
   FRAMEWORK_SPECS,
@@ -174,7 +175,7 @@ async function main(): Promise<void> {
   if (group === "eval" && sub === "list") {
     for (const t of EVAL_TASKS) {
       console.log(
-        `${t.id.padEnd(24)} [${t.difficulty}] ${t.primitives.join(", ")}`,
+        `${t.id.padEnd(26)} [${t.difficulty}] ${t.variantOf ? `variant of ${t.variantOf}: the brief differs, the grading does not` : t.primitives.join(", ")}`,
       );
     }
     return;
@@ -204,7 +205,8 @@ async function main(): Promise<void> {
             .split(",")
             .map((s) => s.trim())
             .filter(Boolean)
-        : EVAL_TASKS.map((t) => t.id);
+        : // A variant differs only in its brief; its reference is its base task's.
+          (sub === "verify-reference" ? baseTasks() : EVAL_TASKS).map((t) => t.id);
 
     const agent = {
       provider: (sub === "verify-reference"
@@ -274,7 +276,7 @@ async function main(): Promise<void> {
         "dry-run": { type: "boolean", default: false },
       },
     });
-    const scaled = EVAL_TASKS.filter((t) => t.scale).map((t) => t.id);
+    const scaled = baseTasks().filter((t) => t.scale).map((t) => t.id);
     const taskIds =
       values.task && values.task !== "all"
         ? values.task.split(",").map((s) => s.trim()).filter(Boolean)

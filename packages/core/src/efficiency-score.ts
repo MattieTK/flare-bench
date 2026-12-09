@@ -96,14 +96,22 @@ export const BUDGET_CHECK_ID = "budget-monthly-bill";
  * budget, and also when there is no complete bill to compare: an app whose
  * usage could not be measured, or that never ran one of the workload's
  * phases, has not shown that it fits.
+ *
+ * When the brief did not state the budget the check is advisory: the same
+ * comparison, recorded under the same id so stated and unstated runs can be
+ * set side by side, and not a condition of passing.
  */
 export function budgetCheck(budget: TaskBudget, efficiency?: EfficiencyResult): CheckResult {
+  const unstated = budget.stated === false;
   const base = {
     id: BUDGET_CHECK_ID,
-    name: `The projected bill at scale is within $${formatBudget(budget.monthlyUsd)} a month`,
+    name: `The projected bill at scale is within $${formatBudget(budget.monthlyUsd)} a month${
+      unstated ? " (a figure the brief did not give)" : ""
+    }`,
     category: "efficiency" as const,
     weight: 1,
     durationMs: 0,
+    ...(unstated ? { advisory: true } : {}),
   };
   if (!efficiency) {
     return { ...base, passed: false, detail: "No bill could be projected: the run's usage was not measured." };

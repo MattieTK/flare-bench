@@ -1,4 +1,4 @@
-import { renderTaskPrompt, type EvalTaskSpec } from "@flare-bench/core";
+import { getEvalTaskById, renderTaskPrompt, type EvalTaskSpec } from "@flare-bench/core";
 
 /** A block of local ports set aside for one session. */
 export interface PortRange {
@@ -42,5 +42,8 @@ export const BRIEF_RULES = briefRules();
 
 /** The full prompt handed to an agent for one task. */
 export function buildTaskBrief(spec: EvalTaskSpec, options: BriefOptions = {}): string {
-  return `# Task: ${spec.name}\n\n${renderTaskPrompt(spec)}\n\n${briefRules(options)}\n`;
+  // A variant's own name says how its brief differs, which is for people
+  // reading results. The agent is given the name of the task it is a variant of.
+  const title = (spec.variantOf ? getEvalTaskById(spec.variantOf)?.name : undefined) ?? spec.name;
+  return `# Task: ${title}\n\n${renderTaskPrompt(spec)}\n\n${briefRules(options)}\n`;
 }

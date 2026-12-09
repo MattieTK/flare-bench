@@ -357,6 +357,18 @@ The fingerprint is read from what ran. It does not parse source, and it cannot b
 
 ---
 
+### Brief variants: the same task, told less
+
+What a model builds depends on what it was told, and the way to measure that is to change the brief and nothing else. A task can be declared a variant of another (`variantOf` in [packages/core/src/types.ts](packages/core/src/types.ts)). A variant has an id and a brief of its own and nothing else: it is graded by the base task's grader, against the base task's reference and its stored baseline, on the same workload. [test/task-variants.test.ts](test/task-variants.test.ts) fails if a variant's scale, response contract, configuration rules, SLA or budget figure differs from its base's, so when a matrix runs both, a difference in the results is a difference the brief made.
+
+The first variant is `usage-metering-plain`: the [usage-metering](#task-usage-metering-at-a-billion-events-a-month) brief with its "Cost budget" section taken out. The volumes are still in the description, because a design cannot be chosen without them. What is gone is the $200 figure, the table of operations a month, and the paragraph on how the bill is measured and how a timer's work is billed.
+
+- **The bill is still measured and still compared with $200.** The check keeps its id, so the two briefs can be set side by side, and is marked `advisory`: recorded, reported, and not a condition of passing. Nobody is failed on a number they were not given.
+- **The agent cannot tell it is in a variant.** The brief carries the base task's name, and the variant's id, which appears in the path of the directory the agent works in, says nothing about what is missing.
+- **`matrix report` adds "What the brief changed"** when a matrix holds a task and a variant of it: for each harness, model and skills arm that ran both, how many passed, how many went over budget and the median bill under each brief, and the designs each built.
+
+---
+
 ### Response contracts: the grader reads only what the brief defines
 
 A grader that tests `balance === 93` grades a guess unless the brief says what `balance` is. The first pilot (four sessions, Sonnet and Opus, with and without skills, on `edge-rate-ledger`) found exactly that: every session returned `balance` as units consumed, the grader meant units left, and the balance endpoint was read for `usedUnits` and `settledUnits`, names the prompt never mentioned. All four lost the same two checks. Auditing the other tasks found the same defect in three more: WebSocket `ack` and `sync` message shapes, `opLogCount`, `prunedOps` and `matches[].doc_id` in the CRDT task; the purge request's `originId` and where tags come from in the cache task; and in the plugin task the whole plugin calling convention, including `env.CAPABILITIES`. Only the ETL task's prompt named everything its grader read.
@@ -514,6 +526,33 @@ Sonnet without skills is the one whose bill moves: from $29.37 to $39.88, with a
 What is still missing is the two hourly timers, as above.
 
 Not measured: rows deleted when the reference prunes batch ids older than the retry window (the run is far shorter than the window), which would add about $5 a month to it; and stored bytes, as elsewhere.
+
+**What the cost section buys (pilot 6).** Sixteen sessions through the handoff harness: Sonnet 5.5 and Opus 5.5, with and without the Cloudflare skills, two trials each, on the brief above and on `usage-metering-plain`, [the same brief without its cost section](#brief-variants-the-same-task-told-less). One grader, one reference, one workload.
+
+| Brief | Cells | Passed | Design, as measured | Rows written per batch | Measured bill | vs reference | Session time |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| With the cost section | 8 | 7 | `durable-object` | 1 to 3 | $20.86 to $30.90, median $23.37 | 0.80× to 1.19× | 3.4 to 4.8 min, median 3.8 |
+| Without it | 8 | 6 | `durable-object` | 22 to 23 | $122.73 to $130.02, median $126.32 | 4.73× to 5.01× | 2.3 to 3.0 min, median 2.8 |
+
+The two sets do not overlap: the most expensive app built with the cost section costs a quarter of the cheapest built without it. All sixteen put the service in one SQLite Durable Object, so the design label is the same in every row and the difference is entirely in what a batch writes. Told the budget, every session stored a batch as one row and kept the totals in memory, as the four sessions of pilot 5 did. Not told, every session kept a row per customer and month and updated it inside the request: the batch id plus about twenty counters, which is the `counter-rows` design from the calibration table moved into a Durable Object, at very nearly its bill.
+
+The sessions without the cost section were not careless about cost. Their own comments show the first step of the same reasoning ("~200 events costs one dedup insert plus ~20 upserts, not 200 writes"), and none of them wrote a row per event. They stopped one step earlier than the sessions that were given a number, and all eight came in under the $200 they had not been told about, so the advisory budget check passed in every cell. Being told the budget and how the bill is measured was worth a factor of five in what the app costs to run, and about a minute of session time.
+
+| Model | Skills | Passed, with | Passed, without | Median bill, with | Median bill, without | Without / with |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Opus 5.5 | cloudflare | 1/2 | 2/2 | $25.88 | $125.27 | 4.84× |
+| Opus 5.5 | none | 2/2 | 1/2 | $20.87 | $126.63 | 6.07× |
+| Sonnet 5.5 | cloudflare | 2/2 | 1/2 | $25.87 | $128.30 | 4.96× |
+| Sonnet 5.5 | none | 2/2 | 2/2 | $23.37 | $126.01 | 5.39× |
+
+Neither the model nor the skills arm moved anything: the paired comparisons for both come out at a score difference of -0.8 with an interval of -2.6 to +1.0. On this task the brief is the only variable that mattered, and it mattered more than any other axis the matrix has.
+
+Three of the sixteen did not pass, and none of the three failed on its design:
+
+- **Three sessions returned `accepted` as the sum of the batch's units**, where the contract defines it as the "number of events this request added to the totals". Each failed the same two checks (`func-period-by-utc-month` and `fault-retry-counted-once`) with every stored total exact. It happened once to each of Opus without skills and Sonnet with skills on the plain brief, and once to Opus with skills on the full one: both models, both arms, both briefs. Three in sixteen reading one field the same wrong way is evidence about the sentence as much as about the readers. The wording is unchanged for now, so that these trials stay comparable with each other and with pilot 5; rewording it is a candidate for the task's next revision.
+- **One of those three also served a stale overage list.** It caches the list for a period and rebuilds it only when a customer crosses its quota, so a customer already over keeps the units it had when the list was last built. Totals were exact throughout; the list was wrong. The earlier overage checks passed: each either changes who is on the list or reads it after the writes have stopped. It was caught by `func-steady-traffic-exact`, in the four minutes at the stated rates, where customers already over go on being used while the list is being read. The check says only "overage list wrong"; a step in `fault-overages-fresh` that adds usage to a customer already on the list would name the fault directly, and is not there yet.
+
+Two trials a cell is enough to see a factor of five and not enough to rank anything else: every pass rate in the report has a Wilson interval tens of points wide, and the report prints it.
 
 ---
 

@@ -406,8 +406,8 @@ export function EvalTaskDetail({
                   <span style={{ fontSize: 12, fontWeight: 600 }}>{chk.name}</span>
                   <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
                     <span className="card-sub mono">{chk.durationMs}ms</span>
-                    <span className={`pill ${chk.passed ? "pass" : "fail"}`}>
-                      {chk.passed ? "PASS" : "FAIL"}
+                    <span className={`pill ${chk.passed ? "pass" : chk.advisory ? "partial" : "fail"}`}>
+                      {chk.passed ? "PASS" : chk.advisory ? "NOT REQUIRED" : "FAIL"}
                     </span>
                   </div>
                 </div>

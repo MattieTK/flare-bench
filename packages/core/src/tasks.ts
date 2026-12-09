@@ -1,6 +1,6 @@
 import { TASK_CONTRACTS } from "./task-contracts.ts";
 import { PREVIEW_SAFE_ORDERS } from "./task-preview-safe-orders.ts";
-import { USAGE_METERING } from "./task-usage-metering.ts";
+import { USAGE_METERING, USAGE_METERING_PLAIN } from "./task-usage-metering.ts";
 import type { EvalTaskSpec } from "./types.ts";
 
 export const EVAL_TASKS: EvalTaskSpec[] = [
@@ -432,8 +432,60 @@ Required HTTP API:
   },
   PREVIEW_SAFE_ORDERS,
   USAGE_METERING,
+  USAGE_METERING_PLAIN,
 ];
 
 export function getEvalTaskById(taskId: string): EvalTaskSpec | undefined {
   return EVAL_TASKS.find((t) => t.id === taskId);
+}
+
+/**
+ * The task whose grader, reference and baseline grade this one: itself, or
+ * the task it is a variant of. Unknown ids come back unchanged.
+ */
+export function gradedTaskId(taskId: string): string {
+  return getEvalTaskById(taskId)?.variantOf ?? taskId;
+}
+
+/** Tasks with a grader and reference of their own: everything but the variants. */
+export function baseTasks(): EvalTaskSpec[] {
+  return EVAL_TASKS.filter((t) => !t.variantOf);
+}
+
+/** Problems with how variants are declared, for a unit test to fail on. */
+export function variantProblems(tasks: EvalTaskSpec[] = EVAL_TASKS): string[] {
+  const problems: string[] = [];
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  for (const task of tasks) {
+    if (!task.variantOf) continue;
+    const base = byId.get(task.variantOf);
+    if (!base) {
+      problems.push(`${task.id}: variant of ${task.variantOf}, which is not a task`);
+      continue;
+    }
+    if (base.variantOf) problems.push(`${task.id}: variant of ${base.id}, which is itself a variant`);
+    // The grader and the baseline belong to the base task. Anything they
+    // depend on has to be the same, or the variant is graded on a workload
+    // it was not given.
+    const same = [
+      "scale",
+      "contract",
+      "config",
+      "sla",
+      "workloadOps",
+      "prompt",
+      "checkWeights",
+      "requiredBindings",
+      "requiredExports",
+    ] as const;
+    for (const key of same) {
+      if (JSON.stringify(task[key]) !== JSON.stringify(base[key])) {
+        problems.push(`${task.id}: ${key} differs from ${base.id}'s`);
+      }
+    }
+    if (task.budget?.monthlyUsd !== base.budget?.monthlyUsd) {
+      problems.push(`${task.id}: budget differs from ${base.id}'s`);
+    }
+  }
+  return problems;
 }
