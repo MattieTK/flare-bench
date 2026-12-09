@@ -309,6 +309,63 @@ Found on the way, and not fixed because nothing local can fix it: the runtime re
 
 ---
 
+### Peak traffic: what one object can take
+
+The limits above are per invocation. The ones that decide whether a design can run at all are per instance, and per second:
+
+| Instance | Limit | Past it | Read from (2026-12-09) |
+| --- | ---: | --- | --- |
+| One Durable Object | about 1,000 requests a second (a soft limit: it runs one request at a time) | it falls behind and callers get overload errors | [Durable Objects limits](https://developers.cloudflare.com/durable-objects/platform/limits/) |
+| One D1 database | 1,000 queries a second at a millisecond each, fewer for writes | queries queue, then fail as overloaded | [D1 limits](https://developers.cloudflare.com/d1/platform/limits/) |
+| One KV key | 1 write a second | 429 | [KV writes](https://developers.cloudflare.com/kv/api/write-key-value-pairs/) |
+| One queue | 5,000 messages a second | `send()` throws | [Queues limits](https://developers.cloudflare.com/queues/platform/limits/) |
+
+None of this shows locally, where the whole app is one process answering a few hundred requests a second. None of it shows in a bill either: sending every request of a 20,000-a-second peak to one Durable Object is the cheapest design there is, passes every functional test, and cannot run. So a task can state its peaks (`scale.peaks`, rendered into the brief as "Peak traffic" with the rates and no mention of any limit), and a required check, `peak-throughput`, holds the app to them ([packages/core/src/peak-throughput.ts](packages/core/src/peak-throughput.ts)).
+
+A laptop cannot be driven at 20,000 requests a second, and does not need to be. The grader runs each peak's traffic at three small shares of its rates (one, two and four hundredths) in real time, marking each stretch with `ctx.meter.peak(id, fraction)`. The spans say how many requests each object, database, key and queue was sent in each stretch. The question is what that comes to at the whole peak, and the answer depends on what kind of work it is.
+
+Some work is done for every request: a call to a shard for every claim. Twice the traffic, twice the calls. Some levels off: a shard that asks its allocator whether units have come back, and remembers the answer for a second, asks once a second however many claims it gets. A cache refreshed once a second does the same, and so do requests collected for a few milliseconds and sent as one. A straight line through two measurements cannot tell these apart and gets the second kind badly wrong. Sixty-four shards each asking at most once a second send 48 calls a second at 1% of the peak and 59 at 4%; a line through those says 400 at the peak, and it is 64. With 256 shards the line says 2,800 and fails a design that would send 256. The first version of this check drew that line.
+
+So what is fitted is both kinds at once: a rate of `m·f + V·f/(K + f)` at share `f` of the peak, where `m` is what every request causes, `V` is the level the rest settles at and `K` is how soon it gets there. The second term is exactly what "at most once every T seconds, when asked" comes to under steady arrivals. Three shares are enough to tell a line from a curve.
+
+| Design, at a 20,000-a-second peak | Really, at the peak | Estimate | At least |
+| --- | ---: | ---: | ---: |
+| One object sent every claim | 20,000 | 20,000 | 8,754 |
+| One object read on every one of 5,000 availability reads a second | 5,000 | 5,000 | 1,414 |
+| 64 shards, one of them | 313 | 313 | 25 |
+| 16 shards, one of them | 1,250 | 1,250 | 187 |
+| 4 shards, one of them | 5,000 | 5,000 | 1,416 |
+| One object asked by 64 shards, each at most once a second | 64 | 63 | 58 |
+| The same with 256 shards | 253 | 256 | 238 |
+| The same with 4,000 shards | 3,333 | 3,395 | 2,818 |
+| One object sent claims collected for 1 ms at a time | 952 | 924 | 911 |
+
+(Worked from the counts each design gives in three 20-second stretches, with nothing else going on.)
+
+"Estimate" is what a result shows. "At least" is what the verdict uses, and it is deliberately the kindest reading there is. Each count is read as a range, and the figure is the least the rate at the peak can be over every `m`, `V` and `K` that pass through all the ranges. That includes the case where growth that looks proportional up to 4% of the peak levels off somewhere above it, which no measurement at these shares can rule out: the last row of the table with a shorter window bends less and less at 4% and still levels off above it. The counts only bound how soon that could happen. So one hot object fails by a wide margin, a design that levels off is read as what it is, and a design a few times over a limit that could be rescued by something unseen gets the benefit of the doubt, with the result saying so: `busiest Durable Object about 1,250 requests/s of 1,000 (over if it goes on growing as measured; not failed, because up to 4% of the peak the counts cannot rule out that it levels off, at no fewer than 187)`. A required check must not turn on a mechanism the measurement could not have seen.
+
+How wide a count's range is depends on why counts vary. Requests spread over instances by a hash land unevenly, so an instance that gets a small share of what was counted is uncertain by about twice the square root of its count. An instance that gets everything is not; paced traffic sends the same number every time. Every count is allowed one event at the edges of a stretch and two in a hundred for requests in flight. A stretch that could not be sent as fast as intended is recorded at the share it reached.
+
+```
+At the peak (20,000 claims a second for one drop) one Durable Object (3f9a12c4…) would be sent
+about 20,000 requests a second, and no fewer than 8,754 however the counts are read and wherever
+above the measured rates it might level off (measured 200 at 1% of the peak, 400 at 2% of the
+peak, 800 at 4% of the peak); the limit is 1,000. A soft limit and not a promise: an object runs
+one request at a time, so what it sustains depends on what each request does. Past it the object
+falls behind and its callers get overload errors.
+(https://developers.cloudflare.com/durable-objects/platform/limits/)
+```
+
+Things per request are not held against an app: an object per order or a KV key per session is sent one request at any traffic, and reads as that.
+
+**What the runtime does not say.** Counting per object needs every call to name its object, and the local runtime names it only for calls made from a Worker and for the first call from one object to another. Later calls between the same two objects, and every call made from an alarm, carry no object id. The audit recovers what it can: a call with no name is traced to the object that made it (the nearest call above it in the trace), and if that object has only ever been seen calling one other, that is where it went. On spans from a sharded design that placed 3,295 unnamed calls from 64 shards on the one object they all call. Calls made from alarms (3,697 in the same run) have no caller in the trace and stay unattributed. They are counted, reported as one rate, and held against nothing; when that rate alone would be over a limit at the peak, the result says so as a caveat. D1 spans do not say which database and queue spans do not say which queue, so those are spread evenly over the databases and queues the build declares, which is the reading kindest to the app.
+
+What it does not cover: the estimate assumes one of two simple shapes (all of it levelling off, or a levelled part plus a part per request), and a mix of several mechanisms can sit between them; the verdict does not depend on that choice. A cache held in Worker memory is one isolate locally and many in production, so a design that leans on one is measured at its best; WebSocket messages to an object are not requests in the spans; `sendBatch` is one span whatever it carries. And the limits are the documented ones. An object whose requests each take 5 ms is in trouble at 200 a second, and nothing here measures that.
+
+[test/peak-throughput.test.ts](test/peak-throughput.test.ts) covers the arithmetic and the attribution on synthetic spans: one object, 64 shards and an allocator on a clock, 2 shards (failed) and 16 (not failed, and said to be over on the plain reading), 256 shards that each ask one object at most once a second, objects and keys per request, KV written per request and once and twice a second, D1 with 1, 4 and 32 databases, and calls with no name with one and with two possible targets.
+
+---
+
 ### Killed without warning: the crash stage
 
 A restart is a polite test of durability. The harness stops the app, which gets its signal, finishes what it was doing and has seconds of quiet before it is started again. A design that answers a request and saves a moment later passes it every time, and loses data on any host that fails, which is the case durability is for.

@@ -20,6 +20,7 @@ import {
 } from "./usage.ts";
 import type { CeilingReport } from "./span-ceiling.ts";
 import type { LimitAudit } from "./platform-limits.ts";
+import type { PeakAudit } from "./peak-throughput.ts";
 
 export interface ObservedSpan {
   traceId: string;
@@ -566,6 +567,8 @@ export interface MeasuredUsage {
   ceiling?: CeilingReport;
   /** The most any one invocation did against the limits production enforces and the local runtime does not. */
   limits?: LimitAudit;
+  /** What each object, database, key and queue would be sent at the task's stated peaks, when the grader ran any. */
+  peaks?: PeakAudit;
   /** Reasons the measurement may be incomplete. Empty means trusted. */
   warnings: string[];
 }
