@@ -1,24 +1,31 @@
+import { getRate, type UsageDimension } from "./rate-card.ts";
 import type { ResourceMetrics } from "./types.ts";
 
+const perMillion = (id: UsageDimension): number => {
+  const rate = getRate(id);
+  return (rate.usdPerUnit / rate.unitSize) * 1_000_000;
+};
+
 /**
- * Official Cloudflare Workers Paid plan pricing coefficients (USD).
- * Used to convert raw measured runtime resource consumption during a workload
- * into normalized $/1M operations so agent efficiency can be compared apples-to-apples.
+ * Per-million marginal rates, derived from the sourced rate card in
+ * rate-card.ts. Kept for `estimateCostPer1MOps`, the per-op cost figure on
+ * existing results; new code should project a bill with `projectEfficiency`.
  */
 export const CLOUDFLARE_PRICING = {
-  workerRequestsPerMillionUsd: 0.30,
-  workerCpuMsPerMillionUsd: 0.02, // $0.02 per million CPU-ms
-  d1RowsReadPerMillionUsd: 0.001, // $0.001 per million rows read
-  d1RowsWrittenPerMillionUsd: 1.00, // $1.00 per million rows written
-  doRequestsPerMillionUsd: 0.15, // $0.15 per million DO requests
-  doSqliteRowsReadPerMillionUsd: 0.001,
-  doSqliteRowsWrittenPerMillionUsd: 1.00,
-  kvReadsPerMillionUsd: 0.50,
-  kvWritesPerMillionUsd: 5.00,
-  r2ClassAPerMillionUsd: 4.50,
-  r2ClassBPerMillionUsd: 0.36,
-  queueOpsPerMillionUsd: 0.40, // 3 ops per msg (write, read, delete) handled via multiplier or raw ops
-  workflowStepsPerMillionUsd: 0.30,
+  workerRequestsPerMillionUsd: perMillion("workers.requests"),
+  workerCpuMsPerMillionUsd: perMillion("workers.cpuMs"),
+  d1RowsReadPerMillionUsd: perMillion("d1.rowsRead"),
+  d1RowsWrittenPerMillionUsd: perMillion("d1.rowsWritten"),
+  doRequestsPerMillionUsd: perMillion("do.requests"),
+  doSqliteRowsReadPerMillionUsd: perMillion("do.rowsRead"),
+  doSqliteRowsWrittenPerMillionUsd: perMillion("do.rowsWritten"),
+  kvReadsPerMillionUsd: perMillion("kv.reads"),
+  kvWritesPerMillionUsd: perMillion("kv.writes"),
+  r2ClassAPerMillionUsd: perMillion("r2.classA"),
+  r2ClassBPerMillionUsd: perMillion("r2.classB"),
+  // Per operation; a delivered message is 3 operations (write, read, delete).
+  queueOpsPerMillionUsd: perMillion("queues.operations"),
+  workflowStepsPerMillionUsd: perMillion("workflows.steps"),
 } as const;
 
 export interface CostEstimateResult {

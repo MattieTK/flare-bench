@@ -64,6 +64,14 @@ Known limit: output from a child process that inherits stdio (e.g. Vite rejectin
 
 ---
 
+### Efficiency: projected monthly bill
+
+A correct app can still be a costly one. [packages/core/src/rate-card.ts](packages/core/src/rate-card.ts) holds the Workers Paid rate card — every rate cites the Cloudflare pricing page it was read from on `RATE_CARD_RETRIEVED_AT` — and `priceMonthlyUsage()` prices a month of usage either as invoiced (allowances and round-up rules applied) or as marginal cost (the basis for comparing two designs).
+
+[packages/core/src/usage.ts](packages/core/src/usage.ts) projects measured usage to a task's scale. A task declares a `ScaleProfile` (how often each workload phase happens per month, how much data is retained, how many connections stay open); `projectEfficiency()` scales the per-phase `UsageCounters` to it, prices the result, and attaches findings where a primitive is used against its pricing model (table scans, KV writes on the hot path, several Durable Object calls per request, R2 lists per request, WebSockets without hibernation, Dynamic Workers without a stable id, one Durable Object carrying a high-rate path). Each finding states the measurement that triggered it and the dollars at stake. `scoreCostRatio()` scores a candidate's projected cost against the reference solution's under the same load.
+
+---
+
 ## Direction 2 — Containerized `cf` CLI & Framework Generator Matrix
 
 Located in [packages/migration-bench/](packages/migration-bench/) and [packages/core/src/frameworks.ts](packages/core/src/frameworks.ts). Runs isolated inside the `flare-bench-runner` container against the latest upstream generator and latest `cf` CLI through a **7-stage pipeline**:
