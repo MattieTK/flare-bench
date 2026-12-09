@@ -1,6 +1,7 @@
 import { join } from "node:path";
-import type { CheckResult } from "@flare-bench/core";
+import { getEvalTaskById, SECONDS_PER_MONTH, STEADY_PHASE_ID, type CheckResult } from "@flare-bench/core";
 import { computeLatencyHistogram } from "../../metrics.ts";
+import { pacedCount, runPaced } from "../../paced.ts";
 import type { GraderContext, GraderResult, TaskGraderModule } from "../../types.ts";
 
 const TASK_ID = "usage-metering";
@@ -19,13 +20,26 @@ const TASK_ID = "usage-metering";
 export const usageMeteringWorkload = {
   customers: 10_000,
   /**
-   * Batches in each of two passes over the customer base. The first is not
-   * metered: it gives every customer a total for the month, which is the
-   * state production is in for all but the first hours of it. The second is
-   * the measurement, so a design is billed for adding to a total, not for
-   * creating one.
+   * A first pass over the customer base that is not metered: it gives every
+   * customer a total for the month, which is the state production is in for
+   * all but the first hours of it. A design is then billed for adding to a
+   * total, not for creating one.
    */
-  batches: 500,
+  fillBatches: 500,
+  /**
+   * The metered pass, sent as fast as the app takes it. Long enough that a
+   * design which folds its log or saves a snapshot every few thousand
+   * batches does so several times inside it.
+   */
+  batches: 10_000,
+  /**
+   * Then every stream at its real rate, in real time, so that whatever the
+   * app does on a timer runs as often, and with as much to do, as it will in
+   * production. Four minutes sees a one-minute timer four times.
+   */
+  steadySeconds: 240,
+  /** Multiplies the steady rates. 1 everywhere except the grader's own tests. */
+  steadySpeedup: 1,
   customersPerBatch: 20,
   eventsPerCustomer: 10,
   overageReads: 150,
@@ -517,8 +531,22 @@ export const usageMeteringTask: TaskGraderModule = {
     );
 
     // === Ingest: a first pass to fill the month, then the metered one ======
-    const batches = Array.from({ length: W.batches * 2 }, (_, i) => loadBatch(i, runId));
-    const want = sumByCustomer(batches);
+    const perSecond = (phaseId: string) =>
+      ((getEvalTaskById(TASK_ID)?.scale?.phases.find((p) => p.id === phaseId)?.opsPerMonth ?? 0) / SECONDS_PER_MONTH) *
+      W.steadySpeedup;
+    const burstEnd = W.fillBatches + W.batches;
+    const lastIndex = burstEnd + pacedCount(perSecond("ingest"), W.steadySeconds);
+    // Batches are made when they are needed: the run sends two million events.
+    const batchAt = (index: number) => loadBatch(index, runId);
+    const running = new Map<string, number>();
+    let summed = 0;
+    /** Every customer's total after the first `n` batches. `n` only ever rises. */
+    const totalsThrough = (n: number): Map<string, number> => {
+      for (; summed < n; summed++) {
+        for (const e of batchAt(summed).events) running.set(e.customerId, (running.get(e.customerId) ?? 0) + e.units);
+      }
+      return running;
+    };
     const samples: number[] = [];
     let errors = 0;
     const sendAll = async (from: number, to: number, record: boolean) => {
@@ -528,7 +556,7 @@ export const usageMeteringTask: TaskGraderModule = {
           while (true) {
             const index = next++;
             if (index >= to) break;
-            const r = await api.batch(batches[index]);
+            const r = await api.batch(batchAt(index));
             if (r.status !== 200 || r.data.duplicate !== false) errors += 1;
             else if (record) samples.push(r.ms);
           }
@@ -536,25 +564,28 @@ export const usageMeteringTask: TaskGraderModule = {
       );
     };
     /** Waits until the last batches sent show in the totals: the app has caught up. */
-    const caughtUp = (upTo: number) =>
-      api.totals(
+    const caughtUp = (upTo: number) => {
+      const totals = totalsThrough(upTo);
+      return api.totals(
         PERIOD.load,
         [1, 2, 3].map((back): [string, number] => {
-          const id = batches[upTo - back].events[0].customerId;
-          return [id, sumByCustomer(batches.slice(0, upTo)).get(id) ?? 0];
+          const id = batchAt(upTo - back).events[0].customerId;
+          return [id, totals.get(id) ?? 0];
         }),
       );
-    await sendAll(0, W.batches, false);
-    await caughtUp(W.batches);
+    };
+    await sendAll(0, W.fillBatches, false);
+    await caughtUp(W.fillBatches);
 
     const endIngest = ctx.meter.begin("ingest");
     const loadStart = performance.now();
-    await sendAll(W.batches, W.batches * 2, true);
+    await sendAll(W.fillBatches, burstEnd, true);
     const loadMs = performance.now() - loadStart;
     // Whatever the app does with a batch after answering belongs to ingest:
     // the phase ends when the totals are in.
-    await caughtUp(W.batches * 2);
+    await caughtUp(burstEnd);
     endIngest(W.batches);
+    const want = new Map(totalsThrough(burstEnd));
     const latency = computeLatencyHistogram(samples, errors, loadMs);
     ctx.emit("info", `Ingest: ${W.batches} batches, p50=${latency.p50Ms}ms p99=${latency.p99Ms}ms rps=${latency.rps}`);
 
@@ -566,7 +597,7 @@ export const usageMeteringTask: TaskGraderModule = {
     const loaded = await api.totals(PERIOD.load, sample);
     check(
       "func-load-totals-exact",
-      "After 1,000 batches (200,000 events) every sampled customer's total is exact",
+      `After ${burstEnd.toLocaleString("en-US")} batches (${(burstEnd * W.customersPerBatch * W.eventsPerCustomer).toLocaleString("en-US")} events) every sampled customer's total is exact`,
       "functional",
       3,
       t,
@@ -633,6 +664,58 @@ export const usageMeteringTask: TaskGraderModule = {
       `${usageWrong}/${W.usageReads} wrong`,
     );
 
+    // === Steady: every stream at its real rate, in real time ==============
+    // The bursts above show what a request costs. They cannot show what a
+    // timer costs, because a timer's work depends on how much arrived since
+    // it last ran. This is production's own pace.
+    t = Date.now();
+    const overIds = wantOverages.map((o) => o.customerId);
+    const endSteady = ctx.meter.begin(STEADY_PHASE_ID);
+    const paced = await runPaced(W.steadySeconds, [
+      {
+        id: "ingest",
+        perSecond: perSecond("ingest"),
+        send: async (i) => {
+          const r = await api.batch(batchAt(burstEnd + i));
+          return r.status === 200 && r.data.duplicate === false;
+        },
+      },
+      {
+        id: "overages",
+        perSecond: perSecond("overages"),
+        // Units move while batches arrive; who is on the list does not.
+        send: async () => {
+          const o = await api.overages(PERIOD.load);
+          return o.customers !== null && o.customers.length === overIds.length && o.customers.every((c, i) => c.customerId === overIds[i]);
+        },
+      },
+      {
+        id: "usage",
+        perSecond: perSecond("usage"),
+        send: async (i) => (await api.usage(customer((i * 7919) % W.customers), PERIOD.load)).status === 200,
+      },
+    ]);
+    endSteady(paced.seconds);
+    const final = totalsThrough(lastIndex);
+    const finalSample = sample.map(([customerId]): [string, number] => [customerId, final.get(customerId) ?? 0]);
+    const finalOverages = wantOverages.map((o) => ({ ...o, units: final.get(o.customerId) ?? 0 }));
+    const afterSteady = await api.totals(PERIOD.load, finalSample);
+    const steadyList = await eventually(() => api.overages(PERIOD.load), (o) => sameList(o.customers, finalOverages));
+    const notServed = Object.entries(paced.failed).filter(([, n]) => n > 0);
+    ctx.emit(
+      "info",
+      `Steady: ${Math.round(paced.seconds)} s at the stated rates (${Object.entries(paced.sent).map(([id, n]) => `${n} ${id}`).join(", ")}), furthest behind schedule ${paced.maxLagMs} ms`,
+    );
+    check(
+      "func-steady-traffic-exact",
+      "Under traffic at the stated rates every request is served, and the totals and the overage list are exact afterwards",
+      "functional",
+      3,
+      t,
+      notServed.length === 0 && afterSteady.ok && steadyList.ok,
+      `${Math.round(paced.seconds)} s; not served: ${notServed.length ? notServed.map(([id, n]) => `${n}/${paced.sent[id]} ${id}`).join(", ") : "none"}; totals: ${describeWrong(afterSteady.wrong)}; overage list ${steadyList.ok ? "exact" : "wrong"}`,
+    );
+
     // --- Nothing counted earlier has moved --------------------------------
     t = Date.now();
     // Only what was right when first read: a total that was already wrong
@@ -660,13 +743,14 @@ export const usageMeteringTask: TaskGraderModule = {
       `${describeWrong(moved)}; invoice lines: ${fullInvoice?.length ?? "none"}`,
     );
 
+    const replay = [batchAt(0), batchAt(lastIndex - 1)];
     const carry: Carry = {
-      sample: sample.map(([customerId, units]) => ({ customerId, units })),
-      overages: wantOverages,
-      replay: [batches[0], batches[W.batches * 2 - 1]],
-      replayTotals: [batches[0], batches[W.batches * 2 - 1]]
+      sample: finalSample.map(([customerId, units]) => ({ customerId, units })),
+      overages: finalOverages,
+      replay,
+      replayTotals: replay
         .flatMap((batch) => [...new Set(batch.events.map((e) => e.customerId))])
-        .map((customerId): [string, number] => [customerId, want.get(customerId) ?? 0]),
+        .map((customerId): [string, number] => [customerId, final.get(customerId) ?? 0]),
       runId,
     };
     return { checks, latency, workloadOps: W.batches, carry };

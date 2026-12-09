@@ -2,6 +2,9 @@ import { writeFileSync } from "node:fs";
 import {
   attributeSpansToPhases,
   emptyCounters,
+  measureBackground,
+  splitScheduled,
+  STEADY_PHASE_ID,
   usageFromSpans,
   type MeasuredUsage,
   type ObservedSpan,
@@ -239,7 +242,16 @@ export async function collectUsage(
   const workflowServices = workflows.map((w) => w.name);
   const options = { workflowServices, ancestry: spans };
 
-  const { phases, unattributed } = attributeSpansToPhases(spans, windows);
+  // With steady traffic in the run, scheduled work is measured there and
+  // billed by the clock; the phases keep only what requests did. Otherwise an
+  // alarm that happens to fire during a phase is multiplied by that phase's
+  // volume, whatever caused it.
+  const steady = windows.find((w) => w.phaseId === STEADY_PHASE_ID);
+  const background = steady ? measureBackground(spans, steady, options) : undefined;
+  const { phases, unattributed } = attributeSpansToPhases(
+    steady ? splitScheduled(spans, options).foreground : spans,
+    windows.filter((w) => w !== steady),
+  );
   const whole = usageFromSpans(spans, options);
 
   const workflowUsage = (startMs: number, endMs: number) => {
@@ -301,6 +313,7 @@ export async function collectUsage(
   return {
     source: "runtime-spans",
     phases: measurements,
+    ...(background ? { background } : {}),
     unattributed: outside,
     total: whole.counters,
     topQueries: whole.topQueries,

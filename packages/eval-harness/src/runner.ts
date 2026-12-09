@@ -695,6 +695,8 @@ export async function evaluateTask(
         spec.scale,
         usage.phases,
         options.ignoreBaseline ? undefined : REFERENCE_BASELINES[taskId],
+        undefined,
+        usage.background,
       );
       for (const note of efficiency.notes) emit("info", "efficiency", note);
       // The rate-card price of the measured load phase replaces the legacy
@@ -720,7 +722,9 @@ export async function evaluateTask(
       }
     }
     const budgetChecks = spec.budget ? [budgetCheck(spec.budget, efficiency)] : [];
-    for (const c of budgetChecks) emit(c.passed ? "info" : "warn", "efficiency", `${c.name}: ${c.detail}`);
+    for (const c of budgetChecks) {
+      emit(c.passed ? "info" : "warn", "efficiency", `${c.passed ? "Within budget" : "Not within budget"}: ${c.detail}`);
+    }
     const allChecks = [...gradeRes.checks, ...contextChecks, ...budgetChecks, ...arch.checks];
     const score = computeFrontierScore(
       spec,

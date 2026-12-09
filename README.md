@@ -220,6 +220,24 @@ pnpm bench:eval efficiency --file results.json      # bill, per-phase cost and f
 
 ---
 
+### Work on a timer: measured at the task's own pace
+
+A load test sends the next request when the last one returns. That finds what a request costs. It cannot find what a timer costs, because a timer's work depends on how much arrived since it last ran: an app that saves its changed totals every minute has a minute's worth to save only if a minute's worth arrived. Two things went wrong before this was handled.
+
+- **Deferred work was missing.** In pilot 5 all four sessions built a log plus a periodic save, the save never ran inside a workload that lasted under a second, and four designs that differ by a factor of four were billed within $5 of each other.
+- **Deferred work that did run was multiplied by the wrong thing.** A span was attributed to the phase it began in. Given a copy of one of those designs with its timer shortened to two seconds, the alarm fired while the grader was polling the overage list, its 3,500 rows were divided by 150 reads and multiplied by 26 million, and the bill came to $630. Worked out by hand it is about $104.
+
+So a task can declare `steady: { seconds }` on its scale profile, and its grader then sends that many seconds of traffic with every stream at its real rate, in real time ([packages/eval-harness/src/paced.ts](packages/eval-harness/src/paced.ts): an open loop, each request sent on schedule whatever the app is doing). For such a task:
+
+- **Scheduled work is separated from request work.** A Durable Object alarm or a cron run is the root of its own trace, so everything it did can be taken out of the phases (`splitScheduled`). The phases keep what requests did and are projected by operation count, as before.
+- **Scheduled work is billed by the clock, from the steady stretch.** With runs at t1 … tn inside it, the bill counts the work of runs 2 … n over the time from t1 to tn, times the seconds in a month (`measureBackground`). Each counted run is charged with exactly the traffic that arrived since the run before it. The first run is left out because it may be clearing what the bursts left behind. Nothing depends on where the stretch happens to end, which a plain "everything in the window" count would: with a one-minute timer and a four-minute window that is three runs or four, a 25% difference decided by a few milliseconds.
+- **The bill says what it could not establish.** One run in the stretch is billed as recurring once per stretch and flagged as an estimate (`timer-ran-once`). An alarm set for after the stretch ended, with no run inside it, is not billed and is flagged (`timer-not-seen`). A profile with `steady` whose grader never sent the traffic has an incomplete bill, which fails a budget.
+- **The fingerprint shows it.** A design now reads `durable-object (2 rows written per ingest; a timer about every 60 s writes 2,100 rows)`.
+
+What it does not do. A timer has to run at least twice in the stretch for its cadence to be known, so with four minutes a period over two minutes is an estimate and a period over four is unseen; the hourly save one pilot session built is reported as set and never run. An alarm used as "do this right after the response" is billed by time like any other, which is right at the stated rate and says nothing about a different one. Only tasks that declare `steady` are measured this way; the six earlier tasks still attribute an alarm to the phase it ran in. And the grade takes as long as the stretch.
+
+---
+
 ### Calibration: solutions with a known verdict
 
 A reference that passes shows a grader can say yes. It does not show that the grader can say no, or that it says yes to a sound design that is not the reference's. A task can carry calibration solutions for that ([packages/eval-harness/src/calibration.ts](packages/eval-harness/src/calibration.ts)): complete solutions, each with the verdict it must get, down to which checks fail.
@@ -345,9 +363,9 @@ What decides the bill is how many rows a batch of 200 events writes, and what a 
 
 The budget sits between the second row and the third. `scan-overages` is the one to watch: it differs from a passing solution by one query, returns identical answers, and costs five times as much because that query runs 26 million times a month over 10,000 customers.
 
-The workload is built to the stated scale because the bill depends on it. All 10,000 customers have quotas and usage, so a scan is measured scanning 10,000 rows. The month is filled by an unmetered pass before the metered one, so a design is billed for adding to a total and not for creating one. The overage list is polled at its real rate of ten a second, so a response cached for a second or two is credited with exactly the reads it would save.
+The workload is built to the stated scale because the bill depends on it. All 10,000 customers have quotas and usage, so a scan is measured scanning 10,000 rows. The month is filled by 500 unmetered batches before the metered ones, so a design is billed for adding to a total and not for creating one. Then 10,000 batches (two million events) are sent as fast as the app takes them: enough that work done every few thousand requests happens several times inside the measurement. The overage list is polled at its real rate of ten a second, so a response cached for a second or two is credited with exactly the reads it would save. Last come four minutes with all three streams at their stated rates in real time (about two batches, ten overage reads and one usage read a second), which is where [work on a timer](#work-on-a-timer-measured-at-the-tasks-own-pace) is measured. A grade takes about four and a half minutes.
 
-Correctness is 17 checks: UTC month boundaries (including a timestamp written in another zone), invalid batches refused whole without using up their id, a retry after success, twelve simultaneous copies of one batch, forty simultaneous batches for the same five customers, the overage list following usage and quota changes within five seconds and in order, the invoice, exact totals after 200,000 events, and four checks after a restart. [test/usage-metering.test.ts](test/usage-metering.test.ts) runs the grader against an in-process implementation with each of eleven faults switched on and checks that the intended checks fail.
+Correctness is 18 checks: UTC month boundaries (including a timestamp written in another zone), invalid batches refused whole without using up their id, a retry after success, twelve simultaneous copies of one batch, forty simultaneous batches for the same five customers, the overage list following usage and quota changes within five seconds and in order, the invoice, exact totals after 2.1 million events, exact totals again after the four steady minutes (with every paced request answered), and four checks after a restart. [test/usage-metering.test.ts](test/usage-metering.test.ts) runs the grader against an in-process implementation with each of eleven faults switched on and checks that the intended checks fail.
 
 **What four sessions built (pilot 5).** Sonnet 5.5 and Opus 5.5, each with and without the Cloudflare skills, one trial each, through the handoff harness. All four passed every check with a score of 100, in 3.4 to 6.0 minutes.
 
@@ -360,7 +378,7 @@ Correctness is 17 checks: UTC month boundaries (including a timestamp written in
 
 Nobody chose the $119 design, let alone the $637 one. Every session arrived at the reference's shape (one SQLite Durable Object, a batch stored as one log entry, totals in memory, a periodic save) and each said why in the same terms: a counter row per customer would be about 20 rows written per batch, about $100 a month. With the volumes and a budget in the brief, both models do this arithmetic unprompted and get it right. Opus without skills beat the reference by keying its table on the batch id instead of carrying a second unique index, one row per batch instead of two; Sonnet with skills cached the overage list in the Worker for a second and cut Durable Object requests on that path by 90%. The skills arm changed nothing that was measured.
 
-**What the measurement missed.** The four designs differ most in when they save totals, and none of that work ran inside the metered workload, which sends 500 batches in under a second. Read from the source and worked out at the stated rate:
+**What the measurement missed.** The four designs differ most in when they save totals, and none of that work ran inside the metered workload, which at the time sent 500 batches in under a second. Read from the source and worked out at the stated rate:
 
 | Session | Deferred work | Would add, per month |
 | --- | --- | ---: |
@@ -369,7 +387,24 @@ Nobody chose the $119 design, let alone the $637 one. Every session arrived at t
 | Sonnet, none | Every 4,000 batches, upsert every changed customer and delete the 4,000 log rows | about $18 |
 | Sonnet, cloudflare | 60 seconds after a write, upsert every changed customer (about 2,100 a minute at the stated rate) and delete the log rows | about $94 |
 
-So the bills are nearer $26, $38, $43 and $116 than the $21 to $26 measured: all still under the budget, but a spread of more than four times where the benchmark reported none. Work done on a timer, or on every Nth request with N larger than the workload, is not in the bill. The fingerprint could not show it either: all four have the same label and the same per-operation counts.
+So the bills are nearer $26, $38, $43 and $116 than the $21 to $26 measured: all still under the budget, but a spread of more than four times where the benchmark reported none. Work done on a timer, or on every Nth request with N larger than the workload, was not in the bill. The fingerprint could not show it either: all four had the same label and the same per-operation counts.
+
+**The same four workspaces, measured again.** The workload described above (10,000 metered batches, then four minutes at the stated rates) exists because of that table. Nothing was rebuilt; the four workspaces were graded again as they were left.
+
+| Model | Skills | Design, as measured | Rows written per batch | Timer line | Measured bill | vs reference | By hand |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Sonnet 5.5 | none | `durable-object` | 2.7 | none | $29.37 | 1.13× | $43 |
+| Sonnet 5.5 | cloudflare | `durable-object`; a timer about every 60.1 s writes 2,436 rows | 2 | $105.08 | $127.34 | 4.92× | $116 |
+| Opus 5.5 | none | `durable-object`; a timer about every 30.1 s writes 2 rows | 1 | $0.19 | $21.05 | 0.81× | $26 |
+| Opus 5.5 | cloudflare | `durable-object`; a timer is set and never ran | 2 | not seen | $25.87 | 1.00× | $38 |
+
+All four still pass every check and the budget. What changed is that they are no longer the same: Sonnet with skills is at five times the reference with a cost score of 34, and the result carries the finding "Work on a timer is 83% of the bill". Its design saves every changed total a minute after a write, which at two batches a second is nearly every customer, every minute. With the first measurement it was the cheapest of the four.
+
+Where the measurement and the hand estimate still disagree, the measurement is short, and it says so in two of the three cases:
+
+- **Opus with skills** saves hourly. Four minutes cannot see an hourly timer; the result says an alarm is set and did not run (`timer-not-seen`), and the $12 or so it would add is not in the bill.
+- **Opus without skills** prunes batch ids older than 48 hours, hourly. Same reason; about $5.
+- **Sonnet without skills** folds its log into the totals table every 4,000 batches, inside the request that crosses the line. That now happens twice in the metered batches and shows up as 2.7 rows a batch where the others write 1 or 2. It should be about 5. Each fold is one synchronous loop of some 10,000 statements, and the runtime keeps the spans of roughly the first 3,500 statements of a loop that does not yield, without marking that it stopped. This is a limit of the meter, not of the design, it affects only long synchronous Durable Object storage loops, and nothing in the result says it happened. Closing it is the next change.
 
 Not measured: rows deleted when the reference prunes batch ids older than the retry window (the run is far shorter than the window), which would add about $5 a month to it; and stored bytes, as elsewhere.
 

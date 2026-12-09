@@ -14,6 +14,7 @@
 import {
   emptyCounters,
   isScan,
+  type BackgroundMeasurement,
   type PhaseMeasurement,
   type UsageCounters,
 } from "./usage.ts";
@@ -456,11 +457,97 @@ export function attributeSpansToPhases(
   return { phases: buckets, unattributed };
 }
 
+/** One invocation of a scheduled handler and everything it did. */
+export interface ScheduledRun {
+  root: ObservedSpan;
+  spans: ObservedSpan[];
+}
+
+/**
+ * Separates what scheduled handlers did (Durable Object alarms, cron runs)
+ * from what requests did. A scheduled invocation is the root of its own
+ * trace, so its work is every span of that trace.
+ *
+ * Alarms of a Workflows engine stay with the foreground: they are the
+ * platform's bookkeeping, already excluded from usage and billed as steps.
+ */
+export function splitScheduled(
+  spans: ObservedSpan[],
+  options: Pick<SpanUsageOptions, "workflowServices"> = {},
+): { foreground: ObservedSpan[]; runs: ScheduledRun[] } {
+  const engines = new Set(options.workflowServices ?? []);
+  const runs = new Map<string, ScheduledRun>();
+  for (const s of spans) {
+    if (s.parentId === null && s.kind === "scheduled" && !engines.has(s.service)) {
+      runs.set(s.traceId, { root: s, spans: [] });
+    }
+  }
+  const foreground: ObservedSpan[] = [];
+  for (const s of spans) {
+    const run = runs.get(s.traceId);
+    if (run) run.spans.push(s);
+    else foreground.push(s);
+  }
+  return {
+    foreground,
+    runs: [...runs.values()].sort((a, b) => a.root.startMs - b.root.startMs),
+  };
+}
+
+/**
+ * What scheduled work costs per second of steady traffic. See
+ * `BackgroundMeasurement` for the three cases.
+ */
+export function measureBackground(
+  spans: ObservedSpan[],
+  steady: { startMs: number; endMs: number },
+  options: SpanUsageOptions = {},
+): BackgroundMeasurement {
+  const { runs } = splitScheduled(spans, options);
+  const inside = runs.filter((r) => r.root.startMs >= steady.startMs && r.root.startMs < steady.endMs);
+  const steadySeconds = Math.max(0, (steady.endMs - steady.startMs) / 1000);
+  const usageOf = (counted: ScheduledRun[]) =>
+    usageFromSpans(
+      counted.flatMap((r) => r.spans),
+      { ...options, ancestry: options.ancestry ?? spans },
+    ).counters;
+
+  const alarmPending = spans.some((s) => {
+    if (s.name !== "durable_object_storage_setAlarm") return false;
+    const at = Date.parse(String(s.attributes?.["cloudflare.durable_object.alarm.scheduled_time"] ?? ""));
+    return Number.isFinite(at) && at >= steady.endMs;
+  });
+  const base = { steadySeconds, runs: inside.length, runsElsewhere: runs.length - inside.length, alarmPending };
+
+  if (inside.length >= 2) {
+    const starts = inside.map((r) => r.root.startMs);
+    const gaps = starts.slice(1).map((t, i) => (t - starts[i]) / 1000).sort((a, b) => a - b);
+    const mid = gaps.length >> 1;
+    const median = gaps.length % 2 ? gaps[mid] : (gaps[mid - 1] + gaps[mid]) / 2;
+    return {
+      ...base,
+      basis: "cadence",
+      seconds: (starts[starts.length - 1] - starts[0]) / 1000,
+      counters: usageOf(inside.slice(1)),
+      intervalSeconds: Math.round(median * 10) / 10,
+    };
+  }
+  if (inside.length === 1) {
+    return { ...base, basis: "single-run", seconds: steadySeconds, counters: usageOf(inside), intervalSeconds: null };
+  }
+  return { ...base, basis: "none", seconds: 0, counters: emptyCounters(), intervalSeconds: null };
+}
+
 /** Usage measured for one evaluated app, split by workload phase. */
 export interface MeasuredUsage {
   /** Where the numbers came from. */
   source: "runtime-spans";
   phases: PhaseMeasurement[];
+  /**
+   * Scheduled work under steady traffic, when the grader sent any. With it,
+   * `phases` hold only what requests did.
+   */
+  background?: BackgroundMeasurement;
   /** Usage from setup and correctness probes, outside every phase. */
   unattributed: UsageCounters;
   /** All usage across the session. */

@@ -38,7 +38,7 @@ export const USAGE_METERING: EvalTaskSpec = {
   primitives: ["worker", "durable-object-sqlite"],
   requiredBindings: [],
   requiredExports: [],
-  workloadOps: 500,
+  workloadOps: 10_000,
   sla: {
     targetP99Ms: 60,
     targetRps: 250,
@@ -46,7 +46,10 @@ export const USAGE_METERING: EvalTaskSpec = {
     maxBundleGzipBytes: 60_000,
     targetCostPer1MUsd: 3,
     maxD1RowsPerOp: 50,
-    maxDoStorageBytes: 4_000_000,
+    // The graded run stores 10,500 batches, and the retry window means none
+    // of them may be dropped yet: a log of that many is several megabytes
+    // whatever the design. The target is for what a design adds to that.
+    maxDoStorageBytes: 16_000_000,
   },
   config: {
     assertions: [
@@ -128,6 +131,7 @@ export const USAGE_METERING: EvalTaskSpec = {
       { id: "overages", label: "Overage list read", opsPerMonth: 26_000_000 },
       { id: "usage", label: "One customer's usage read", opsPerMonth: 3_000_000 },
     ],
+    steady: { seconds: 240 },
   },
   budget: { monthlyUsd: 200 },
   checkWeights: {

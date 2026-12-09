@@ -4,6 +4,7 @@ import { median } from "./stats.ts";
 import {
   projectEfficiency,
   scoreCostRatio,
+  type BackgroundMeasurement,
   type EfficiencyReport,
   type PhaseMeasurement,
   type ScaleProfile,
@@ -55,15 +56,16 @@ export function evaluateEfficiency(
   measurements: PhaseMeasurement[],
   baseline?: ReferenceBaseline,
   stored?: StoredBytes,
+  background?: BackgroundMeasurement,
 ): EfficiencyResult {
-  const report = projectEfficiency(profile, measurements, stored);
+  const report = projectEfficiency(profile, measurements, stored, background);
   const monthlyUsd = report.marginalBill.totalUsd;
   const notes: string[] = [];
   const result: EfficiencyResult = { report, monthlyUsd, notes };
 
   if (report.unmeasuredPhases.length > 0) {
     notes.push(
-      `Not scored: phase(s) ${report.unmeasuredPhases.join(", ")} were not measured, so the bill is incomplete.`,
+      `Not scored: ${report.unmeasuredPhases.join(", ")} not measured, so the bill is incomplete.`,
     );
     return result;
   }
@@ -147,7 +149,11 @@ At production scale (${scale.description}) this app must cost no more than **$${
 | --- | --- |
 ${rows}
 
-The bill is measured, not estimated. While the test suite drives each workload, everything the app does is counted from the runtime's own records: Worker invocations, Durable Object requests and active time, rows read and written in D1 and Durable Object storage, KV, R2 and Queue operations, Workflow steps. The count per operation is multiplied up to the volumes above and priced at Workers Paid list prices, with no included allowance subtracted. Work the app does later because of a request (a queue consumer, an alarm) is counted against that request. Stored bytes are not billed here.`;
+The bill is measured, not estimated. While the test suite drives each workload, everything the app does is counted from the runtime's own records: Worker invocations, Durable Object requests and active time, rows read and written in D1 and Durable Object storage, KV, R2 and Queue operations, Workflow steps. The count per operation is multiplied up to the volumes above and priced at Workers Paid list prices, with no included allowance subtracted. ${
+    scale.steady
+      ? "Work the app does on a timer (a Durable Object alarm, a scheduled handler) is measured separately: the suite also sends traffic at the rates above in real time, and what the timers do in that time is multiplied up to a month. So a save that runs every few seconds is billed for running every few seconds, at the amount of work that builds up between runs at these rates."
+      : "Work the app does later because of a request (a queue consumer, an alarm) is counted against that request."
+  } Stored bytes are not billed here.`;
 }
 
 /** Folds several reference measurements of one task into a baseline. */

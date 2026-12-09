@@ -119,10 +119,63 @@ export interface WorkloadPhase {
   hot?: boolean;
 }
 
+/**
+ * A stretch of traffic at the profile's own rates, in real time.
+ *
+ * A phase is driven as fast as the app accepts it and projected by operation
+ * count, which is right for work a request does and wrong for work a timer
+ * does: how much a flush every minute has to write depends on how much
+ * arrived in that minute. A profile with `steady` has its grader send this
+ * many seconds of traffic at the stated rates, and what scheduled handlers
+ * do in that time is billed by the clock.
+ */
+export interface SteadyTraffic {
+  seconds: number;
+}
+
+/** The meter window a grader opens around its steady traffic. */
+export const STEADY_PHASE_ID = "steady";
+/** The bill line for scheduled work. */
+export const BACKGROUND_PHASE_ID = "background";
+
+/**
+ * What scheduled handlers (Durable Object alarms, cron runs) did under steady
+ * traffic, and how much traffic time that work accounts for.
+ */
+export interface BackgroundMeasurement {
+  /** Length of the steady stretch. */
+  steadySeconds: number;
+  /** Scheduled runs that began inside it. */
+  runs: number;
+  /**
+   * `cadence`: at least two runs. The counters are every run after the first,
+   * and `seconds` is the time from the first run to the last, so each counted
+   * run is charged with exactly the traffic that arrived since the run before
+   * it. The first run is left out because it may be clearing what an earlier
+   * burst left behind.
+   *
+   * `single-run`: one run. Its counters stand for the whole stretch, which is
+   * an estimate: the run may include earlier work, and its period is unknown.
+   *
+   * `none`: nothing scheduled ran.
+   */
+  basis: "cadence" | "single-run" | "none";
+  seconds: number;
+  counters: UsageCounters;
+  /** Median seconds between consecutive runs, with at least two. */
+  intervalSeconds: number | null;
+  /** Scheduled runs outside the steady stretch. They are in no bill. */
+  runsElsewhere: number;
+  /** An alarm was set for a time after the stretch ended. */
+  alarmPending: boolean;
+}
+
 export interface ScaleProfile {
   /** One sentence a reader can sanity-check, e.g. "50M metered calls a month across 20k tenants". */
   description: string;
   phases: WorkloadPhase[];
+  /** Present when scheduled work is measured under traffic at the stated rates. */
+  steady?: SteadyTraffic;
   /**
    * Multiplier from the bytes the workload left behind to the bytes retained at
    * scale (e.g. workload wrote 200 events, production retains 500M -> 2.5e6).
@@ -351,6 +404,10 @@ function findFindings(
     });
   }
 
+  return sortFindings(findings);
+}
+
+function sortFindings(findings: EfficiencyFinding[]): EfficiencyFinding[] {
   const order: Record<FindingSeverity, number> = { high: 0, medium: 1, low: 2 };
   return findings.sort(
     (a, b) =>
@@ -375,6 +432,7 @@ export function projectEfficiency(
   profile: ScaleProfile,
   measurements: PhaseMeasurement[],
   stored: StoredBytes = { d1: 0, durableObjects: 0, kv: 0, r2: 0 },
+  background?: BackgroundMeasurement,
 ): EfficiencyReport {
   const byId = new Map(measurements.map((m) => [m.phaseId, m]));
   const measured: Array<{ phase: WorkloadPhase; m: PhaseMeasurement }> = [];
@@ -406,6 +464,33 @@ export function projectEfficiency(
     });
   }
 
+  // Scheduled work, by the clock: what ran per second of steady traffic,
+  // for every second of the month.
+  let backgroundUsd = 0;
+  if (profile.steady) {
+    if (!background) {
+      unmeasuredPhases.push(STEADY_PHASE_ID);
+    } else if (background.basis !== "none" && background.seconds > 0) {
+      const counted = background.basis === "cadence" ? background.runs - 1 : background.runs;
+      const backgroundUsage = phaseMonthlyUsage(
+        { phaseId: BACKGROUND_PHASE_ID, ops: background.seconds, counters: background.counters },
+        SECONDS_PER_MONTH,
+      );
+      usage = addUsage(usage, backgroundUsage);
+      backgroundUsd = marginal(backgroundUsage);
+      const runsPerMonth = (counted / background.seconds) * SECONDS_PER_MONTH;
+      phases.push({
+        phaseId: BACKGROUND_PHASE_ID,
+        label: "Work on a timer (runs)",
+        ops: counted,
+        opsPerMonth: Math.round(runsPerMonth),
+        usdPerMillionOps:
+          runsPerMonth > 0 ? Math.round((backgroundUsd / runsPerMonth) * 1_000_000 * 10_000) / 10_000 : 0,
+        monthlyUsd: backgroundUsd,
+      });
+    }
+  }
+
   const scale = profile.storageScale ?? 0;
   if (scale > 0) {
     usage = addUsage(usage, {
@@ -426,14 +511,69 @@ export function projectEfficiency(
     });
   }
 
+  const marginalBill = priceMonthlyUsage(usage, { applyAllowances: false });
+  const findings = findFindings(profile, measured);
+  if (profile.steady && background) {
+    findings.push(...backgroundFindings(background, backgroundUsd, marginalBill.totalUsd));
+  }
   return {
     profile: profile.description,
     bill: priceMonthlyUsage(usage),
-    marginalBill: priceMonthlyUsage(usage, { applyAllowances: false }),
+    marginalBill,
     phases,
-    findings: findFindings(profile, measured),
+    findings: sortFindings(findings),
     unmeasuredPhases,
   };
+}
+
+/** What the bill says, and does not say, about work done on a timer. */
+function backgroundFindings(
+  background: BackgroundMeasurement,
+  monthlyUsd: number,
+  totalUsd: number,
+): EfficiencyFinding[] {
+  const findings: EfficiencyFinding[] = [];
+  const c = background.counters;
+  const written = c.d1RowsWritten + c.doRowsWritten;
+  const whole = (v: number) => Math.round(v).toLocaleString("en-US");
+  const minutes = whole(background.steadySeconds / 60);
+
+  if (background.basis === "cadence") {
+    const counted = background.runs - 1;
+    const share = totalUsd > 0 ? monthlyUsd / totalUsd : 0;
+    if (monthlyUsd >= 1 && share >= 0.1) {
+      findings.push({
+        id: "timer-work",
+        severity: share >= 0.5 ? "high" : "medium",
+        title: `Work on a timer is ${Math.round(share * 100)}% of the bill`,
+        evidence: `Under traffic at the stated rates a scheduled handler ran about every ${whole(background.intervalSeconds ?? 0)} s and wrote ${whole(written / Math.max(1, counted))} rows a run (${counted} runs measured). How much a run has to write depends on how much arrived since the last one, so the same data saved less often costs less.`,
+        monthlyUsd,
+      });
+    }
+  } else if (background.basis === "single-run") {
+    findings.push({
+      id: "timer-ran-once",
+      severity: "low",
+      title: "A timer ran once under steady traffic, so its cost is an estimate",
+      evidence: `One scheduled run in ${minutes} minutes of traffic at the stated rates (${whole(written)} rows written). It is billed as if it recurred once per ${minutes} minutes; it may include work left over from the burst before, and its real period is not known.`,
+      monthlyUsd,
+    });
+  } else if (background.alarmPending) {
+    findings.push({
+      id: "timer-not-seen",
+      severity: "low",
+      title: "An alarm is set and did not run under steady traffic",
+      evidence: `An alarm was scheduled for after the ${minutes} minutes of traffic at the stated rates ended. Whatever it does is not in this bill.`,
+    });
+  } else if (background.runsElsewhere > 0) {
+    findings.push({
+      id: "timer-not-seen",
+      severity: "low",
+      title: "Scheduled work ran during the burst workload and never under steady traffic",
+      evidence: `${background.runsElsewhere} scheduled run(s) outside the ${minutes} minutes of traffic at the stated rates and none inside. Their cost is not in this bill.`,
+    });
+  }
+  return findings;
 }
 
 /** Cost ratios within this band of the reference are treated as equal (run-to-run noise). */
