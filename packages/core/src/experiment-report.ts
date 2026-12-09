@@ -25,6 +25,21 @@ export interface CellResult {
   agent: AgentTelemetry | null;
   startedAt: string;
   finishedAt: string;
+  /**
+   * False when the cell did not run under the conditions it was assigned
+   * (skills leaked into the skills-off arm, the plugin failed to load, the
+   * session could not authenticate). Such a cell is kept for inspection but
+   * never counted: it says nothing about the variant it was meant to measure.
+   */
+  valid?: boolean;
+  invalidReasons?: string[];
+  /** Where the cell's workspace, transcript and logs were left. */
+  artifactsDir?: string;
+}
+
+/** The cells a report may count: everything not marked invalid. */
+export function scoredCells(results: CellResult[]): CellResult[] {
+  return results.filter((r) => r.valid !== false);
 }
 
 export interface VariantSummary {
@@ -77,7 +92,7 @@ function meanOrNull(values: number[]): number | null {
 /** One row per (harness, model, skills) variant, ordered by pass rate then score. */
 export function summarizeVariants(results: CellResult[]): VariantSummary[] {
   const rows: VariantSummary[] = [];
-  for (const [key, group] of groupBy(results, (r) => variantKey(r.cell))) {
+  for (const [key, group] of groupBy(scoredCells(results), (r) => variantKey(r.cell))) {
     const first = group[0].cell;
     const byTask = groupBy(group, (r) => r.cell.taskId);
     const passes = group.filter(isPass).length;
@@ -117,7 +132,13 @@ export function summarizeVariants(results: CellResult[]): VariantSummary[] {
       medianWallMs: agents.length ? median(agents.map((a) => a.wallMs)) : null,
       meanTurns: meanOrNull(agents.map((a) => a.turns)),
       meanTokens: meanOrNull(
-        agents.flatMap((a) => (a.tokens ? [totalTokens(a.tokens)] : [])),
+        agents.flatMap((a) =>
+          a.tokens
+            ? [totalTokens(a.tokens)]
+            : a.reportedTotalTokens !== undefined
+              ? [a.reportedTotalTokens]
+              : [],
+        ),
       ),
       meanAgentCostUsd: meanOrNull(costs),
       agentCostPerPassUsd:
@@ -225,7 +246,7 @@ export function compareAxis(
     return parts.join(" / ");
   };
 
-  const relevant = results.filter(
+  const relevant = scoredCells(results).filter(
     (r) => r.cell[axis] === baseline || r.cell[axis] === treatment,
   );
   const paired: Array<{
@@ -334,6 +355,19 @@ export function renderExperimentReport(
           `| ${p.taskId} | ${p.context || "—"} | ${pct(p.baselinePassRate)} | ${pct(p.treatmentPassRate)} | ${num(p.baselineScore)} | ${num(p.treatmentScore)} | ${signed(p.scoreDelta)} |`,
         );
       }
+    }
+  }
+  const invalid = results.filter((r) => r.valid === false);
+  if (invalid.length > 0) {
+    lines.push(
+      "",
+      `### Excluded cells`,
+      "",
+      `${invalid.length} cell(s) did not run under their assigned conditions and are not counted above:`,
+      "",
+    );
+    for (const r of invalid) {
+      lines.push(`- \`${r.cell.id}\`: ${(r.invalidReasons ?? ["no reason recorded"]).join("; ")}`);
     }
   }
   return lines.join("\n") + "\n";

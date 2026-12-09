@@ -9,3 +9,4 @@ export * from "./harnesses/index.ts";
 export * from "./sandbox.ts";
 export * from "./usage-meter.ts";
 export * from "./baseline.ts";
+export * from "./cells.ts";

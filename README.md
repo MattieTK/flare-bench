@@ -48,6 +48,43 @@ pnpm bench:matrix report --in results.json --compare skills:none:cloudflare --co
 
 Cells run trial-major with variant order shuffled per (trial, task) block, so an interrupted run stays balanced. Reports give every pass rate a Wilson interval, pass@1 / pass@k per task, agent cost per passing app, and paired comparisons with a bootstrap interval and exact sign test ([packages/core/src/experiment-report.ts](packages/core/src/experiment-report.ts)).
 
+#### Running cells
+
+```bash
+pnpm bench:matrix plan --id pilot --tasks all --harnesses reference,claude-code --models sonnet,opus --skills none,cloudflare --trials 3 --out plan.json
+pnpm bench:matrix run --plan plan.json --concurrency 2        # resumable; writes results.json
+pnpm bench:matrix report --in .flare-bench-work/matrix/pilot/results.json --compare skills:none:cloudflare
+```
+
+One cell is one directory ([packages/eval-harness/src/cells.ts](packages/eval-harness/src/cells.ts)):
+
+```
+.flare-bench-work/matrix/<matrix id>/<cell id>/
+  cell.json      the cell and how it was staged
+  brief.md       the exact prompt the agent received
+  workspace/     the project the agent worked in
+  session/       transcript, stderr, the command line, the agent's private home
+  cli.jsonl      every cf / wrangler invocation the agent made
+  result.json    the graded CellResult
+```
+
+- **Staging** copies the task starter, gives the workspace its own copy of `node_modules` (a copy-on-write clone, so an agent that installs a package cannot change what the next cell sees) and wraps the workspace's `cf` so every invocation is recorded and cannot reach a Cloudflare account, whatever environment it is run from.
+- **Grading never touches the workspace.** It copies the project's source to a scratch directory, installs from its manifest, builds and serves that. The result does not depend on build output, local state or packages the agent left behind, and any cell can be graded again later (`matrix grade --cell-dir`). Apps are graded one at a time even when sessions run concurrently, because latency is part of the score.
+- **An agent that crashes, times out or builds nothing is a result.** Only infrastructure failures (harness not installed, staging failed) are errors; those cells are retried on the next `matrix run`.
+- **Invalid cells are kept but not counted.** If the session-start audit shows the cell did not run in its assigned skills arm, or the session never reached the model, the cell is graded, marked `valid: false` with reasons, and listed under "Excluded cells" in the report.
+
+#### Handoff: agents the benchmark does not launch
+
+The `handoff` harness covers any agent that cannot be started as a headless CLI — an orchestrator's subagent, a desktop agent, a human. The benchmark stages the cell and grades it; a driver does the work in between and reports what it knows:
+
+```bash
+pnpm bench:matrix stage --plan plan.json --cell '<cell id>'    # prints workspace and brief paths
+# ... the driver gives brief.md to the agent, working in workspace/ ...
+pnpm bench:matrix grade --cell-dir <dir> --wall-ms 412000 --turns 37 --total-tokens 880000 --driver "subagent (sonnet)"
+```
+
+In the skills arm, a harness with no skills mechanism gets the pinned skills as files beside the workspace and an index in the brief — one line per skill with its description and the path of its SKILL.md — which mirrors how native skills are disclosed: the agent reads a skill only if it decides it applies. Handoff telemetry is marked `self-reported`, and a token total that is not split by class is recorded but never priced. CLI usage is still measured, by the workspace's wrapped `cf`.
+
 ---
 
 ### Harness adapters and the skills arm

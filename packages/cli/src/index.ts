@@ -19,15 +19,19 @@ import {
   type CellResult,
   type ComparisonAxis,
   type EvalTaskResult,
+  type ExperimentCell,
   type ExperimentMatrix,
+  type HandoffReport,
   type HarnessId,
   type LiveRunEvent,
 } from "@flare-bench/core";
 import {
   armExpectationFor,
+  collectCellResults,
   evaluateAllTasks,
   evaluateTasksInDocker,
   getHarnessAdapter,
+  gradeHandoffCell,
   listHarnessAdapters,
   measureReferenceBaseline,
   probeHarnessVersion,
@@ -36,7 +40,9 @@ import {
   renderBaselinesModule,
   resolveSkillsVariant,
   runHarnessSession,
+  runMatrix,
   SKILL_BUNDLES,
+  stageCell,
 } from "@flare-bench/eval-harness";
 import {
   buildMigrationReport,
@@ -57,6 +63,10 @@ Commands:
 
   matrix axes
   matrix plan [--id <name>] [--tasks <ids|all>] [--harnesses <ids>] [--models <ids|aliases>] [--skills <ids>] [--trials <n>] [--seed <n>] [--max-minutes <n>] [--out <file>]
+  matrix run --plan <plan.json> [--work <dir>] [--only <text>] [--cell <id>]... [--concurrency <n>] [--limit <n>] [--isolation auto|home|flags]
+  matrix stage --plan <plan.json> --cell <id> [--work <dir>]          Stage a cell without running it (handoff)
+  matrix grade --cell-dir <dir> [--wall-ms <n> --turns <n> --tool-calls <n> --total-tokens <n> --cost-usd <x> --driver <text>]
+  matrix collect --work <dir> [--out <results.json>]
   matrix report --in <results.json> [--compare <axis>:<baseline>:<treatment>]... [--out <file>]
 
   cli analyze --log <cli.jsonl> [--session-start <iso>]
@@ -285,6 +295,176 @@ async function main(): Promise<void> {
     console.error(
       `${plan.cells.length} cells (${matrix.tasks.length} tasks x ${matrix.trials} trials), up to ${Math.round((plan.cells.length * matrix.budget!.maxWallMs) / 3_600_000 * 10) / 10} agent-hours`,
     );
+    return;
+  }
+
+  if (group === "matrix" && (sub === "run" || sub === "stage")) {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        plan: { type: "string" },
+        work: { type: "string" },
+        cell: { type: "string", multiple: true },
+        only: { type: "string" },
+        concurrency: { type: "string", default: "1" },
+        limit: { type: "string" },
+        isolation: { type: "string", default: "auto" },
+        "cache-dir": { type: "string" },
+        out: { type: "string" },
+      },
+    });
+    if (!values.plan) throw new Error("--plan <plan.json> is required (see `matrix plan --out`)");
+    const plan = JSON.parse(readFileSync(resolve(values.plan), "utf8")) as {
+      matrix: ExperimentMatrix;
+      cells: ExperimentCell[];
+    };
+    const workRoot = resolve(values.work ?? join(".flare-bench-work", "matrix", plan.matrix.id));
+    mkdirSync(workRoot, { recursive: true });
+    const wanted = new Set(values.cell ?? []);
+    const cells = plan.cells.filter(
+      (c) =>
+        (wanted.size === 0 || wanted.has(c.id)) && (!values.only || c.id.includes(values.only)),
+    );
+    if (cells.length === 0) throw new Error("No cell in the plan matches --cell / --only");
+    const options = {
+      workRoot,
+      skillsOptions: {
+        cacheDir: resolve(values["cache-dir"] ?? ".flare-bench-work/skills-cache"),
+      },
+      isolation: values.isolation as "auto" | "home" | "flags",
+      onEvent: logEvent,
+    };
+
+    if (sub === "stage") {
+      // Stage without running anything: for handoff drivers and for inspecting
+      // exactly what an agent would be given.
+      const staged = cells.map((cell) => stageCell(cell, options));
+      console.log(
+        JSON.stringify(
+          staged.map((s) => ({
+            cell: s.cell.id,
+            cellDir: s.paths.root,
+            workspace: s.paths.workspace,
+            briefFile: s.paths.briefFile,
+            handoffFile: s.paths.handoffFile,
+            cliRecorded: s.cliRecorded,
+            skillBundles: s.skillBundles,
+          })),
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+
+    const summary = await runMatrix(cells, {
+      ...options,
+      concurrency: Number.parseInt(values.concurrency ?? "1", 10) || 1,
+      ...(values.limit ? { limit: Number.parseInt(values.limit, 10) } : {}),
+      onCell: (o) => {
+        if (o.kind === "graded") {
+          const r = o.result;
+          console.error(
+            `${r.valid === false ? "INVALID" : r.result.status.toUpperCase().padEnd(7)} ${r.cell.id}  score=${r.result.score.total}${
+              r.agent ? `  ${Math.round(r.agent.wallMs / 1000)}s ${r.agent.turns} turns${r.agent.costUsd !== null ? ` $${r.agent.costUsd.toFixed(2)}` : ""}` : ""
+            }`,
+          );
+        } else if (o.kind === "staged") {
+          console.error(`STAGED  ${o.staged.cell.id}  brief=${o.staged.paths.briefFile}`);
+        } else {
+          console.error(`FAILED  ${o.cell.id}  ${o.error}`);
+        }
+      },
+    });
+    const outFile = resolve(values.out ?? join(workRoot, "results.json"));
+    writeFileSync(outFile, JSON.stringify({ matrix: plan.matrix, results: summary.results }, null, 2));
+    console.error(
+      `${summary.results.length} graded (${summary.resumed} reused), ${summary.staged.length} awaiting handoff, ${summary.failed.length} failed, ${summary.remaining} not started. Results: ${outFile}`,
+    );
+    if (summary.failed.length > 0) process.exitCode = 1;
+    return;
+  }
+
+  if (group === "matrix" && sub === "grade") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        "cell-dir": { type: "string" },
+        "wall-ms": { type: "string" },
+        turns: { type: "string" },
+        "tool-calls": { type: "string" },
+        "total-tokens": { type: "string" },
+        "cost-usd": { type: "string" },
+        exit: { type: "string" },
+        driver: { type: "string" },
+        notes: { type: "string" },
+        "cache-dir": { type: "string" },
+      },
+    });
+    if (!values["cell-dir"]) throw new Error("--cell-dir <dir> is required");
+    const cellDir = resolve(values["cell-dir"]);
+    const num = (v: string | undefined) => (v === undefined ? undefined : Number(v));
+    // With --wall-ms the report comes from flags; otherwise the driver has
+    // already written handoff.json into the cell directory.
+    const report: HandoffReport | undefined =
+      values["wall-ms"] !== undefined
+        ? {
+            wallMs: Number(values["wall-ms"]),
+            turns: num(values.turns),
+            toolCalls: num(values["tool-calls"]),
+            totalTokens: num(values["total-tokens"]),
+            costUsd: num(values["cost-usd"]),
+            exit: values.exit as HandoffReport["exit"],
+            driver: values.driver,
+            notes: values.notes,
+          }
+        : undefined;
+    const result = await gradeHandoffCell(
+      cellDir,
+      {
+        workRoot: join(cellDir, ".."),
+        skillsOptions: {
+          cacheDir: resolve(values["cache-dir"] ?? ".flare-bench-work/skills-cache"),
+        },
+        onEvent: logEvent,
+      },
+      report,
+    );
+    console.log(
+      JSON.stringify(
+        {
+          cell: result.cell.id,
+          status: result.result.status,
+          score: result.result.score,
+          failedChecks: result.result.checks.filter((c) => !c.passed).map((c) => c.id),
+          costRatio: result.result.efficiency?.costRatio,
+          cli: result.result.cli
+            ? {
+                invocations: result.result.cli.invocations,
+                inventedSyntax: result.result.cli.inventedSyntax,
+                wranglerCalls: result.result.cli.wranglerCalls,
+              }
+            : undefined,
+          resultFile: join(cellDir, "result.json"),
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
+  if (group === "matrix" && sub === "collect") {
+    const { values } = parseArgs({
+      args: rest,
+      options: { work: { type: "string" }, out: { type: "string" } },
+    });
+    if (!values.work) throw new Error("--work <dir> is required");
+    const results = collectCellResults(resolve(values.work));
+    const body = JSON.stringify({ results }, null, 2);
+    if (values.out) writeFileSync(resolve(values.out), body);
+    else console.log(body);
+    console.error(`${results.length} graded cell(s)`);
     return;
   }
 

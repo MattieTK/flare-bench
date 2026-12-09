@@ -1,0 +1,523 @@
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, join } from "node:path";
+import {
+  getEvalTaskById,
+  getHarnessSpec,
+  resolveModel,
+  telemetryFromHandoff,
+  type AgentProvider,
+  type AgentTelemetry,
+  type CellResult,
+  type EvalTaskResult,
+  type ExperimentCell,
+  type HandoffReport,
+  type HarnessId,
+  type LiveRunEvent,
+} from "@flare-bench/core";
+import { installRecorderWrapper, recorderEnv } from "./cli-recorder/index.ts";
+import { buildTaskBrief } from "./harnesses/brief.ts";
+import { runHarnessSession, type HarnessSessionResult } from "./harnesses/session.ts";
+import {
+  installSkillsDirectory,
+  renderSkillsIndex,
+  resolveSkillsVariant,
+  type ResolveSkillsOptions,
+} from "./harnesses/skills.ts";
+import { ensureWorkspaceDependencies, evaluateTask } from "./runner.ts";
+import { getTaskModule } from "./tasks/registry.ts";
+
+/**
+ * A cell is one (task, harness, model, skills, trial) run. Everything it
+ * produces lives under one directory, so a cell can be inspected, re-graded or
+ * shipped as an artifact on its own:
+ *
+ *   <workRoot>/<cell id>/
+ *     cell.json        the cell and how it was staged
+ *     brief.md         the exact prompt the agent received
+ *     workspace/       the project the agent worked in (its own node_modules)
+ *     session/         transcript, stderr, the command, the agent's private home
+ *     skills/          skills handed to a harness with no skills mechanism
+ *     cli.jsonl        every cf / wrangler invocation the agent made
+ *     handoff.json     what a handoff driver reported
+ *     result.json      the graded CellResult
+ */
+export interface CellPaths {
+  root: string;
+  cellFile: string;
+  briefFile: string;
+  workspace: string;
+  session: string;
+  skills: string;
+  cliLog: string;
+  handoffFile: string;
+  resultFile: string;
+  /** Scratch copy of the workspace that grading builds and serves. */
+  gradeDir: string;
+}
+
+export function cellPaths(workRoot: string, cellId: string): CellPaths {
+  const root = join(workRoot, cellId);
+  return {
+    root,
+    cellFile: join(root, "cell.json"),
+    briefFile: join(root, "brief.md"),
+    workspace: join(root, "workspace"),
+    session: join(root, "session"),
+    skills: join(root, "skills"),
+    cliLog: join(root, "cli.jsonl"),
+    handoffFile: join(root, "handoff.json"),
+    resultFile: join(root, "result.json"),
+    gradeDir: join(root, "grade"),
+  };
+}
+
+export interface CellRunOptions {
+  /** Directory that holds one folder per cell. */
+  workRoot: string;
+  skillsOptions: ResolveSkillsOptions;
+  isolation?: "auto" | "home" | "flags";
+  /** Harness executable overrides (a pinned install, or a stand-in under test). */
+  bins?: Partial<Record<HarnessId, string>>;
+  /** Extra variables for agent sessions. */
+  sessionEnv?: Record<string, string>;
+  graceMs?: number;
+  onEvent?: (ev: LiveRunEvent) => void;
+  /** Keep the grading copy of the workspace (for debugging a grader). */
+  keepGradeDir?: boolean;
+  /** Seams for tests: the default installs real dependencies and runs the real grader. */
+  installDeps?: (workspaceDir: string) => void;
+  evaluate?: typeof evaluateTask;
+}
+
+export interface StagedCell {
+  cell: ExperimentCell;
+  paths: CellPaths;
+  /** The full prompt for the agent. */
+  brief: string;
+  stagedAt: string;
+  /** True when the workspace's own `cf` records invocations without help from the environment. */
+  cliRecorded: boolean;
+  skillBundles: Array<{ id: string; ref: string | null; verified: boolean }>;
+}
+
+interface CellFile {
+  cell: ExperimentCell;
+  stagedAt: string;
+  cliRecorded: boolean;
+  skillBundles: StagedCell["skillBundles"];
+}
+
+function emitter(cell: ExperimentCell, onEvent?: (ev: LiveRunEvent) => void) {
+  return (level: LiveRunEvent["level"], stage: string, message: string) =>
+    onEvent?.({
+      runId: cell.matrixId,
+      kind: "eval",
+      timestamp: new Date().toISOString(),
+      level,
+      stage,
+      targetId: cell.id,
+      message,
+    });
+}
+
+/**
+ * Creates the cell's workspace from the task starter and writes the brief.
+ *
+ * The workspace gets a private copy of its dependencies (an agent that
+ * installs a package must not change what the next cell sees) and its own
+ * `cf` is wrapped so every invocation is recorded and cannot reach a
+ * Cloudflare account, whatever environment the agent runs it from.
+ */
+export function stageCell(cell: ExperimentCell, options: CellRunOptions): StagedCell {
+  const spec = getEvalTaskById(cell.taskId);
+  const mod = getTaskModule(cell.taskId);
+  const harness = getHarnessSpec(cell.harness);
+  if (!spec || !mod) throw new Error(`Unknown eval task: ${cell.taskId}`);
+  if (!harness) throw new Error(`Unknown harness: ${cell.harness}`);
+
+  const paths = cellPaths(options.workRoot, cell.id);
+  if (existsSync(paths.root)) {
+    throw new Error(`Cell ${cell.id} is already staged at ${paths.root}`);
+  }
+  mkdirSync(paths.root, { recursive: true });
+  cpSync(mod.starterDir, paths.workspace, { recursive: true });
+  (options.installDeps ?? ((dir) => ensureWorkspaceDependencies(dir, { privateCopy: true })))(
+    paths.workspace,
+  );
+  const cliRecorded = installRecorderWrapper(paths.workspace, {
+    logFile: paths.cliLog,
+    offline: true,
+  });
+
+  // A harness with its own skills mechanism receives the bundles through its
+  // adapter. One without gets them as files beside the workspace and an index
+  // in the brief.
+  const bundles = resolveSkillsVariant(cell.skills, options.skillsOptions);
+  let brief = buildTaskBrief(spec);
+  if (bundles.length > 0 && harness.skillsDelivery === "context-file") {
+    const installed = bundles.map((bundle) => {
+      const dir = join(paths.skills, bundle.source.id);
+      installSkillsDirectory(bundle, dir);
+      return { bundle, dir };
+    });
+    brief = `${brief}\n${renderSkillsIndex(installed)}`;
+  }
+  writeFileSync(paths.briefFile, brief);
+
+  const staged: StagedCell = {
+    cell,
+    paths,
+    brief,
+    stagedAt: new Date().toISOString(),
+    cliRecorded,
+    skillBundles: bundles.map((b) => ({ id: b.source.id, ref: b.ref, verified: b.verified })),
+  };
+  const file: CellFile = {
+    cell,
+    stagedAt: staged.stagedAt,
+    cliRecorded,
+    skillBundles: staged.skillBundles,
+  };
+  writeFileSync(paths.cellFile, JSON.stringify(file, null, 2));
+  return staged;
+}
+
+/** Reloads a staged cell from its directory. */
+export function loadStagedCell(cellDir: string): StagedCell {
+  const paths = cellPaths(join(cellDir, ".."), basename(cellDir));
+  if (!existsSync(paths.cellFile)) throw new Error(`${cellDir} is not a staged cell (no cell.json)`);
+  const file = JSON.parse(readFileSync(paths.cellFile, "utf8")) as CellFile;
+  return {
+    cell: file.cell,
+    paths,
+    brief: readFileSync(paths.briefFile, "utf8"),
+    stagedAt: file.stagedAt,
+    cliRecorded: file.cliRecorded,
+    skillBundles: file.skillBundles,
+  };
+}
+
+const NOT_SOURCE = new Set(["node_modules", ".cloudflare", "dist", ".git", ".vite", ".wrangler"]);
+
+// Latency is part of the score, so two apps are never graded at the same time
+// in one process, however many agent sessions run concurrently.
+let gradeQueue: Promise<unknown> = Promise.resolve();
+function exclusive<T>(fn: () => Promise<T>): Promise<T> {
+  const run = gradeQueue.then(fn, fn);
+  gradeQueue = run.catch(() => undefined);
+  return run;
+}
+
+export interface GradeInput {
+  agent: AgentTelemetry | null;
+  /** When the agent session began; ties CLI invocations to the session clock. */
+  sessionStartedAt?: string;
+  valid?: boolean;
+  invalidReasons?: string[];
+}
+
+/**
+ * Grades what the agent left in the cell's workspace and writes result.json.
+ *
+ * Grading never touches the workspace. It copies the project's source into a
+ * scratch directory, installs dependencies from its manifest, builds and serves
+ * that. So the result does not depend on build output, local state or installed
+ * packages the agent happened to leave behind, the workspace stays exactly as
+ * the agent left it, and a cell can be graded again at any time.
+ */
+export async function gradeCell(
+  staged: StagedCell,
+  input: GradeInput,
+  options: CellRunOptions,
+): Promise<CellResult> {
+  const { cell, paths } = staged;
+  const emit = emitter(cell, options.onEvent);
+  const evaluate = options.evaluate ?? evaluateTask;
+
+  const result = await exclusive(async (): Promise<EvalTaskResult> => {
+    rmSync(paths.gradeDir, { recursive: true, force: true });
+    cpSync(paths.workspace, paths.gradeDir, {
+      recursive: true,
+      filter: (src) => !NOT_SOURCE.has(basename(src)),
+    });
+    emit("info", "grade", `Grading a clean copy of ${paths.workspace}`);
+    try {
+      return await evaluate(cell.taskId, {
+        runId: cell.matrixId,
+        agent: { provider: "cli", model: cell.model, workspaceOverrideDir: paths.gradeDir },
+        session: {
+          cliLogFile: paths.cliLog,
+          startedAt: input.sessionStartedAt ?? staged.stagedAt,
+          turns: input.agent?.turns,
+          durationMs: input.agent?.wallMs,
+        },
+        onEvent: options.onEvent,
+      });
+    } finally {
+      if (!options.keepGradeDir) rmSync(paths.gradeDir, { recursive: true, force: true });
+    }
+  });
+
+  const cellResult: CellResult = {
+    cell,
+    result: { ...result, id: `${cell.matrixId}:${cell.id}` },
+    agent: input.agent,
+    startedAt: input.sessionStartedAt ?? staged.stagedAt,
+    finishedAt: new Date().toISOString(),
+    ...(input.valid === false
+      ? { valid: false, invalidReasons: input.invalidReasons ?? [] }
+      : { valid: true }),
+    artifactsDir: paths.root,
+  };
+  writeFileSync(paths.resultFile, JSON.stringify(cellResult, null, 2));
+  return cellResult;
+}
+
+/** Why a session's result must not count for its variant, if any reason exists. */
+export function sessionInvalidReasons(session: HarnessSessionResult): string[] {
+  const reasons = [...session.audit.problems];
+  if (!session.audit.audited) {
+    reasons.push("The session reported no start event, so its skills arm could not be verified.");
+  }
+  // A session that never reached the model says nothing about the model.
+  if (session.telemetry.exit === "error" && session.telemetry.turns === 0) {
+    reasons.push(
+      `The session produced no model turn (${session.telemetry.errorMessage ?? "no error message"}).`,
+    );
+  }
+  return reasons;
+}
+
+/** Grades a handoff cell once its driver has written `handoff.json` (or passes the report directly). */
+export async function gradeHandoffCell(
+  cellDir: string,
+  options: CellRunOptions,
+  report?: HandoffReport,
+): Promise<CellResult> {
+  const staged = loadStagedCell(cellDir);
+  let handoff = report;
+  if (!handoff) {
+    if (!existsSync(staged.paths.handoffFile)) {
+      throw new Error(
+        `${staged.paths.handoffFile} is missing: the driver must report at least { "wallMs": <n> }.`,
+      );
+    }
+    handoff = JSON.parse(readFileSync(staged.paths.handoffFile, "utf8")) as HandoffReport;
+  } else {
+    writeFileSync(staged.paths.handoffFile, JSON.stringify(handoff, null, 2));
+  }
+  if (!(handoff.wallMs >= 0)) throw new Error("The handoff report needs a wallMs.");
+  const agent = telemetryFromHandoff(handoff, resolveModel(staged.cell.model).pricing);
+  return gradeCell(staged, { agent }, options);
+}
+
+function vendorProvider(model: string): AgentProvider {
+  const vendor = resolveModel(model).vendor;
+  return vendor === "anthropic" || vendor === "openai" || vendor === "google"
+    ? vendor
+    : "openrouter";
+}
+
+export type CellOutcome =
+  | { kind: "graded"; result: CellResult }
+  /** A handoff cell: staged and waiting for its driver. */
+  | { kind: "staged"; staged: StagedCell };
+
+/**
+ * Runs one cell as far as this process can take it: reference and CLI cells
+ * end graded, handoff cells end staged.
+ *
+ * Throws only for infrastructure failures (harness not installed, staging
+ * failed). An agent that crashes, times out or builds nothing is a graded
+ * result, not an error.
+ */
+export async function runCell(cell: ExperimentCell, options: CellRunOptions): Promise<CellOutcome> {
+  const harness = getHarnessSpec(cell.harness);
+  if (!harness) throw new Error(`Unknown harness: ${cell.harness}`);
+  const emit = emitter(cell, options.onEvent);
+  const evaluate = options.evaluate ?? evaluateTask;
+  const paths = cellPaths(options.workRoot, cell.id);
+
+  if (harness.kind === "reference" || harness.kind === "api-loop") {
+    const startedAt = new Date().toISOString();
+    const result = await exclusive(() =>
+      evaluate(cell.taskId, {
+        runId: cell.matrixId,
+        agent:
+          harness.kind === "reference"
+            ? { provider: "reference", model: cell.model }
+            : {
+                provider: vendorProvider(cell.model),
+                model: cell.model,
+                timeoutMs: cell.budget.maxWallMs,
+                maxTurns: cell.budget.maxTurns,
+              },
+        onEvent: options.onEvent,
+      }),
+    );
+    const agent: AgentTelemetry | null =
+      harness.kind === "reference"
+        ? null
+        : {
+            exit: result.status === "error" ? "error" : "completed",
+            wallMs: result.agentDurationMs ?? 0,
+            turns: result.agentTurns ?? 0,
+            toolCalls: 0,
+            toolCallsByName: {},
+            tokens: null,
+            costUsd: null,
+            costSource: "none",
+            skillsInvoked: [],
+            errorMessage: result.errorMessage,
+          };
+    const cellResult: CellResult = {
+      cell,
+      result: { ...result, id: `${cell.matrixId}:${cell.id}` },
+      agent,
+      startedAt,
+      finishedAt: new Date().toISOString(),
+      valid: true,
+      artifactsDir: paths.root,
+    };
+    mkdirSync(paths.root, { recursive: true });
+    writeFileSync(paths.resultFile, JSON.stringify(cellResult, null, 2));
+    return { kind: "graded", result: cellResult };
+  }
+
+  emit("info", "stage", `Staging ${cell.id}`);
+  const staged = stageCell(cell, options);
+  if (harness.kind === "handoff") return { kind: "staged", staged };
+
+  const sessionStartedAt = new Date().toISOString();
+  emit("info", "agent", `Running ${cell.harness} (${cell.model}, skills=${cell.skills})`);
+  const session = await runHarnessSession({
+    harness: cell.harness,
+    model: cell.model,
+    skills: cell.skills,
+    workspaceDir: paths.workspace,
+    sessionDir: paths.session,
+    prompt: staged.brief,
+    budget: cell.budget,
+    env: {
+      ...recorderEnv({ logFile: paths.cliLog, offline: true }),
+      ...(options.sessionEnv ?? {}),
+    },
+    skillsOptions: options.skillsOptions,
+    isolation: options.isolation,
+    bin: options.bins?.[cell.harness],
+    graceMs: options.graceMs,
+  });
+  for (const w of session.warnings) emit("warn", "agent", w);
+  emit(
+    session.telemetry.exit === "completed" ? "info" : "warn",
+    "agent",
+    `Session ${session.telemetry.exit}: ${session.telemetry.turns} turns, ${Math.round(session.telemetry.wallMs / 1000)}s`,
+  );
+
+  const invalidReasons = sessionInvalidReasons(session);
+  const result = await gradeCell(
+    staged,
+    {
+      agent: session.telemetry,
+      sessionStartedAt,
+      valid: invalidReasons.length === 0,
+      invalidReasons,
+    },
+    options,
+  );
+  return { kind: "graded", result };
+}
+
+export interface MatrixRunOptions extends CellRunOptions {
+  /** Agent sessions to run at once. Grading is always one at a time. */
+  concurrency?: number;
+  /** Stop starting new cells after this many have been graded in this invocation. */
+  limit?: number;
+  onCell?: (outcome: CellOutcome | { kind: "failed"; cell: ExperimentCell; error: string }) => void;
+}
+
+export interface MatrixRunSummary {
+  results: CellResult[];
+  /** Handoff cells waiting for a driver. */
+  staged: StagedCell[];
+  /** Cells that could not be run. They are not results and are retried on the next run. */
+  failed: Array<{ cell: ExperimentCell; error: string }>;
+  /** Cells whose result already existed. */
+  resumed: number;
+  /** Cells not started because of `limit`. */
+  remaining: number;
+}
+
+/**
+ * Runs a plan's cells in plan order (the plan is already block-randomized).
+ *
+ * Resumable: a cell with a result.json is reused, a staged handoff cell is left
+ * for its driver, and a half-run CLI cell is discarded and run again.
+ */
+export async function runMatrix(
+  cells: ExperimentCell[],
+  options: MatrixRunOptions,
+): Promise<MatrixRunSummary> {
+  const summary: MatrixRunSummary = { results: [], staged: [], failed: [], resumed: 0, remaining: 0 };
+  const todo: ExperimentCell[] = [];
+
+  for (const cell of cells) {
+    const paths = cellPaths(options.workRoot, cell.id);
+    if (existsSync(paths.resultFile)) {
+      summary.results.push(JSON.parse(readFileSync(paths.resultFile, "utf8")) as CellResult);
+      summary.resumed++;
+      continue;
+    }
+    if (existsSync(paths.root)) {
+      if (getHarnessSpec(cell.harness)?.kind === "handoff" && existsSync(paths.cellFile)) {
+        summary.staged.push(loadStagedCell(paths.root));
+        continue;
+      }
+      rmSync(paths.root, { recursive: true, force: true });
+    }
+    todo.push(cell);
+  }
+
+  const limit = options.limit ?? Number.POSITIVE_INFINITY;
+  let started = 0;
+  let next = 0;
+  const worker = async () => {
+    while (next < todo.length && started < limit) {
+      const cell = todo[next++];
+      started++;
+      try {
+        const outcome = await runCell(cell, options);
+        if (outcome.kind === "graded") summary.results.push(outcome.result);
+        else summary.staged.push(outcome.staged);
+        options.onCell?.(outcome);
+      } catch (err) {
+        const error = err instanceof Error ? err.message : String(err);
+        summary.failed.push({ cell, error });
+        options.onCell?.({ kind: "failed", cell, error });
+      }
+    }
+  };
+  const width = Math.max(1, Math.floor(options.concurrency ?? 1));
+  await Promise.all(Array.from({ length: Math.min(width, Math.max(1, todo.length)) }, worker));
+  summary.remaining = todo.length - started;
+  return summary;
+}
+
+/** Reads every graded cell under a work root, in directory order. */
+export function collectCellResults(workRoot: string): CellResult[] {
+  if (!existsSync(workRoot)) return [];
+  const results: CellResult[] = [];
+  for (const name of readdirSync(workRoot).sort()) {
+    const file = join(workRoot, name, "result.json");
+    if (existsSync(file)) results.push(JSON.parse(readFileSync(file, "utf8")) as CellResult);
+  }
+  return results;
+}
