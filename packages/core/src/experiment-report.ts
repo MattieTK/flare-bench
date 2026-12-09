@@ -68,10 +68,39 @@ export interface VariantSummary {
   agentCostPerPassUsd: number | null;
   /** Mean projected app cost ($/1M ops) over passing cells only. */
   meanAppCostPer1M: number | null;
+  /** Cells whose projected bill was compared with the reference's. */
+  costedCells: number;
+  /** Passes whose bill is within `COST_BUDGET_RATIO` of the reference's. */
+  passesWithinBudget: number;
+  /** `passesWithinBudget` over `costedCells`; null when no cell was costed. */
+  budgetPassRate: number | null;
+  /** Median bill as a multiple of the reference's, over passing cells that were costed. */
+  medianCostRatio: number | null;
 }
 
 function isPass(r: CellResult): boolean {
   return r.result.status === "passed";
+}
+
+/**
+ * A pass is within budget when the app's projected bill is at most this
+ * multiple of the reference solution's. Building something that works and
+ * building something affordable are different outcomes, and the second is
+ * what separates sessions once the first is common: in the second pilot all
+ * four sessions passed every check with bills 2.3 to 2.9 times the
+ * reference, which moved the composite score by about three points.
+ */
+export const COST_BUDGET_RATIO = 1.5;
+
+function costRatioOf(r: CellResult): number | null {
+  const ratio = r.result.efficiency?.costRatio;
+  return typeof ratio === "number" && Number.isFinite(ratio) ? ratio : null;
+}
+
+/** Whether a cell passed and its bill is within the budget. False when the bill was not compared. */
+export function isPassWithinBudget(r: CellResult, budget = COST_BUDGET_RATIO): boolean {
+  const ratio = costRatioOf(r);
+  return isPass(r) && ratio !== null && ratio <= budget;
 }
 
 function groupBy<T>(items: T[], key: (item: T) => string): Map<string, T[]> {
@@ -113,6 +142,9 @@ export function summarizeVariants(results: CellResult[]): VariantSummary[] {
     // Cost per pass is only meaningful when every agent cell reported a cost;
     // otherwise the numerator silently omits spend.
     const costComplete = agents.length > 0 && costs.length === agents.length;
+    const costed = group.filter((r) => costRatioOf(r) !== null);
+    const withinBudget = costed.filter((r) => isPassWithinBudget(r)).length;
+    const passingRatios = costed.filter(isPass).map((r) => costRatioOf(r) as number);
 
     rows.push({
       key,
@@ -150,6 +182,10 @@ export function summarizeVariants(results: CellResult[]): VariantSummary[] {
           .filter(isPass)
           .map((r) => r.result.resources.estimatedCostPer1MOpsUsd),
       ),
+      costedCells: costed.length,
+      passesWithinBudget: withinBudget,
+      budgetPassRate: costed.length > 0 ? withinBudget / costed.length : null,
+      medianCostRatio: passingRatios.length > 0 ? median(passingRatios) : null,
     });
   }
   return rows.sort(
@@ -187,6 +223,10 @@ export interface AxisComparison {
   wallMsDelta: number | null;
   tokensDelta: number | null;
   agentCostDelta: number | null;
+  /** Change in the app's bill as a multiple of the reference's, over pairs costed on both sides. */
+  costRatioDelta: number | null;
+  /** Change in the share of cells that pass within the cost budget. */
+  budgetPassRateDelta: number | null;
   perPair: PairedTaskDelta[];
 }
 
@@ -196,6 +236,8 @@ interface PairSide {
   wallMs: number | null;
   tokens: number | null;
   costUsd: number | null;
+  costRatio: number | null;
+  budgetPassRate: number | null;
 }
 
 function summarizeSide(cells: CellResult[]): PairSide {
@@ -212,6 +254,10 @@ function summarizeSide(cells: CellResult[]): PairSide {
     costUsd: meanOrNull(
       agents.flatMap((a) => (a.costUsd !== null ? [a.costUsd] : [])),
     ),
+    costRatio: meanOrNull(cells.flatMap((r) => (costRatioOf(r) !== null ? [costRatioOf(r) as number] : []))),
+    budgetPassRate: cells.some((r) => costRatioOf(r) !== null)
+      ? cells.filter((r) => isPassWithinBudget(r)).length / cells.filter((r) => costRatioOf(r) !== null).length
+      : null,
   };
 }
 
@@ -296,6 +342,8 @@ export function compareAxis(
     wallMsDelta: meanDelta(paired, (s) => s.wallMs),
     tokensDelta: meanDelta(paired, (s) => s.tokens),
     agentCostDelta: meanDelta(paired, (s) => s.costUsd),
+    costRatioDelta: meanDelta(paired, (s) => s.costRatio),
+    budgetPassRateDelta: meanDelta(paired, (s) => s.budgetPassRate),
     perPair: paired.map((p) => ({
       taskId: p.taskId,
       context: p.context,
@@ -324,12 +372,12 @@ export function renderExperimentReport(
 ): string {
   const lines: string[] = [];
   lines.push(
-    "| Harness | Model | Skills | Cells | Pass rate (95% CI) | pass@1 | pass@k | Score (95% CI) | Wall | Turns | Agent $/cell | Agent $/pass | App $/1M |",
-    "|---|---|---|---:|---|---:|---:|---|---:|---:|---:|---:|---:|",
+    `| Harness | Model | Skills | Cells | Pass rate (95% CI) | Pass within ${COST_BUDGET_RATIO}× bill | Bill vs reference | pass@1 | pass@k | Score (95% CI) | Wall | Turns | Agent $/cell | Agent $/pass | App $/1M |`,
+    "|---|---|---|---:|---|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|",
   );
   for (const v of summarizeVariants(results)) {
     lines.push(
-      `| ${v.harness} | ${v.model} | ${v.skills} | ${v.cells} | ${pct(v.passRate)} (${pct(v.passRateInterval.low)}–${pct(v.passRateInterval.high)}) | ${pct(v.passAt1)} | ${pct(v.passAtK)} (k=${v.k}) | ${num(v.meanScore)} (${num(v.meanScoreInterval.low)}–${num(v.meanScoreInterval.high)}) | ${minutes(v.medianWallMs)} | ${num(v.meanTurns, 0)} | ${usd(v.meanAgentCostUsd)} | ${usd(v.agentCostPerPassUsd)} | ${usd(v.meanAppCostPer1M)} |`,
+      `| ${v.harness} | ${v.model} | ${v.skills} | ${v.cells} | ${pct(v.passRate)} (${pct(v.passRateInterval.low)}–${pct(v.passRateInterval.high)}) | ${v.budgetPassRate === null ? "—" : `${pct(v.budgetPassRate)} (${v.passesWithinBudget}/${v.costedCells})`} | ${v.medianCostRatio === null ? "—" : `${v.medianCostRatio.toFixed(2)}×`} | ${pct(v.passAt1)} | ${pct(v.passAtK)} (k=${v.k}) | ${num(v.meanScore)} (${num(v.meanScoreInterval.low)}–${num(v.meanScoreInterval.high)}) | ${minutes(v.medianWallMs)} | ${num(v.meanTurns, 0)} | ${usd(v.meanAgentCostUsd)} | ${usd(v.agentCostPerPassUsd)} | ${usd(v.meanAppCostPer1M)} |`,
     );
   }
 
@@ -340,7 +388,7 @@ export function renderExperimentReport(
       "",
       c.pairs === 0
         ? "No task was run under both values, so there is nothing to pair."
-        : `Across ${c.pairs} paired task/variant combinations: pass rate ${signed(c.passRateDelta * 100, 0)} pts, score ${signed(c.scoreDelta)} (95% CI ${signed(c.scoreDeltaInterval.low)} to ${signed(c.scoreDeltaInterval.high)}, sign test p=${c.pValue.toFixed(3)}), wall ${signed(c.wallMsDelta === null ? null : c.wallMsDelta / 60000)}m, tokens ${signed(c.tokensDelta, 0)}, agent cost ${signed(c.agentCostDelta, 2)} USD.`,
+        : `Across ${c.pairs} paired task/variant combinations: pass rate ${signed(c.passRateDelta * 100, 0)} pts, score ${signed(c.scoreDelta)} (95% CI ${signed(c.scoreDeltaInterval.low)} to ${signed(c.scoreDeltaInterval.high)}, sign test p=${c.pValue.toFixed(3)}), wall ${signed(c.wallMsDelta === null ? null : c.wallMsDelta / 60000)}m, tokens ${signed(c.tokensDelta, 0)}, agent cost ${signed(c.agentCostDelta, 2)} USD, app bill ${signed(c.costRatioDelta, 2)}× reference, passes within budget ${signed(c.budgetPassRateDelta === null ? null : c.budgetPassRateDelta * 100, 0)} pts.`,
     );
     if (c.gained.length) lines.push("", `Newly passing: ${c.gained.join(", ")}`);
     if (c.lost.length) lines.push("", `No longer passing: ${c.lost.join(", ")}`);

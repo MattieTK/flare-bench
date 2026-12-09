@@ -313,3 +313,30 @@ process.exit(Number(process.argv[2] ?? 0));
     expect(calls[1]).toMatchObject({ id: "b", exitCode: 0, nested: true });
   });
 });
+
+describe("dev servers that are stopped", () => {
+  it("counts a server that ran and was stopped as having recovered from an earlier failure", () => {
+    const report = analyzeCliUsage([
+      inv("dev --port 18793", 1, { stderrTail: "Port 18793 is already in use" }),
+      inv("dev --port 27461", 137, { durationMs: 29_000 }),
+    ]);
+    expect(report.unrecovered).toEqual([]);
+    const dev = report.commands.find((c) => c.command === "dev");
+    expect(dev).toMatchObject({ calls: 2, failures: 1, attemptsBeforeSuccess: 1 });
+  });
+
+  it("still reports a server that only ever failed or died at once", () => {
+    const report = analyzeCliUsage([
+      inv("dev --port 18793", 1, { stderrTail: "Port 18793 is already in use" }),
+      inv("dev --port 18793", 143, { durationMs: 400 }),
+    ]);
+    expect(report.unrecovered).toEqual(["cf dev"]);
+  });
+
+  it("does not turn a stopped server into a failure on its own", () => {
+    const report = analyzeCliUsage([inv("build", 0), inv("dev", 137, { durationMs: 52_000 })]);
+    expect(report.actionFailures).toBe(0);
+    expect(report.unrecovered).toEqual([]);
+  });
+});
+
