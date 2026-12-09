@@ -16,3 +16,4 @@ export * from "./sandbox-env.ts";
 export * from "./usage-spans.ts";
 export * from "./efficiency-score.ts";
 export * from "./reference-baselines.ts";
+export * from "./built-config.ts";

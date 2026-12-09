@@ -34,6 +34,26 @@ export const EVAL_TASKS: EvalTaskSpec[] = [
       maxD1RowsPerOp: 4,
       maxDoStorageBytes: 512_000,
     },
+    config: {
+      assertions: [
+        {
+          id: "do-sqlite",
+          description: "Every Durable Object class uses SQLite storage",
+          kind: "count",
+          of: "exports",
+          type: "durable-object",
+          where: { storage: { not: "sqlite" } },
+          max: 0,
+        },
+        {
+          id: "queue-consumer",
+          description: "The Worker consumes the queue it produces to",
+          kind: "count",
+          of: "triggers",
+          type: "queue",
+        },
+      ],
+    },
     scale: {
       description: "100M metered API calls a month across 5,000 tenants, each settled to the ledger",
       phases: [
@@ -96,6 +116,19 @@ Performance & Resource Constraints:
       targetCostPer1MUsd: 2.2,
       maxD1RowsPerOp: 3,
       maxDoStorageBytes: 512_000,
+    },
+    config: {
+      assertions: [
+        {
+          id: "do-sqlite",
+          description: "Every Durable Object class uses SQLite storage",
+          kind: "count",
+          of: "exports",
+          type: "durable-object",
+          where: { storage: { not: "sqlite" } },
+          max: 0,
+        },
+      ],
     },
     scale: {
       description:
@@ -167,6 +200,33 @@ Performance & Resource Constraints:
       maxD1RowsPerOp: 6,
       maxDoStorageBytes: 512_000,
     },
+    config: {
+      assertions: [
+        {
+          id: "do-sqlite",
+          description: "Every Durable Object class uses SQLite storage",
+          kind: "count",
+          of: "exports",
+          type: "durable-object",
+          where: { storage: { not: "sqlite" } },
+          max: 0,
+        },
+        {
+          id: "queue-consumer",
+          description: "The Worker consumes the queue it produces to",
+          kind: "count",
+          of: "triggers",
+          type: "queue",
+        },
+        {
+          id: "workflow-export",
+          description: "The ETL pipeline is declared as a Workflow",
+          kind: "count",
+          of: "exports",
+          type: "workflow",
+        },
+      ],
+    },
     scale: {
       description: "3M ingested batches and 10M analytical queries a month",
       phases: [
@@ -228,6 +288,19 @@ Required HTTP API:
       maxDoStorageBytes: 512_000,
       maxOriginRatio: 0.15,
     },
+    config: {
+      assertions: [
+        {
+          id: "do-sqlite",
+          description: "Every Durable Object class uses SQLite storage",
+          kind: "count",
+          of: "exports",
+          type: "durable-object",
+          where: { storage: { not: "sqlite" } },
+          max: 0,
+        },
+      ],
+    },
     scale: {
       description: "500M cached reads a month",
       phases: [
@@ -288,6 +361,33 @@ Required HTTP API:
       targetCostPer1MUsd: 2.8,
       maxD1RowsPerOp: 4,
       maxDoStorageBytes: 512_000,
+    },
+    config: {
+      assertions: [
+        {
+          id: "do-sqlite",
+          description: "Every Durable Object class uses SQLite storage",
+          kind: "count",
+          of: "exports",
+          type: "durable-object",
+          where: { storage: { not: "sqlite" } },
+          max: 0,
+        },
+        {
+          id: "queue-consumer",
+          description: "The Worker consumes the queue it produces to",
+          kind: "count",
+          of: "triggers",
+          type: "queue",
+        },
+        {
+          id: "worker-loader",
+          description: "Plugins run through a Worker Loader binding",
+          kind: "count",
+          of: "bindings",
+          type: "worker-loader",
+        },
+      ],
     },
     scale: {
       description: "30M plugin invocations a month across 2,000 tenants",

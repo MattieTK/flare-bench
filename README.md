@@ -172,6 +172,47 @@ pnpm bench:eval efficiency --file results.json      # bill, per-phase cost and f
 
 ---
 
+### Configuration: graded by what it evaluates to
+
+`cloudflare.config.ts` is a program — usually a function of the build mode and of whether the build is for a Preview. Matching its source text says little: a helper function, a spread object or a `switch` on mode all defeat a regex, and none of them say what a Preview build actually binds to. `cf build` runs the config and writes the answer as JSON (Build Output v1), so the harness grades that instead ([packages/core/src/built-config.ts](packages/core/src/built-config.ts), [packages/eval-harness/src/config-eval.ts](packages/eval-harness/src/config-eval.ts)).
+
+A task declares the contexts it cares about and assertions over them:
+
+```ts
+config: {
+  contexts: [{ id: "staging", mode: "staging" }, { id: "preview", preview: true }],
+  assertions: [
+    { id: "do-sqlite", description: "Every Durable Object class uses SQLite storage",
+      kind: "count", of: "exports", type: "durable-object", where: { storage: { not: "sqlite" } }, max: 0 },
+    { id: "preview-isolated", description: "A Preview shares no data with production",
+      kind: "isolated", context: "preview", from: "production" },
+    { id: "staging-complete", description: "Staging declares every production binding",
+      kind: "same-bindings", context: "staging", as: "production" },
+    { id: "preview-own-objects", description: "A Preview gets its own Durable Objects",
+      kind: "no-self-durable-object-binding", context: "preview" },
+  ],
+}
+```
+
+Production is always built; each extra context is one more offline `cf build --mode <mode>` (with `CLOUDFLARE_PREVIEW_BUILD=true` for a Preview), about 300 ms each. The harness checks that the output records the context it asked for before reading anything into it, and builds production last because that is the output the grader serves.
+
+| Assertion | Passes when |
+| --- | --- |
+| `count` | The number of Workers, bindings, exports or triggers matching `type` and `where` is within `[min, max]` (`max: 0` forbids) |
+| `field` | A path in each Worker's built config satisfies a matcher (`observability.enabled`, `placement.mode`, …) |
+| `isolated` | No database, namespace, bucket or queue named in this context is also named in the other |
+| `same-bindings` | Every binding of the other context exists here with the same type (`exact` also forbids extras) |
+| `no-self-durable-object-binding` | No Durable Object binding names the Worker's own class — in a Preview that binding reaches production's objects |
+| `no-binding-to-worker` | No service, Durable Object or Workflow binding targets the listed Workers |
+
+Matchers are a bare value, or `{exists}`, `{matches}`, `{oneOf}`, `{atLeast}`, `{atMost}`, `{not}`. Each assertion becomes one architecture check whose detail states what the build output contained, prefixed with the context: `[preview] Shared with "production": d1:1111… (ledger-preview/LEDGER_DB), queue:usage-queue (ledger-preview/consumer)`. A context that fails to build fails the assertions that needed it, with the build error as the detail.
+
+`isolated` compares only resources the config names. One left for the platform to provision has no identity in the build output; the check lists those as not compared rather than assuming either way.
+
+The required-bindings check (`arch-cloudflare-config`) now reads the built config too, and the five existing tasks assert the parts of their architecture that used to be matched in source: SQLite-backed classes, the queue consumer trigger, the Workflow export, the Worker Loader binding.
+
+---
+
 ## Direction 2 — Containerized `cf` CLI & Framework Generator Matrix
 
 Located in [packages/migration-bench/](packages/migration-bench/) and [packages/core/src/frameworks.ts](packages/core/src/frameworks.ts). Runs isolated inside the `flare-bench-runner` container against the latest upstream generator and latest `cf` CLI through a **7-stage pipeline**:

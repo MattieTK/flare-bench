@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { hostSandboxEnv } from "./sandbox.ts";
 import type { CheckResult, EvalTaskSpec } from "@flare-bench/core";
+import { buildExtraContexts, checkTaskConfig, readBuiltConfig } from "./config-eval.ts";
 import {
   analyzeBuildOutput,
   resolveCfBin,
@@ -56,13 +57,37 @@ export async function auditTaskArchitecture(
   const hasCfg = existsSync(cfgPath);
   const cfgText = hasCfg ? readFileSync(cfgPath, "utf8") : "";
 
-  const missingBindings = spec.requiredBindings.filter(
-    (b) => !new RegExp(`\\b${b}\\b`).test(cfgText),
-  );
-  const missingExports = spec.requiredExports.filter(
-    (e) => !new RegExp(`\\b${e}\\b`).test(cfgText),
-  );
+  // Contexts other than production are built first: each build replaces the
+  // project's Build Output, and the production one below is what gets served.
+  const extraBuilds = buildExtraContexts(projectDir, spec.config, cfBin, env);
 
+  // cf build
+  const tBuild = Date.now();
+  const buildProc = spawnSync(cfBin, ["build"], {
+    cwd: projectDir,
+    encoding: "utf8",
+    env,
+    timeout: 120_000,
+  });
+  const buildOut = analyzeBuildOutput(projectDir);
+  const built = buildProc.status === 0 ? readBuiltConfig(projectDir) : null;
+
+  // Required bindings and exports are read from what the config evaluated to.
+  // Only when there is no build to read does this fall back to the config's
+  // source text, so a project that does not build still gets a signal.
+  const declaredBindings = built
+    ? new Set(built.workers.flatMap((w) => w.bindings.map((b) => b.name)))
+    : null;
+  const declaredExports = built
+    ? new Set(built.workers.flatMap((w) => w.exports.map((e) => e.name)))
+    : null;
+  const inText = (name: string) => new RegExp(`\\b${name}\\b`).test(cfgText);
+  const missingBindings = spec.requiredBindings.filter((b) =>
+    declaredBindings ? !declaredBindings.has(b) : !inText(b),
+  );
+  const missingExports = spec.requiredExports.filter((e) =>
+    declaredExports ? !declaredExports.has(e) : !inText(e),
+  );
   checks.push({
     id: "arch-cloudflare-config",
     name: "cloudflare.config.ts declares required bindings & exports",
@@ -73,19 +98,13 @@ export async function auditTaskArchitecture(
     detail: !hasCfg
       ? "Missing cloudflare.config.ts"
       : missingBindings.length || missingExports.length
-        ? `Missing bindings=[${missingBindings.join(", ")}] exports=[${missingExports.join(", ")}]`
-        : "All required bindings and exports declared",
+        ? `Missing bindings=[${missingBindings.join(", ")}] exports=[${missingExports.join(", ")}]${built ? "" : " (read from source: the project did not build)"}`
+        : built
+          ? "All required bindings and exports present in the built config"
+          : "Named in the config source (not verified: the project did not build)",
   });
+  if (spec.config) checks.push(...checkTaskConfig(spec.config, built, extraBuilds));
 
-  // 2. cf build
-  const tBuild = Date.now();
-  const buildProc = spawnSync(cfBin, ["build"], {
-    cwd: projectDir,
-    encoding: "utf8",
-    env,
-    timeout: 120_000,
-  });
-  const buildOut = analyzeBuildOutput(projectDir);
   checks.push({
     id: "arch-cf-build",
     name: "cf build succeeds with valid Build Output Specification v1",
