@@ -3,6 +3,8 @@ import {
   attributeSpansToPhases,
   auditPeakThroughput,
   auditPlatformLimits,
+  hasLargeGap,
+  incompleteNote,
   emptyCounters,
   findCeilingInvocations,
   measureBackground,
@@ -346,6 +348,14 @@ export async function collectUsage(
   if (spans.length === 0) {
     warnings.push("The runtime recorded no spans; usage could not be measured.");
   }
+  // Counted from what the runtime recorded: the limits are on calls, and a call that was made was recorded
+  // unless the invocation that made it was too large for the record, which leaves spans with no parent.
+  const limits = auditPlatformLimits(recorded, { workflowServices });
+  if (hasLargeGap(limits)) {
+    warnings.push(
+      `The runtime's record has a gap: ${incompleteNote(limits)}. An invocation that makes thousands of calls a batch at a time is recorded only in part, so platform-limits cannot show that it stayed inside the limits.`,
+    );
+  }
   const unmapped = Object.entries(whole.unmapped);
   if (unmapped.length > 0) {
     warnings.push(
@@ -364,8 +374,7 @@ export async function collectUsage(
     spans: recorded.length,
     ...(whole.inferredRequests > 0 ? { inferredRequests: whole.inferredRequests } : {}),
     ...(ceiling.invocations > 0 || ceiling.warnings.length > 0 ? { ceiling } : {}),
-    // Counted from what the runtime recorded: the limits are on calls, and a call that was made was recorded.
-    limits: auditPlatformLimits(recorded, { workflowServices }),
+    limits,
     ...(peaks.windows.length > 0
       ? { peaks: auditPeakThroughput(recorded, peaks.windows, { ...peaks.options, workflowServices }) }
       : {}),

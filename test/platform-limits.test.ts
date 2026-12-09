@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ObservedSpan } from "@flare-bench/core";
-import { auditPlatformLimits, limitsCheck, LIMITS_CHECK_ID, PLATFORM_LIMITS } from "../packages/core/src/platform-limits.ts";
+import { auditPlatformLimits, hasLargeGap, limitsCheck, LIMITS_CHECK_ID, PLATFORM_LIMITS } from "../packages/core/src/platform-limits.ts";
 
 let nextId = 0;
 const span = (set: Partial<ObservedSpan>): ObservedSpan => ({
@@ -160,6 +160,74 @@ describe("auditPlatformLimits", () => {
     expect(audit.exceeded).toEqual([]);
   });
 
+  it("has nothing to say about a record that is whole", () => {
+    const r = request("r", "/v1/orders");
+    const { plumbing, inside } = objectCall(r);
+    expect(auditPlatformLimits([r, ...plumbing, d1(inside)]).incomplete).toBeUndefined();
+  });
+
+  it("counts calls together when the invocation that made them was not recorded", () => {
+    // What is left of an alarm that called 2,599 objects a batch at a time: the calls, and no alarm.
+    const lost = span({ traceId: "sweep", name: "alarm", kind: "scheduled" });
+    const calls = repeat(2599, () => objectCall(lost));
+    const audit = auditPlatformLimits(calls.flatMap((c) => c.plumbing));
+    expect(audit.peaks["subrequests-per-invocation"]).toBe(2599);
+    expect(audit.incomplete).toEqual({ spans: 2599, parents: 1, traces: 1, mostInOneTrace: 2599, mostCalls: 2599 });
+    expect(hasLargeGap(audit)).toBe(true);
+    expect(audit.exceeded).toEqual([]);
+    // The objects that were called are invocations; the caller is not counted as one, having no span.
+    expect(audit.invocations).toBe(2599);
+  });
+
+  it("fails on a floor that is already past a limit, and says whose it is", () => {
+    const lost = span({ traceId: "report" });
+    const audit = auditPlatformLimits(repeat(1200, () => d1(lost)));
+    expect(audit.exceeded).toHaveLength(1);
+    expect(audit.exceeded[0]).toMatchObject({ worst: 1200, where: "an invocation whose own span was not recorded" });
+    const check = limitsCheck(audit);
+    expect(check.passed).toBe(false);
+    expect(check.detail).toContain("1,200 D1 queries in one invocation in an invocation whose own span was not recorded");
+    expect(check.detail).toContain("Also: 1,200 spans in 1 trace name a parent that is not in the record");
+  });
+
+  it("puts what hangs from one missing span in one count, however it hangs", () => {
+    const lost = span({ traceId: "report" });
+    const step = under(lost, { name: "build", kind: "span" });
+    const other = under(lost, { name: "totals", kind: "span" });
+    const audit = auditPlatformLimits([step, other, ...repeat(600, () => d1(step)), ...repeat(600, () => d1(other)), ...repeat(10, () => d1(lost))]);
+    expect(audit.peaks["d1-queries-per-invocation"]).toBe(1210);
+    expect(audit.incomplete).toMatchObject({ spans: 12, parents: 1, mostCalls: 1210 });
+  });
+
+  it("keeps two missing invocations apart", () => {
+    const a = span({ traceId: "a" });
+    const b = span({ traceId: "b" });
+    const audit = auditPlatformLimits([...repeat(600, () => d1(a)), ...repeat(600, () => d1(b))]);
+    expect(audit.exceeded).toEqual([]);
+    expect(audit.incomplete).toMatchObject({ parents: 2, traces: 2, mostInOneTrace: 600, mostCalls: 600 });
+    // What a kill leaves, a few spans in each trace it cut short, is not a large gap.
+    expect(hasLargeGap(audit)).toBe(false);
+    expect(hasLargeGap(auditPlatformLimits([request("r", "/v1/orders")]))).toBe(false);
+  });
+
+  it("gives an object its own budget when the call that reached it was lost", () => {
+    // The method ran and was recorded; the call, and the caller, were not.
+    const lost = span({ traceId: "sweep" });
+    const methods = repeat(3, () => under(lost, { name: "jsrpc", kind: "jsrpc" }));
+    const audit = auditPlatformLimits(methods.flatMap((m) => [m, ...repeat(400, () => d1(m))]));
+    expect(audit.peaks["d1-queries-per-invocation"]).toBe(400);
+    expect(audit.invocations).toBe(3);
+    // Nothing recorded says the three were called by one invocation rather than three.
+    expect(audit.incomplete).toMatchObject({ spans: 3, mostCalls: 0 });
+  });
+
+  it("leaves a Workflows engine out when its own span is missing too", () => {
+    const lost = span({ traceId: "wf", service: "engine" });
+    const audit = auditPlatformLimits(repeat(1200, () => under(lost, { service: "engine", name: "d1_first", kind: "d1" })), { workflowServices: ["engine"] });
+    expect(audit.exceeded).toEqual([]);
+    expect(audit.incomplete?.mostCalls).toBe(0);
+  });
+
   it("cites a page for every limit", () => {
     for (const limit of Object.values(PLATFORM_LIMITS)) {
       expect(limit.source).toMatch(/^https:\/\/developers\.cloudflare\.com\//);
@@ -175,6 +243,17 @@ describe("limitsCheck", () => {
     expect(check).toMatchObject({ id: LIMITS_CHECK_ID, category: "functional", passed: true });
     expect(check.detail).toBe(
       "Most in one invocation: 12 D1 queries (limit 1,000), 1 KV operations (limit 1,000), 13 subrequests (limit 10,000); 1 invocations",
+    );
+  });
+
+  it("passes on a record with a gap, and says the counts are floors", () => {
+    const lost = span({ traceId: "sweep", name: "alarm", kind: "scheduled" });
+    const check = limitsCheck(auditPlatformLimits(repeat(2599, () => objectCall(lost).plumbing).flat()));
+    expect(check.passed).toBe(true);
+    expect(check.detail).toBe(
+      "Most in one invocation: 0 D1 queries (limit 1,000), 0 KV operations (limit 1,000), 2,599 subrequests (limit 10,000); 2,599 invocations. " +
+        "2,599 spans in 1 trace name a parent that is not in the record (lost by the runtime, or still running when it was read), " +
+        "so the counts for those invocations are floors: at least 2,599 subrequests in one of them",
     );
   });
 
