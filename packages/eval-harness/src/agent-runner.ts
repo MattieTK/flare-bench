@@ -9,6 +9,7 @@ import {
 import { dirname, join, relative, resolve } from "node:path";
 import type { AgentConfig, EvalTaskSpec, LiveRunEvent } from "@flare-bench/core";
 import { resolveCfBin } from "./metrics.ts";
+import { hostSandboxEnv } from "./sandbox.ts";
 
 interface ToolCall {
   id: string;
@@ -121,7 +122,7 @@ function executeWorkspaceTool(
       const proc = spawnSync("bash", ["-lc", cmd], {
         cwd: workspaceDir,
         encoding: "utf8",
-        env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0", ...sessionEnv },
+        env: hostSandboxEnv({ stripSecrets: true, extra: sessionEnv }),
         timeout: 60_000,
       });
       return `exit=${proc.status}\nSTDOUT:\n${(proc.stdout ?? "").slice(-6000)}\nSTDERR:\n${(proc.stderr ?? "").slice(-4000)}`;
@@ -132,7 +133,7 @@ function executeWorkspaceTool(
       const proc = spawnSync(cfBin, ["docs", "search", String(input.query ?? "")], {
         cwd: workspaceDir,
         encoding: "utf8",
-        env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0", ...sessionEnv },
+        env: hostSandboxEnv({ stripSecrets: true, extra: sessionEnv }),
         timeout: 20_000,
       });
       return (proc.stdout || proc.stderr || "").slice(0, 8000);
@@ -182,13 +183,15 @@ export async function runAgentOnWorkspace(
     const proc = spawnSync("bash", ["-lc", agent.cliCommand], {
       cwd: workspaceDir,
       encoding: "utf8",
-      env: {
-        ...process.env,
-        CI: "true",
-        FLARE_BENCH_TASK_ID: task.id,
-        FLARE_BENCH_PROMPT_FILE: promptFile,
-        ...sessionEnv,
-      },
+      // The external agent CLI keeps its model-provider keys but loses any
+      // route to the operator's Cloudflare account.
+      env: hostSandboxEnv({
+        extra: {
+          FLARE_BENCH_TASK_ID: task.id,
+          FLARE_BENCH_PROMPT_FILE: promptFile,
+          ...sessionEnv,
+        },
+      }),
       timeout: agent.timeoutMs ?? 15 * 60 * 1000,
     });
     if (proc.status !== 0) {

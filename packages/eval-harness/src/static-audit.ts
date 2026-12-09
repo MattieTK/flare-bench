@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { hostSandboxEnv } from "./sandbox.ts";
 import type { CheckResult, EvalTaskSpec } from "@flare-bench/core";
 import {
   analyzeBuildOutput,
@@ -38,6 +39,8 @@ function collectSourceText(dir: string): string {
 export async function auditTaskArchitecture(
   projectDir: string,
   spec: EvalTaskSpec,
+  /** Environment for the `cf` commands; must not carry operator credentials. */
+  env: Record<string, string> = hostSandboxEnv(),
 ): Promise<{
   checks: CheckResult[];
   startupCpuMs: number;
@@ -79,7 +82,7 @@ export async function auditTaskArchitecture(
   const buildProc = spawnSync(cfBin, ["build"], {
     cwd: projectDir,
     encoding: "utf8",
-    env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0" },
+    env,
     timeout: 120_000,
   });
   const buildOut = analyzeBuildOutput(projectDir);
@@ -101,7 +104,7 @@ export async function auditTaskArchitecture(
   const dryProc = spawnSync(cfBin, ["deploy", "--prebuilt", "--dry-run"], {
     cwd: projectDir,
     encoding: "utf8",
-    env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0" },
+    env,
     timeout: 60_000,
   });
   checks.push({
@@ -118,7 +121,7 @@ export async function auditTaskArchitecture(
   });
 
   // 4. cf workers check --prebuilt
-  const workersCheck = runWorkersCheck(projectDir, cfBin);
+  const workersCheck = runWorkersCheck(projectDir, cfBin, env);
   checks.push({
     id: "arch-workers-check",
     name: "cf workers check startup profile succeeds",
