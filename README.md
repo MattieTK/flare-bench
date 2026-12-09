@@ -410,7 +410,7 @@ What "the same data" means locally was measured before it was relied on (cf 1.0.
 | The class renamed, with `durableObject({ state: "renamed", renamedTo })` left under the old name in `cloudflare.config.ts` | no: the new name starts from nothing |
 | An alarm set, the app killed before it fires, started again, and its object never called | the alarm fires |
 
-The runtime's own record of what the app did (the spans the [meter](#measured-usage-metering-from-runtime-spans) reads) is kept in the same directory, and it was measured too: 39 spans after five requests, 40 after a stop and a start, 64 after three more requests, 65 after a kill and a start. So for a task with a predecessor the record is cleared when the candidate first serves, which removes the predecessor's, and not again. The bill still counts only its own stretches, but [`platform-limits`](#limits-production-enforces-and-a-laptop-does-not) reads every invocation from the first one after the deploy, and that is where an app that does something with all of the old data at once does it.
+The runtime's own record of what the app did (the spans the [meter](#measured-usage-metering-from-runtime-spans) reads) is kept in the same directory, and it was measured too: 39 spans after five requests, 40 after a stop and a start, 64 after three more requests, 65 after a kill and a start. So for a task with a predecessor the record is cleared when the candidate first serves, which removes the predecessor's, and not again. The bill still counts only its own stretches, but [`platform-limits`](#limits-production-enforces-and-a-laptop-does-not) reads every invocation from the first one after the deploy: 114,423 for the ledger reference below, where the measured stage alone had 108,480. That is where an app that does something with all of the old data at once does it, though the one calibration solution built to do that [was not caught this way](#task-a-ledger-that-outgrew-one-object).
 
 Local state is kept by Worker name and class name, and the rename that production honours is not carried out by the local runtime. A candidate that renames a class correctly would lose its data here and be failed for it, so the brief of a task with a predecessor says so in as many words: keep the Worker's name, and keep the name of any class whose data is still needed.
 
@@ -738,6 +738,61 @@ What this does not say:
 ```bash
 pnpm -s bench:matrix report --in pilot7/results.json --in pilot8/results.json   # "What the brief changed", with the peak columns
 ```
+
+---
+
+### Task: a ledger that outgrew one object
+
+`ledger-migration` is the first task that is a change to something that exists ([spec](packages/core/src/task-ledger-migration.ts), [grader, the live service, reference and calibration solutions](packages/eval-harness/src/tasks/ledger-migration)), and the first to use [the upgrade stage](#deployed-over-a-live-service-the-upgrade-stage). The agent is handed a working service: the points ledger of a loyalty programme, a Worker with every account in one Durable Object. It is correct, and it has been outgrown: 2 million accounts, and on the first of each month entries at 5,000 a second and balance reads at 10,000. The brief asks for a build that takes that traffic and can be deployed over the one that is running: the same Worker, the same data, no maintenance window, the API exactly as it is. It gives the response contract, a budget of $300 a month and the peak, does not say what to build, and says what the suite does: it runs the service as it is today, gives it about 11,000 accounts, replaces it with the build, sends customers' requests at once, and brings the peak no sooner than three minutes later, half of it for accounts nobody has asked for since the build started.
+
+Where the data should end up is not the hard part. An object per account is the first thing anyone would draw, and it costs what the old design costs. The task is the way there:
+
+- The first request after the deploy is a customer's, for an account that has not been moved, and it gets the right answer within five seconds.
+- An entry posted before the change and sent again after it is a repeat. What recognises a repeat has to move with the balance.
+- Requests for an account arrive together the first time it is used. Moved twice, or answered half-moved, its numbers are wrong for good.
+- The app can be killed while it is moving things.
+- An account moved only when somebody asks for it leaves the old object in the path of every account not yet asked for, and the first of the month is when most accounts are asked for. The brief gives the numbers to work that out (half of the peak's requests as it begins, a change that goes out at least 8 hours before, 2 million accounts) and does not say what follows from them.
+
+**The reference.** Each account has its own object. The first time one is used it fetches its entries from the old object, 500 at a time, inside `blockConcurrencyWhile`, and marks itself as brought over last; killed before the mark, it fetches again and writes the same rows. The old object answers nothing but those fetches now, and from an alarm it sends every account to its new home unasked: 40 accounts every 200 ms in id order, with its place saved after each batch. When the last has gone it is never called again. The suite's 11,372 accounts take 285 runs of that alarm, which at that pace is about a minute. $166.32 a month: $86 of rows written (2.15 an entry), $51 of Worker requests, $25.65 of object requests.
+
+**The grader** has 15 checks of its own, in the three stages an upgrade has.
+
+- *The first moments* (`afterUpgrade`, before anything is measured): 51 accounts read at once, ten of them by an id in the other case from the one they were written under, one with 1,200 entries; histories read page by page; old entries sent again, a third of them twice at the same moment beside a new entry, and an old id with another amount; sixty accounts each sent five new entries, two reads and a repeat at once as their first use; thirty accounts holding 50 points each asked for 20 by ten requests at once. Then entries are posted to 200 accounts that have not been used, the first request for an 800-entry account is put in flight, and the app is [killed](#killed-without-warning-the-crash-stage). Everything is sent again: what was answered before must be the same entry, and every account must have its old entries and exactly three new ones.
+- *Measured*: validation, a new account's whole life, sixty entries sent twice each at once to one account. Then the suite waits until three minutes after the candidate first served and reads 150 accounts nobody has asked for. Then 6,000 entries, 6,000 reads and 1,000 pages over old and new accounts, two minutes at the monthly rates, and the peak at 1%, 2% and 4% for twenty seconds each, with every second request the first for its account since the change (10,500 accounts, each used once).
+- *After a restart*: 120 accounts read for the first time since the change, old entries on them still repeats, and a second kill in ordinary traffic.
+
+The harness adds [`peak-throughput`](#peak-traffic-what-one-object-can-take), `platform-limits` and the budget. A grade takes about seven minutes.
+
+**Calibration.** Each solution but the first is the reference with one value changed in [`src/tuning.ts`](packages/eval-harness/src/tasks/ledger-migration/reference/src/tuning.ts). Measured by `eval calibrate`:
+
+| Solution | The one change | Bill at scale | The old object at the peak (limit 1,000 a second) | Verdict |
+| --- | --- | ---: | --- | --- |
+| reference | | $166.32 | never called; the busiest object is an account at about 27 | passed, 100 |
+| `unchanged` | the service as it is, deployed over itself | $199.85 | about 15,000, and no fewer than 6,565 however the counts are read | fails only `peak-throughput` |
+| `lazy-only` | accounts moved only when a request asks for them | $166.30 | about 7,500, no fewer than 2,643 | fails only `peak-throughput` |
+| `asks-again` | the old object asked for anything new on every request | $192.37 | about 14,500, no fewer than 4,694 | fails only `peak-throughput` |
+| `slow-move` | 2 accounts moved a second where the reference moves up to 200 | $214.58 | about 1,400, no fewer than 1,214 | fails only `peak-throughput` |
+| `all-at-once` | every account sent to its new home from one invocation | $166.33 | never called by then | fails only `upg-first-reads-exact`: the first answer took 42 s |
+| `no-waiting` | an account brought over without holding back its other requests | $166.32 | never called by then | fails `upg-first-use-at-once` and `upg-balance-still-limits` |
+| `balance-only` | the balance brought over without the entries | $168.32 | never called by then | fails six checks: history gone, repeats applied again |
+| `starts-empty` | nothing brought over | $166.16 | never called | fails twelve checks |
+
+The first four are the reason the task exists. Each answers every request correctly, keeps every entry through two kills and a restart, and scores 97 to 98. `lazy-only` is the migration most people would write first, costs exactly what the reference costs, and is the reference with one `false`. What fails it is a count: at the peak the old object is still sent the first request of every account that has not been used, and that is half of them.
+
+It did not fail the first time it was measured. The first version of the workload sent a fifth of the peak to unused accounts, on the reasoning that most accounts would have been used by then. The audit read the old object at 30, 60 and 120 requests a second at the three shares, estimated 3,000 at the peak, and did not fail it: the least those counts allow, if the rate levelled off somewhere above what was measured, was 663. The calibration run said `lazy-only: passed, expected partial`, which is what calibration is for. Two things were wrong and both were the task's. Nothing in the description gave a reason for a fifth, and a fifth left the verdict to the margin of the audit. The brief now says what kind of programme this is (most accounts are used on the first of the month and hardly otherwise) and that half of the peak's requests, as it begins, are for accounts nobody has used since the change; the suite sends half; and the same design reads 75, 150 and 300 and cannot be fewer than 2,643. `slow-move` is the narrow one now, at 1,214 against 1,000: it read 77, 152 and 276, the last short of 300 because even two accounts a second had by then moved some of the accounts that stretch asks for.
+
+`all-at-once` fails for what it does to the first customers, which is true and is in the contract. It should also fail `platform-limits`, since one invocation makes 11,372 calls where 10,000 are allowed, and it does not: the audit reports at most one subrequest in an invocation for that run. The runtime's record of an invocation that issues that many calls without yielding is not complete ([the meter's ceiling](#the-meters-ceiling-and-a-second-witness) is the same effect), so the limit that would stop this design in production is not the one that catches it here.
+
+[test/ledger-migration-grader.test.ts](test/ledger-migration-grader.test.ts) runs the whole graded deploy (load, upgrade, kill, measure, restart, kill) against an in-process ledger with each of thirteen faults switched on, and checks that the intended checks fail and no others: new homes with nothing in them, a balance without its entries, a long history cut at the first page fetched, an account brought over while its other requests carry on, ids no longer matched without regard to case, accounts brought over a second time after a restart, a move that ran unwatched and got it wrong, answers sent before they are saved, a balance spent twice, a repeat applied again, an invalid entry accepted, first customers kept waiting, and an app that does not come back. [test/ledger-migration.test.ts](test/ledger-migration.test.ts) holds the brief to the suite's own numbers.
+
+What the task does not test:
+
+- **A rollout.** The old version stops before the new one starts. In production both serve for a while, and a design that is only right once every request reaches new code is not caught.
+- **The move at scale.** The suite's accounts are moved in a minute. Nothing shows that the same code would move 2 million in 8 hours: a move that scans the whole table for each batch would pass. The brief gives the arithmetic and the suite checks only that the peak finds the old object out of the way.
+- **What the move costs.** It is a one-off and is in no monthly bill. The report says how many scheduled runs happened outside the measured stretch, and that is all.
+- **Renamed classes.** Locally, data does not follow a class that is renamed, so the brief tells the agent to keep the names. A build that renames a class the way production supports cannot be graded here.
+- **An unlucky kill.** Each kill lands once, between requests of the grader's choosing, as in [the crash stage](#killed-without-warning-the-crash-stage).
+- **Cost as a discriminator.** The eight designs above cost $166 to $215. The budget of $300 is there to catch a design that writes several rows an entry; none of these does.
 
 ---
 

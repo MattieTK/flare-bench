@@ -101,6 +101,29 @@ export const REFERENCE_BASELINES: Record<string, ReferenceBaseline> = {
     "rateCardRetrievedAt": "2026-12-09",
     "measuredAt": "2026-12-09T12:40:15.493Z"
   },
+  "ledger-migration": {
+    "taskId": "ledger-migration",
+    "monthlyUsd": 166.3174,
+    "phases": [
+      {
+        "phaseId": "post",
+        "usdPerMillionOps": 2.6262
+      },
+      {
+        "phaseId": "balance",
+        "usdPerMillionOps": 0.4694
+      },
+      {
+        "phaseId": "history",
+        "usdPerMillionOps": 0.4956
+      }
+    ],
+    "runs": 3,
+    "spread": 0.0001,
+    "fingerprint": "dafc79a57aed7a2f",
+    "rateCardRetrievedAt": "2026-12-09",
+    "measuredAt": "2026-12-09T18:29:54.352Z"
+  },
   "preview-safe-orders": {
     "taskId": "preview-safe-orders",
     "monthlyUsd": 58.1366,

@@ -1,6 +1,7 @@
 import { TASK_CONTRACTS } from "./task-contracts.ts";
 import { PREVIEW_SAFE_ORDERS } from "./task-preview-safe-orders.ts";
 import { FLASH_SALE, FLASH_SALE_PLAIN } from "./task-flash-sale.ts";
+import { LEDGER_MIGRATION } from "./task-ledger-migration.ts";
 import { USAGE_METERING, USAGE_METERING_PLAIN } from "./task-usage-metering.ts";
 import type { EvalTaskSpec } from "./types.ts";
 
@@ -436,6 +437,7 @@ Required HTTP API:
   USAGE_METERING_PLAIN,
   FLASH_SALE,
   FLASH_SALE_PLAIN,
+  LEDGER_MIGRATION,
 ];
 
 export function getEvalTaskById(taskId: string): EvalTaskSpec | undefined {
