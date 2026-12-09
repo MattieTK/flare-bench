@@ -389,6 +389,33 @@ What it does not do: the kill lands between requests of the grader's choosing, n
 
 ---
 
+### Deployed over a live service: the upgrade stage
+
+Every task above starts from an empty Worker, and most work on a platform does not. It is a change to something that is running, and what that adds is not more code to write. It is the data that is already there: in a shape the old code chose, read by requests that do not stop while it is moved.
+
+A task can now have a predecessor ([packages/eval-harness/src/types.ts](packages/eval-harness/src/types.ts)): the app that is live before the candidate is deployed. For such a task the runner does what a deploy does ([packages/eval-harness/src/runner.ts](packages/eval-harness/src/runner.ts)):
+
+1. **Runs the service as it is today.** The predecessor's project is copied beside the workspace, built with `cf build` and served. The task's `load` puts data in through the predecessor's own API and checks every answer; what it returns is what the grader knows about that data, and reaches every later stage as `ctx.inherited`.
+2. **Replaces it.** The predecessor is stopped the way a deploy replaces a version, asked to and given time to write. Its local state becomes the candidate's, replacing whatever a session's own testing left there: a deploy finds production's data and nothing else.
+3. **Asks the first questions before anything is measured.** `afterUpgrade` gets the candidate the first time it serves over that state, and `ctx.crash()` with it. This is where a grader asks whether what was there is still there, whether the first requests are answered, and whether being killed part-way through whatever the app does with the old data loses any of it.
+4. **Then grades as usual**: `grade`, metered, and `afterRestart`.
+
+The predecessor is usually the task's starter as well, so the agent is handed the live service's source and nothing else about it. A predecessor that does not build, serve or load is the benchmark's failure and throws: nothing has been learned about the candidate. Its source is part of the baseline's fingerprint, since the data a reference is deployed over is part of its workload; tasks without one hash exactly as before.
+
+What "the same data" means locally was measured before it was relied on (cf 1.0.0-rc.9, workerd 1.20261203.1), with a Worker whose one Durable Object counts its requests:
+
+| Deployed over the counter's state | The count continues? |
+| --- | --- |
+| New code, built in another directory, with the same Worker name and class name | yes |
+| The class renamed, with `durableObject({ state: "renamed", renamedTo })` left under the old name in `cloudflare.config.ts` | no: the new name starts from nothing |
+| An alarm set, the app killed before it fires, started again, and its object never called | the alarm fires |
+
+Local state is kept by Worker name and class name, and the rename that production honours is not carried out by the local runtime. A candidate that renames a class correctly would lose its data here and be failed for it, so the brief of a task with a predecessor says so in as many words: keep the Worker's name, and keep the name of any class whose data is still needed.
+
+What the stage does not do: the old version stops before the new one starts, so two versions never serve at once, which a gradual rollout does for minutes. Only Durable Object state has been exercised; D1, KV and R2 state are in the same directory and would be carried the same way, and no task has asked. And the kill in `afterUpgrade` is the crash stage's kill, with its limit: it lands between requests of the grader's choosing.
+
+---
+
 ### Calibration: solutions with a known verdict
 
 A reference that passes shows a grader can say yes. It does not show that the grader can say no, or that it says yes to a sound design that is not the reference's. A task can carry calibration solutions for that ([packages/eval-harness/src/calibration.ts](packages/eval-harness/src/calibration.ts)): complete solutions, each with the verdict it must get, down to which checks fail.
