@@ -15,6 +15,7 @@ import {
   wilsonInterval,
   type Interval,
 } from "./stats.ts";
+import type { ContainerProvenance } from "./cell-container.ts";
 import type { EvalTaskResult } from "./types.ts";
 
 /** One graded cell: what was run, how the agent behaved, what it built. */
@@ -35,6 +36,8 @@ export interface CellResult {
   invalidReasons?: string[];
   /** Where the cell's workspace, transcript and logs were left. */
   artifactsDir?: string;
+  /** Present when the cell ran in its own container. */
+  container?: ContainerProvenance;
 }
 
 /** The cells a report may count: everything not marked invalid. */

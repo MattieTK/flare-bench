@@ -76,6 +76,25 @@ function findRepoRoot(start = import.meta.dirname): string {
   }
 }
 
+/**
+ * The install cache key of a project: its declared dependencies and nothing
+ * else. Projects that declare the same packages share one installed tree.
+ */
+export function depsFingerprint(pkg: {
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+}): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        d: pkg.dependencies ?? {},
+        dd: pkg.devDependencies ?? {},
+      }),
+    )
+    .digest("hex")
+    .slice(0, 12);
+}
+
 export interface WorkspaceDepsOptions {
   /**
    * Give the workspace its own copy of node_modules instead of a link to the
@@ -102,15 +121,7 @@ export function ensureWorkspaceDependencies(
     dependencies?: Record<string, string>;
     devDependencies?: Record<string, string>;
   };
-  const depFingerprint = createHash("sha256")
-    .update(
-      JSON.stringify({
-        d: pkg.dependencies ?? {},
-        dd: pkg.devDependencies ?? {},
-      }),
-    )
-    .digest("hex")
-    .slice(0, 12);
+  const depFingerprint = depsFingerprint(pkg);
 
   const repoRoot = findRepoRoot();
   const cacheDir = join(

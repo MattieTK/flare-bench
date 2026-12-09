@@ -80,6 +80,13 @@ export interface HarnessSessionOptions {
   graceMs?: number;
   /** Host environment to draw from; defaults to `process.env`. */
   hostEnv?: NodeJS.ProcessEnv;
+  /**
+   * Run the harness as this user instead of the current one. For a runner
+   * that is root inside a cell container: the session then cannot read the
+   * harness's own files (graders, reference solutions). Needs `setpriv` and
+   * the SETUID, SETGID and CHOWN capabilities, and a private home.
+   */
+  runAs?: string;
 }
 
 export interface HarnessSessionResult {
@@ -109,6 +116,35 @@ function resolveBin(bin: string, pathVar: string | undefined): string | null {
     if (existsSync(candidate)) return candidate;
   }
   return null;
+}
+
+const USER_NAME = /^[a-z_][a-z0-9_-]*$/;
+
+/**
+ * The process to start for a session: the harness itself, or the harness
+ * under `setpriv` as another user. `--init-groups` matters: without it the
+ * session would keep root's supplementary groups and with them group access
+ * to root's files.
+ */
+export function sessionSpawnCommand(
+  bin: string,
+  args: string[],
+  runAs?: string,
+): { file: string; args: string[] } {
+  if (!runAs) return { file: bin, args };
+  if (!USER_NAME.test(runAs)) throw new Error(`Not a user name: ${JSON.stringify(runAs)}`);
+  return {
+    file: "setpriv",
+    args: ["--reuid", runAs, "--regid", runAs, "--init-groups", "--no-new-privs", "--", bin, ...args],
+  };
+}
+
+/** Gives a path, and everything under it, to a user and that user's login group. */
+function giveTo(user: string, path: string): void {
+  const res = spawnSync("chown", ["-R", `${user}:`, path], { encoding: "utf8" });
+  if (res.status !== 0) {
+    throw new Error(`Could not give ${path} to ${user}: ${(res.stderr || res.error?.message || "").trim()}`);
+  }
 }
 
 function killGroup(pid: number, signal: NodeJS.Signals): void {
@@ -176,7 +212,11 @@ export async function runHarnessSession(
     if (!auth[target] && auth[source]) auth[target] = auth[source];
   }
   const hasEnvAuth = Object.keys(auth).some((k) => !k.endsWith("_BASE_URL"));
-  const isolation = chooseIsolation(adapter, options.isolation, hasEnvAuth);
+  const isolation = chooseIsolation(
+    adapter,
+    options.runAs ? "home" : options.isolation,
+    hasEnvAuth,
+  );
   if (isolation === "home" && !hasEnvAuth) {
     warnings.push(
       `No credentials in the environment (${adapter.authEnv.join(", ")}): the session will fail to authenticate in a private home.`,
@@ -243,6 +283,21 @@ export async function runHarnessSession(
   });
   Object.assign(env, auth, command.env, options.env ?? {});
 
+  if (options.runAs) {
+    env.USER = options.runAs;
+    env.LOGNAME = options.runAs;
+    // The session owns its workspace and home, and the log its `cf` writes
+    // to. Nothing else in the cell is its to change.
+    giveTo(options.runAs, options.workspaceDir);
+    giveTo(options.runAs, homeDir);
+    const cliLog = env.FLARE_BENCH_CLI_LOG;
+    if (cliLog) {
+      closeSync(openSync(cliLog, "a"));
+      giveTo(options.runAs, cliLog);
+    }
+  }
+  const launch = sessionSpawnCommand(bin, command.args, options.runAs);
+
   const argv = [bin, ...command.args];
   argv[command.promptArgIndex + 1] = "<prompt>";
   writeFileSync(
@@ -252,6 +307,7 @@ export async function runHarnessSession(
         argv,
         cwd: options.workspaceDir,
         isolation,
+        ...(options.runAs ? { runAs: options.runAs } : {}),
         env: Object.keys(env).sort(),
         bundles: bundles.map((b) => ({ id: b.source.id, ref: b.ref })),
       },
@@ -269,7 +325,7 @@ export async function runHarnessSession(
     exitCode: number | null;
     signal: NodeJS.Signals | null;
   }>((resolve, reject) => {
-    const child = spawn(bin, command.args, {
+    const child = spawn(launch.file, launch.args, {
       cwd: options.workspaceDir,
       env,
       detached: true,

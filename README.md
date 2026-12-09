@@ -124,6 +124,41 @@ The machine running a benchmark is often logged in to a real Cloudflare account.
 
 ---
 
+### One container per cell
+
+Cells that share a host interfere, and they inherit the operator's machine. Both were seen in the pilot runs: two sessions took the same port and tested against each other's server, one stopped every other cell's runtime with a process-name kill, one wrote log files outside its cell, and every session could, if it chose to look, read the repository with the graders and reference solutions in it. `matrix run --container` gives each cell its own container ([packages/core/src/cell-container.ts](packages/core/src/cell-container.ts), [packages/eval-harness/src/cell-container.ts](packages/eval-harness/src/cell-container.ts), [containers/cell/Dockerfile](containers/cell/Dockerfile)):
+
+```bash
+pnpm exec tsx packages/cli/src/index.ts matrix image --build --check   # build the image, prove the isolation
+pnpm exec tsx packages/cli/src/index.ts matrix run --plan plan.json --container --concurrency 4
+```
+
+| What the container fixes | How |
+| --- | --- |
+| Ports, processes, stray files | Own network namespace, process table and filesystem. `--concurrency` above 1 is safe |
+| The answer key | The harness is in the image at `/opt/flare-bench`, readable by root only. The session runs as `agent` (started with `setpriv --init-groups --no-new-privs`), with no capabilities, and cannot read it |
+| The operator's machine | No global agent instructions, no installed skills, no `cf` login exist in the image. The host is visible in three places: the plan (read-only), the pinned skills checkout (read-only) and one empty directory the finished cell is exported to |
+| Tool versions | Node, tsx and each harness CLI are pinned in `CELL_IMAGE_PINS` and passed as build arguments; the Dockerfile has no defaults |
+| Dependencies | Each task's dependency set is installed once at image build into the runner's own cache, so a cell starts without the npm registry and every cell of an image gets the same tree |
+| Wall-clock comparability | `--cpus 4 --memory 8192m`, no swap, by default (`--cpus`, `--memory-mb`). The result records them |
+| Credentials | Passed by name (`--env ANTHROPIC_API_KEY`), so values never appear in an argument list. Only the variables the cell's harness adapter declares, plus any `--pass-env` |
+
+The image tag is a digest of everything the image is built from: the harness source, each task's dependency manifest, the Dockerfile, the pins. A changed grader is a new image, and each result carries `container: { image, imageId, limits, network, pins, containerMs }`, so a result always identifies the code that graded it. The build context is assembled in a temporary directory from an explicit file list (source only), not sent from the checkout.
+
+Inside, the container runs `matrix run-cell`: stage, session, grade, all on its own filesystem, then an export of the cell directory to the host without `node_modules` or the grading copy. The host can grade an exported cell again from source. A container that leaves no result is a failed cell to retry, never a score; the host stops one that outlives the agent's budget plus 15 minutes.
+
+`matrix image --check` starts a process exactly the way a session is started, under the flags a cell gets, and reports what it can reach: not root, none of root's groups, no capabilities, no new privileges, cannot read or write `/opt/flare-bench`, cannot read `/host`, can write its workspace, can read the skills cache, loads the CLI recorder in every Node process and cannot replace it. The recorder is the one harness file a session needs, so it is copied beside the session, owned by root.
+
+Not covered: egress. A session needs the model API, so the container has a network (`--network` selects one); restricting it to an allowlist takes a proxy and is not built. Handoff cells are driven from outside the harness and run on the host. Grading executes the project's build as root inside the container, after the session has ended. The session user owns its CLI log, so a session could forge or erase `cf` invocations; the log is telemetry, not a graded input.
+
+Latency is not comparable between a container run and a host run: on a macOS host the preview task's reference measured a p99 of 70 ms inside the container's VM against 28 ms outside it. Compare speed scores only among cells run the same way; the `container` field says which way that was.
+
+Mounts use `--volume`. Docker Desktop answers "bind source path does not exist" to `--mount` for a directory that was deleted and created again, which is what re-running a cell does; the runner checks that every source exists itself.
+
+`--bin <harness>=<path>` substitutes a harness executable and `--session-env KEY=VALUE` adds variables to the session, on the host or in a container; neither is for secrets.
+
+---
+
 ### CLI usability telemetry
 
 Every `cf` (and `wrangler`) invocation an agent makes is recorded by a Node preload ([packages/eval-harness/src/cli-recorder/recorder.cjs](packages/eval-harness/src/cli-recorder/recorder.cjs)) that works however the CLI is launched — `npx`, npm scripts, `node_modules/.bin`, a global install. It logs argv, exit code, duration and output tails, and forces an invalid API token so a session can never reach a real account.
