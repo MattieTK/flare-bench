@@ -15,6 +15,7 @@ export * from "./cli-usability.ts";
 export * from "./transcripts.ts";
 export * from "./sandbox-env.ts";
 export * from "./usage-spans.ts";
+export * from "./span-ceiling.ts";
 export * from "./efficiency-score.ts";
 export * from "./reference-baselines.ts";
 export * from "./built-config.ts";

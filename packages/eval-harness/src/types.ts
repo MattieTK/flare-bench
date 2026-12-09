@@ -90,6 +90,20 @@ export interface CalibrationSolution {
     status: "passed" | "partial" | "failed";
     /** Checks that must fail, and no others outside architecture. */
     failing?: string[];
+    /**
+     * Checks that may fail or pass without the grader being wrong. For a
+     * solution so slow that whether it finishes a timed step depends on the
+     * machine: the verdict that matters is in `status` and `failing`.
+     */
+    mayFail?: string[];
+    /**
+     * The measured bill as a multiple of the reference's must fall in this
+     * range. For a solution whose point is what it costs: a verdict alone
+     * does not notice a meter that has started to miss part of the bill.
+     */
+    costRatio?: { min: number; max: number };
+    /** Efficiency findings the result must carry, by id. */
+    findings?: string[];
   };
 }
 

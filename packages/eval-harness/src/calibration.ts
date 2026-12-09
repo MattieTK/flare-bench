@@ -24,10 +24,14 @@ export interface CalibrationOutcome {
   status: EvalTaskResult["status"];
   /** Checks outside architecture that did not pass. */
   failing: string[];
+  /** What each failing check said, so a disagreement can be read without grading again. */
+  failingDetails: Record<string, string>;
   score: number;
   monthlyUsd?: number;
   /** The solution's bill over the reference's. */
   costRatio?: number;
+  /** Efficiency findings the result carried, by id. */
+  findings: string[];
   /** Ways the result differs from what was expected; empty when the grader agrees. */
   problems: string[];
 }
@@ -42,15 +46,40 @@ export function calibrationProblems(expect: CalibrationSolution["expect"], resul
   }
   const failing = failingChecks(result);
   const expected = new Set(expect.failing ?? []);
-  const unexpected = failing.filter((id) => !expected.has(id));
+  const allowed = new Set(expect.mayFail ?? []);
+  const unexpected = failing.filter((id) => !expected.has(id) && !allowed.has(id));
   const missed = [...expected].filter((id) => !failing.includes(id));
   if (unexpected.length) problems.push(`failed, but should pass: ${unexpected.join(", ")}`);
   if (missed.length) problems.push(`passed, but should fail: ${missed.join(", ")}`);
+
+  if (expect.costRatio) {
+    const ratio = result.efficiency?.costRatio;
+    const { min, max } = expect.costRatio;
+    if (ratio === undefined) problems.push(`no bill to compare with the reference's, expected ${min} to ${max} times it`);
+    else if (ratio < min || ratio > max) problems.push(`bill is ${ratio} times the reference's, expected ${min} to ${max}`);
+  }
+  if (expect.findings?.length) {
+    const found = new Set((result.efficiency?.report.findings ?? []).map((f) => f.id));
+    const absent = expect.findings.filter((id) => !found.has(id));
+    if (absent.length) problems.push(`finding not reported: ${absent.join(", ")}`);
+  }
   return problems;
 }
 
 function failingChecks(result: EvalTaskResult): string[] {
   return result.checks.filter((c) => !c.passed && c.category !== "architecture").map((c) => c.id);
+}
+
+const DETAIL_LIMIT = 600;
+
+function failingCheckDetails(result: EvalTaskResult): Record<string, string> {
+  const details: Record<string, string> = {};
+  for (const check of result.checks) {
+    if (check.passed || check.category === "architecture") continue;
+    const detail = check.detail ?? "";
+    details[check.id] = detail.length > DETAIL_LIMIT ? `${detail.slice(0, DETAIL_LIMIT)}…` : detail;
+  }
+  return details;
 }
 
 /** Builds a solution's project: the reference with the solution's layers laid over it. */
@@ -97,9 +126,11 @@ export async function calibrateTask(taskId: string, options: CalibrateOptions = 
         expected: solution.expect,
         status: result.status,
         failing: failingChecks(result),
+        failingDetails: failingCheckDetails(result),
         score: result.score.total,
         monthlyUsd: result.efficiency?.monthlyUsd,
         costRatio: result.efficiency?.costRatio,
+        findings: (result.efficiency?.report.findings ?? []).map((f) => f.id),
         problems: calibrationProblems(solution.expect, result),
       });
     } finally {
@@ -126,6 +157,13 @@ export function renderCalibration(outcomes: CalibrationOutcome[]): string {
     );
     lines.push(`           ${o.design}`);
     lines.push(`           failing: ${o.failing.length ? o.failing.join(", ") : "nothing"}`);
+    // The detail of a check that was expected to fail is not news; the others are the disagreement.
+    const expectedToFail = new Set(o.expected.failing ?? []);
+    for (const id of o.failing) {
+      if (expectedToFail.has(id) || !o.failingDetails[id]) continue;
+      lines.push(`             ${id}: ${o.failingDetails[id].replace(/\s+/g, " ").slice(0, 300)}`);
+    }
+    if (o.findings.length) lines.push(`           findings: ${o.findings.join(", ")}`);
     for (const p of o.problems) lines.push(`           ! ${p}`);
   }
   return lines.join("\n");
