@@ -615,6 +615,12 @@ export async function evaluateTask(
     // the data it left. What it must get right at that moment is checked
     // before anything is measured.
     const upgradeChecks: CheckResult[] = [];
+    // The runtime's record of what the app did is kept with its state, so it
+    // outlives a stop and a kill. For an upgrade it starts when the candidate
+    // first serves and not when the measured stage does: what an app does in
+    // its first moments over old data is where its largest invocation is
+    // likely to be, and the limits audit should see it.
+    let recordStarted = false;
     if (taskModule.predecessor) {
       inherited = await loadPredecessor(taskModule.predecessor, { workDir, persistDir }, spec, sandboxEnv, emit);
       if (taskModule.afterUpgrade) {
@@ -630,7 +636,15 @@ export async function evaluateTask(
                 category: "fault",
               },
             },
-            (ctx) => taskModule.afterUpgrade!(ctx),
+            async (ctx) => {
+              const record = new LocalExplorer(ctx.baseUrl);
+              if (await record.available()) {
+                // The state came with the predecessor's record; it is not the candidate's.
+                await record.clear();
+                recordStarted = true;
+              }
+              return taskModule.afterUpgrade!(ctx);
+            },
           )),
         );
       }
@@ -642,7 +656,7 @@ export async function evaluateTask(
     const explorer = new LocalExplorer(devServer.baseUrl);
     const meter = createPhaseMeter();
     const metered = await explorer.available();
-    if (metered) await explorer.clear();
+    if (metered && !recordStarted) await explorer.clear();
 
     const cpuBefore = readProcessGroupCpuMs(devPid);
     emit("info", "grade", `Running frontier correctness & load grader on ${devServer.baseUrl}...`);
