@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import {
   attributeSpansToPhases,
   emptyCounters,
@@ -230,6 +231,10 @@ export async function collectUsage(
   const warnings: string[] = [];
   await explorer.settle();
   const spans = await explorer.spans();
+  // Debugging aid: the raw spans behind a measurement, for when a counter
+  // does not add up.
+  const dumpPath = process.env.FLARE_BENCH_SPAN_DUMP;
+  if (dumpPath) writeFileSync(dumpPath, JSON.stringify(spans));
   const workflows = await explorer.workflows();
   const workflowServices = workflows.map((w) => w.name);
   const options = { workflowServices, ancestry: spans };
@@ -301,6 +306,7 @@ export async function collectUsage(
     topQueries: whole.topQueries,
     unpriced: whole.unpriced,
     spans: spans.length,
+    ...(whole.inferredRequests > 0 ? { inferredRequests: whole.inferredRequests } : {}),
     warnings,
   };
 }

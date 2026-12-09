@@ -23,6 +23,12 @@ export interface ConfigContextSpec {
   mode?: string;
   /** Build as a Preview (`isPreview: true` in the config's context). */
   preview?: boolean;
+  /**
+   * Also serve this build locally and run the task's context probe against
+   * it. Config assertions say what a context binds to; a probe says whether
+   * the app still works when built that way.
+   */
+  probe?: boolean;
 }
 
 export const PRODUCTION_CONTEXT: ConfigContextSpec = { id: "production" };
@@ -160,6 +166,11 @@ interface AssertionBase {
   /** Context to evaluate in. Defaults to `production`. */
   context?: string;
   weight?: number;
+  /**
+   * Overrides the task's `category` for this assertion. An architecture
+   * check informs the score; any other category must pass for the task to.
+   */
+  category?: CheckResult["category"];
 }
 
 export type ConfigAssertion = AssertionBase &
@@ -168,8 +179,10 @@ export type ConfigAssertion = AssertionBase &
         /**
          * Counts Workers, bindings, exports or triggers that match, and
          * requires the count to be within [min, max]. `min` defaults to 1 when
-         * neither bound is given. `where` tests fields of the item (`name` and
-         * the item's own properties, dotted paths allowed).
+         * neither bound is given. `where` tests fields of the item: its own
+         * properties (dotted paths allowed), plus `key`, the binding or export
+         * name. `name` is the resource's name when the item has one (a bucket,
+         * a queue) and otherwise the same as `key`.
          */
         kind: "count";
         of: "workers" | "bindings" | "exports" | "triggers";
@@ -284,7 +297,12 @@ function evaluateOne(
             .filter(
               (item) =>
                 (!types || types.includes(item.type)) &&
-                matchesWhere({ ...item.props, name: item.name, type: item.type }, assertion.where),
+                matchesWhere(
+                  // `key` is the binding or export name. `name` is the item's own
+                  // name (a bucket, a queue, a Workflow) when it has one.
+                  { name: item.name, ...item.props, key: item.name, type: item.type },
+                  assertion.where,
+                ),
             )
             .map((item) => `${w.name}/${item.name ?? item.type}`);
         });
@@ -443,6 +461,7 @@ function evaluateOne(
 export function evaluateConfigAssertions(
   contexts: Record<string, BuiltConfig | undefined>,
   assertions: ConfigAssertion[],
+  defaultCategory: CheckResult["category"] = "architecture",
 ): CheckResult[] {
   return assertions.map((assertion) => {
     let verdict: Verdict;
@@ -457,7 +476,7 @@ export function evaluateConfigAssertions(
     return {
       id: `config-${assertion.id}`,
       name: assertion.description,
-      category: "architecture",
+      category: assertion.category ?? defaultCategory,
       passed: verdict.passed,
       weight: assertion.weight ?? 1,
       durationMs: 0,
@@ -471,6 +490,13 @@ export interface TaskConfigSpec {
   /** Contexts to build besides production, which is always built. */
   contexts?: ConfigContextSpec[];
   assertions: ConfigAssertion[];
+  /**
+   * Category of the checks the assertions produce. `architecture` (the
+   * default) for a task where config is supporting evidence; `functional`
+   * for a task whose subject is the configuration, where a failed assertion
+   * means the task was not done.
+   */
+  category?: CheckResult["category"];
 }
 
 /** A one-line-per-Worker description of a built config, for logs and reports. */

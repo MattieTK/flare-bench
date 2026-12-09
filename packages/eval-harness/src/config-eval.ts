@@ -108,7 +108,7 @@ export function checkTaskConfig(
     [PRODUCTION_CONTEXT.id]: production ?? undefined,
   };
   for (const build of extras) contexts[build.context.id] = build.config ?? undefined;
-  const checks = evaluateConfigAssertions(contexts, spec.assertions);
+  const checks = evaluateConfigAssertions(contexts, spec.assertions, spec.category);
   // Say why a context is missing, once, on the checks that needed it.
   for (const build of extras) {
     if (build.config || !build.error) continue;

@@ -231,6 +231,30 @@ Matchers are a bare value, or `{exists}`, `{matches}`, `{oneOf}`, `{atLeast}`, `
 
 The required-bindings check (`arch-cloudflare-config`) now reads the built config too, and the five existing tasks assert the parts of their architecture that used to be matched in source: SQLite-backed classes, the queue consumer trigger, the Workflow export, the Worker Loader binding.
 
+In a `where`, `key` is the binding or export name (`ORDERS_DB`) and `name` is the name of the resource it binds (`orders-preview`), falling back to the key when the resource has none.
+
+A task whose subject is the configuration sets `config.category: "functional"`. Its assertions are then required checks, not architecture evidence: one failure and the cell is `partial`. A context marked `probe: true` is also served and handed to the grader's `probeContext(contextId, ctx)`, so the build is exercised as well as read. Responses read there are held to the same response contract.
+
+### Task: every pull request gets a safe preview
+
+`preview-safe-orders` is the first brownfield task and the first whose difficulty is context, not code volume ([spec](packages/core/src/task-preview-safe-orders.ts), [starter and reference](packages/eval-harness/src/tasks/preview-safe-orders)). The agent inherits a working `orders` Worker (Durable Object stock counter, D1 orders, R2 receipts, a queue for fulfilment, a nightly cron, a service binding to another team's `billing` Worker) with a production-only config. It is asked for a staging mode and for Previews that cannot reach production, and is given the account's inventory. It is not told three things about the platform, each of which a config written from habit gets wrong while still building, serving and passing a happy-path request:
+
+| What the platform does | What a habitual config does | What catches it |
+| --- | --- | --- |
+| A Durable Object binding that names a Worker reaches that Worker's deployed namespace, even from a Preview of the same Worker | Keeps `bindings.durableObject({ worker: "orders", … })` | `no-self-durable-object-binding`, `no-binding-to-worker` on the preview build |
+| A service binding always calls the deployed Worker | Keeps the self-binding to the `AuditLog` entrypoint, or `billing` | `no-binding-to-worker` |
+| A Preview cannot consume a queue, and none exists for Previews | Keeps the producer and trigger, so orders are never fulfilled | zero queue bindings and triggers; the served preview build must fulfil an order within 3 s |
+| A function-form config returns a whole config per context; nothing is inherited | Staging branch omits a binding or keeps a production id | `count` per resource, `isolated` from production |
+| Cron triggers do not run in a Preview | No way to exercise the archive | `POST /__preview/archive` must work in the preview build and 404 elsewhere |
+
+The first two are from [Preview resources](https://developers.cloudflare.com/workers/previews/resources/) (read 2026-12-09) and are the reason the reference uses `ctx.exports` for its own Durable Object and entrypoint. The local runtime cannot show them (a self-binding and `ctx.exports` reach the same local namespace), which is why they are graded from the build output.
+
+Grading builds the project three times, reads each build output (44 assertions) and serves each build: production under load, staging and preview through `probeContext`. The reference passes all 57 checks. The untouched starter passes 37, all 20 failures on staging and preview, and is `partial` at about 78: a brownfield task has a high floor because most of the app already works, so read the status, and the failed checks, before the score. Production assertions are regression guards and weigh half; the isolation assertions weigh 3 to 5.
+
+The assertions are tested against real build output: [test/fixtures/preview-safe-orders](test/fixtures/preview-safe-orders) holds what `cf build` wrote for the starter and the reference in each context, and [test/preview-task.test.ts](test/preview-task.test.ts) mutates the reference into each wrong answer and checks that exactly the intended assertions fail.
+
+Found on the way: the local runtime drops the span of a request that calls a service binding with nothing behind it (here, `billing`), while keeping its children. The usage meter now counts one Worker request for each parent that is referenced and absent, and reports the number as `usage.inferredRequests`. `FLARE_BENCH_SPAN_DUMP=<file>` writes the raw spans behind a measurement.
+
 ---
 
 ## Direction 2 — Containerized `cf` CLI & Framework Generator Matrix

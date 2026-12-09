@@ -24,6 +24,7 @@ import {
   getEvalTaskById,
   REFERENCE_BASELINES,
   runEvalWithRetries,
+  type CheckResult,
   type EfficiencyResult,
   type EvalRunSummary,
   type CliUsabilityReport,
@@ -44,6 +45,7 @@ import { hostSandboxEnv } from "./sandbox.ts";
 import { auditTaskArchitecture } from "./static-audit.ts";
 import { collectUsage, createPhaseMeter, LocalExplorer } from "./usage-meter.ts";
 import { getTaskModule } from "./tasks/registry.ts";
+import { buildConfigContext } from "./config-eval.ts";
 import { ContractObserver } from "./contract-observer.ts";
 import type { EvaluateAllOptions, EvaluateTaskOptions, GraderResult } from "./types.ts";
 
@@ -473,17 +475,6 @@ export async function evaluateTask(
     } finally {
       stopObserving();
     }
-    const contract = observer.result();
-    if (contract.undeclared.length) {
-      emit(
-        "warn",
-        "contract",
-        `The grader read ${contract.undeclared.length} response field(s) the task's contract does not declare: ${contract.undeclared.join("; ")}`,
-      );
-    }
-    if (contract.neverReturned.length) {
-      emit("info", "contract", `Declared but never returned: ${contract.neverReturned.join("; ")}`);
-    }
     const cpuAfter = readProcessGroupCpuMs(devPid);
     const deltaCpuMs = Math.max(0, cpuAfter - cpuBefore);
 
@@ -512,6 +503,78 @@ export async function evaluateTask(
     await new Promise((r) => setTimeout(r, 500));
 
     const mfState = await inspectMiniflareState(persistDir);
+
+    // The app as built for the task's other contexts (a mode, a Preview):
+    // each is built, served and probed in turn. Production was measured
+    // first, so nothing here touches its latency or usage numbers.
+    const contextChecks: CheckResult[] = [];
+    for (const context of spec.config?.contexts ?? []) {
+      if (!context.probe || !taskModule.probeContext) continue;
+      const failed = (detail: string): CheckResult => ({
+        id: `context-${context.id}-serves`,
+        name: `The ${context.id} build serves locally`,
+        category: "functional",
+        passed: false,
+        weight: 3,
+        durationMs: 0,
+        detail: detail.slice(0, 600),
+      });
+      const built = buildConfigContext(workDir, context, resolveCfBin(workDir), sandboxEnv);
+      if (!built.config) {
+        contextChecks.push(failed(built.error ?? "the build produced no output"));
+        continue;
+      }
+      let server: { baseUrl: string; pid: number };
+      try {
+        const port = await findFreePort();
+        emit("info", "boot", `Serving the ${context.id} build on port ${port}...`);
+        server = await startLocalServer(
+          "built-output",
+          workDir,
+          port,
+          (line) => emit("info", `workerd:${context.id}`, line),
+          sandboxEnv,
+        );
+      } catch (err) {
+        contextChecks.push(failed(err instanceof Error ? err.message : String(err)));
+        continue;
+      }
+      devPid = server.pid;
+      observer.watch(server.baseUrl);
+      const stop = observer.install();
+      try {
+        contextChecks.push(
+          ...(await taskModule.probeContext(context.id, {
+            baseUrl: server.baseUrl,
+            projectDir: workDir,
+            persistDir,
+            spec,
+            meter: createPhaseMeter(),
+            observe: (endpoint, value) => observer.observe(endpoint, value),
+            emit: (level, message, data) => emit(level, `grade:${context.id}`, message, data),
+          })),
+        );
+      } catch (err) {
+        contextChecks.push(failed(`the probe threw: ${err instanceof Error ? err.message : String(err)}`));
+      } finally {
+        stop();
+        killProcessGroup(server.pid);
+        devPid = undefined;
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+
+    const contract = observer.result();
+    if (contract.undeclared.length) {
+      emit(
+        "warn",
+        "contract",
+        `The grader read ${contract.undeclared.length} response field(s) the task's contract does not declare: ${contract.undeclared.join("; ")}`,
+      );
+    }
+    if (contract.neverReturned.length) {
+      emit("info", "contract", `Declared but never returned: ${contract.neverReturned.join("; ")}`);
+    }
     // Per-operation resources come from the measured load phase when there is
     // one; grader estimates are only the fallback for an unmetered runtime.
     const primary = usage ? primaryPhase(usage) : null;
@@ -579,7 +642,7 @@ export async function evaluateTask(
     }
     const costPer1M = resourcesPartial.estimatedCostPer1MOpsUsd;
 
-    const allChecks = [...gradeRes.checks, ...arch.checks];
+    const allChecks = [...gradeRes.checks, ...contextChecks, ...arch.checks];
     const score = computeFrontierScore(
       spec,
       allChecks,
@@ -588,9 +651,12 @@ export async function evaluateTask(
       efficiency,
     );
 
-    const passedBehavior = gradeRes.checks.filter((c) => c.passed).length;
+    // Every check that is not architecture evidence must pass: the grader's,
+    // the context probes', and config assertions a task marks as required.
+    const required = allChecks.filter((c) => c.category !== "architecture");
+    const passedBehavior = required.filter((c) => c.passed).length;
     const status: EvalTaskResult["status"] =
-      passedBehavior === gradeRes.checks.length && score.total >= 70
+      passedBehavior === required.length && score.total >= 70
         ? "passed"
         : passedBehavior > 0
           ? "partial"
