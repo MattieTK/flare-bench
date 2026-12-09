@@ -1,14 +1,17 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   analyzeCliUsage,
+  auditArm,
   compareAxis,
   EVAL_TASKS,
   expandMatrix,
   FRAMEWORK_SPECS,
   HARNESS_SPECS,
   renderExperimentReport,
+  resolveModel,
   SKILLS_VARIANTS,
   type AgentProvider,
   type CellResult,
@@ -18,9 +21,17 @@ import {
   type LiveRunEvent,
 } from "@flare-bench/core";
 import {
+  armExpectationFor,
   evaluateAllTasks,
   evaluateTasksInDocker,
+  getHarnessAdapter,
+  listHarnessAdapters,
+  probeHarnessVersion,
   readCliLog,
+  recorderEnv,
+  resolveSkillsVariant,
+  runHarnessSession,
+  SKILL_BUNDLES,
 } from "@flare-bench/eval-harness";
 import {
   buildMigrationReport,
@@ -42,6 +53,11 @@ Commands:
   matrix report --in <results.json> [--compare <axis>:<baseline>:<treatment>]... [--out <file>]
 
   cli analyze --log <cli.jsonl> [--session-start <iso>]
+
+  harness list
+  harness run --harness <id> --model <id|alias> --workspace <dir> --prompt-file <file> [--skills <variant>] [--session-dir <dir>] [--max-minutes <n>] [--max-turns <n>] [--max-usd <n>] [--isolation <auto|home|flags>] [--out <file>]
+  harness parse --harness <id> --transcript <file> [--skills <variant>] [--model <id>]
+  skills resolve [--variant <id>] [--cache-dir <dir>]
 
   migrate list
   migrate run [--frameworks <comma-ids|all>] [--docker] [--refresh-cf] [--retries <n>] [--concurrency <n>] [--upload <workerUrl>] [--out <file>] [--markdown <file>]
@@ -250,6 +266,132 @@ async function main(): Promise<void> {
     console.log(
       JSON.stringify(
         analyzeCliUsage(readCliLog(values.log), values["session-start"]),
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
+  if (group === "harness" && sub === "list") {
+    for (const adapter of listHarnessAdapters()) {
+      const version = probeHarnessVersion(adapter.bin);
+      console.log(
+        `${adapter.id.padEnd(12)} ${adapter.bin.padEnd(8)} ${(version ?? "not installed").padEnd(14)} isolation=${adapter.isolationModes.join("|")} auth=${adapter.authEnv.filter((k) => !k.endsWith("_BASE_URL")).join("|")}`,
+      );
+    }
+    return;
+  }
+
+  if (group === "harness" && sub === "run") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        harness: { type: "string" },
+        model: { type: "string" },
+        skills: { type: "string", default: "none" },
+        workspace: { type: "string" },
+        "prompt-file": { type: "string" },
+        "session-dir": { type: "string" },
+        "max-minutes": { type: "string", default: "30" },
+        "max-turns": { type: "string" },
+        "max-usd": { type: "string" },
+        isolation: { type: "string", default: "auto" },
+        "cache-dir": { type: "string" },
+        out: { type: "string" },
+      },
+    });
+    if (!values.harness || !values.model || !values.workspace || !values["prompt-file"]) {
+      throw new Error("--harness, --model, --workspace and --prompt-file are required");
+    }
+    const workspaceDir = resolve(values.workspace);
+    const sessionDir = resolve(values["session-dir"] ?? `${workspaceDir}.session`);
+    mkdirSync(sessionDir, { recursive: true });
+    const res = await runHarnessSession({
+      harness: values.harness as HarnessId,
+      model: resolveModel(values.model).id,
+      skills: values.skills ?? "none",
+      workspaceDir,
+      sessionDir,
+      prompt: readFileSync(values["prompt-file"], "utf8"),
+      budget: {
+        maxWallMs: Math.max(1, Number.parseFloat(values["max-minutes"] ?? "30")) * 60_000,
+        ...(values["max-turns"] ? { maxTurns: Number.parseInt(values["max-turns"], 10) } : {}),
+        ...(values["max-usd"] ? { maxCostUsd: Number.parseFloat(values["max-usd"]) } : {}),
+      },
+      isolation: values.isolation as "auto" | "home" | "flags",
+      skillsOptions: {
+        cacheDir: resolve(values["cache-dir"] ?? ".flare-bench-work/skills-cache"),
+      },
+      env: recorderEnv({ logFile: join(sessionDir, "cli.jsonl"), offline: true }),
+    });
+    const cli = analyzeCliUsage(readCliLog(join(sessionDir, "cli.jsonl")));
+    const { parsed, ...summary } = res;
+    const report = {
+      ...summary,
+      session: parsed.session,
+      skillFilesRead: parsed.skillFilesRead,
+      reportedTurns: parsed.reportedTurns,
+      cli,
+    };
+    if (values.out) writeFileSync(values.out, JSON.stringify(report, null, 2));
+    console.log(JSON.stringify(report, null, 2));
+    if (!res.valid) process.exitCode = 2;
+    return;
+  }
+
+  if (group === "harness" && sub === "parse") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        harness: { type: "string" },
+        transcript: { type: "string" },
+        skills: { type: "string" },
+        model: { type: "string" },
+        "cache-dir": { type: "string" },
+      },
+    });
+    const adapter = getHarnessAdapter((values.harness ?? "") as HarnessId);
+    if (!adapter) throw new Error(`--harness must be one of: ${listHarnessAdapters().map((a) => a.id).join(", ")}`);
+    if (!values.transcript) throw new Error("--transcript is required");
+    const parsed = adapter.parseTranscript(readFileSync(values.transcript, "utf8"), {
+      ...(values.model ? { model: resolveModel(values.model).id } : {}),
+    });
+    const audit = values.skills
+      ? auditArm(
+          parsed.session,
+          armExpectationFor(
+            resolveSkillsVariant(values.skills, {
+              cacheDir: resolve(values["cache-dir"] ?? ".flare-bench-work/skills-cache"),
+            }),
+          ),
+        )
+      : undefined;
+    console.log(JSON.stringify({ ...parsed, ...(audit ? { audit } : {}) }, null, 2));
+    return;
+  }
+
+  if (group === "skills" && sub === "resolve") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        variant: { type: "string", default: "cloudflare" },
+        "cache-dir": { type: "string" },
+      },
+    });
+    const bundles = resolveSkillsVariant(values.variant ?? "cloudflare", {
+      cacheDir: resolve(values["cache-dir"] ?? ".flare-bench-work/skills-cache"),
+    });
+    console.log(
+      JSON.stringify(
+        bundles.map((b) => ({
+          id: b.source.id,
+          dir: b.dir,
+          ref: b.ref,
+          pinned: SKILL_BUNDLES[b.source.id].ref,
+          verified: b.verified,
+          skills: b.skillNames.length,
+        })),
         null,
         2,
       ),

@@ -50,6 +50,30 @@ Cells run trial-major with variant order shuffled per (trial, task) block, so an
 
 ---
 
+### Harness adapters and the skills arm
+
+A harness adapter ([packages/eval-harness/src/harnesses/adapters.ts](packages/eval-harness/src/harnesses/adapters.ts)) turns a cell into one headless agent command and its transcript back into normalized `AgentTelemetry` (exit reason, turns, tool calls, tokens, cost, skills invoked). Adapters exist for Claude Code (`claude -p --output-format stream-json`) and Codex (`codex exec --json`, experimental).
+
+`runHarnessSession()` ([packages/eval-harness/src/harnesses/session.ts](packages/eval-harness/src/harnesses/session.ts)) runs the command with:
+
+- **A scrubbed environment.** Only an allowlist of host variables plus the harness's own credentials reach the agent; the operator's tokens and the parent agent's session markers do not. `cf` is pointed at an empty config directory so a stored Cloudflare login is never found.
+- **A wall-clock budget enforced from outside.** The process group gets SIGINT at the limit (so the harness can still write its result), then SIGKILL. Turn and cost caps are passed to harnesses that support them.
+- **An audited skills arm.** "Skills on" loads Cloudflare's official skills from a checkout pinned to an exact commit ([packages/eval-harness/src/harnesses/skills.ts](packages/eval-harness/src/harnesses/skills.ts)) — as a session-only plugin for Claude Code, as copied skill folders for Codex — without the bundle's remote MCP server, so the arm measures guidance only. The two arms differ by that one flag. After the run, `auditArm()` checks the harness's own session-start report: a skills-off cell that loaded a plugin, an MCP server or any Cloudflare skill, or a skills-on cell whose plugin failed to load, is marked invalid instead of scored.
+
+Every agent gets the same brief: the task prompt plus fixed ground rules that describe the environment and the finish line, never how to build the app ([packages/eval-harness/src/harnesses/brief.ts](packages/eval-harness/src/harnesses/brief.ts)).
+
+```bash
+pnpm exec tsx packages/cli/src/index.ts harness list
+pnpm exec tsx packages/cli/src/index.ts skills resolve
+pnpm exec tsx packages/cli/src/index.ts harness run --harness claude-code --model sonnet --skills cloudflare \
+  --workspace ./ws --prompt-file brief.md --max-minutes 20 --max-turns 80 --max-usd 5
+pnpm exec tsx packages/cli/src/index.ts harness parse --harness claude-code --transcript transcript.jsonl --skills none
+```
+
+Isolation is `home` (private `$HOME`, credentials from the environment — the mode for containers) or `flags` (operator's stored login, isolation from `--setting-sources "" --strict-mcp-config`; Claude Code only). Codex reads skills and instructions from `$HOME`, so it only runs with a private home.
+
+---
+
 ### CLI usability telemetry
 
 Every `cf` (and `wrangler`) invocation an agent makes is recorded by a Node preload ([packages/eval-harness/src/cli-recorder/recorder.cjs](packages/eval-harness/src/cli-recorder/recorder.cjs)) that works however the CLI is launched — `npx`, npm scripts, `node_modules/.bin`, a global install. It logs argv, exit code, duration and output tails, and forces an invalid API token so a session can never reach a real account.

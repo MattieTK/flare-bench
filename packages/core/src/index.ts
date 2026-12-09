@@ -11,3 +11,4 @@ export * from "./experiment.ts";
 export * from "./stats.ts";
 export * from "./experiment-report.ts";
 export * from "./cli-usability.ts";
+export * from "./transcripts.ts";
