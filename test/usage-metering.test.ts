@@ -55,6 +55,12 @@ interface Faults {
   forgetsOnRestart?: boolean;
   /** Keeps totals over a restart but not the batch ids it has seen. */
   forgetsBatchIds?: boolean;
+  /** Answers before saving: killed, it loses the last this-many batches it acknowledged, ids and units both. */
+  unsavedOnCrash?: number;
+  /** Killed, it keeps the units of the last this-many batches and loses their ids. */
+  idsUnsavedOnCrash?: number;
+  /** Does not come back after being killed. */
+  staysDownAfterCrash?: boolean;
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 3));
@@ -66,6 +72,8 @@ class FakeMetering {
   private seen = new Set<string>();
   private cache = new Map<string, { at: number; body: unknown }>();
   private server?: Server;
+  /** Batches counted, newest last: what a crash can take back. */
+  private journal: Array<{ batchId: string; events: Array<{ period: string; customerId: string; units: number }> }> = [];
 
   constructor(private readonly faults: Faults = {}) {}
 
@@ -93,6 +101,24 @@ class FakeMetering {
       this.seen.clear();
     }
     if (this.faults.forgetsBatchIds) this.seen.clear();
+    return this.start();
+  }
+
+  /** Stops without finishing what is in flight, and starts again. */
+  async crash(): Promise<string> {
+    await this.stop();
+    this.cache.clear();
+    if (this.faults.staysDownAfterCrash) throw new Error("exited early (1)");
+    for (const lost of this.journal.splice(-(this.faults.unsavedOnCrash ?? 0), this.faults.unsavedOnCrash ?? 0)) {
+      this.seen.delete(lost.batchId);
+      for (const e of lost.events) {
+        const totals = this.periodTotals(e.period);
+        totals.set(e.customerId, (totals.get(e.customerId) ?? 0) - e.units);
+      }
+    }
+    for (const lost of this.journal.slice(-(this.faults.idsUnsavedOnCrash ?? 0) || this.journal.length)) {
+      this.seen.delete(lost.batchId);
+    }
     return this.start();
   }
 
@@ -156,6 +182,7 @@ class FakeMetering {
       this.seen.add(body.batchId);
     }
     await this.addAll(parsed);
+    this.journal.push({ batchId: body.batchId, events: parsed });
     return [200, { accepted: parsed.length, duplicate: false }];
   }
 
@@ -235,7 +262,10 @@ async function failing(faults: Faults): Promise<{ failed: string[]; all: CheckRe
   try {
     const first = context(await app.start());
     const graded = await usageMeteringTask.grade(first);
-    const after = await usageMeteringTask.afterRestart!(context(await app.restart()), graded.carry);
+    const after = await usageMeteringTask.afterRestart!(
+      { ...context(await app.restart()), crash: () => app.crash() },
+      graded.carry,
+    );
     const all = [...graded.checks, ...after];
     return {
       failed: all.filter((c) => !c.passed).map((c) => c.id),
@@ -263,6 +293,8 @@ describe("usage-metering grader", () => {
       visibleWithinMs: 250,
       pollMs: 25,
       settleMs: 20,
+      crashBatches: 60,
+      crashAfterAcks: 20,
     });
   });
   afterAll(() => {
@@ -330,6 +362,39 @@ describe("usage-metering grader", () => {
   it("catches totals that survive a restart when the batch ids do not", async () => {
     expect((await failing({ forgetsBatchIds: true })).failed).toEqual(["restart-duplicate-refused", "restart-still-counts"]);
   });
+
+  it("kills the app in the middle of ingest, and a correct implementation loses nothing", async () => {
+    const { failed, all } = await failing({});
+    expect(failed).toEqual([]);
+    const kept = all.find((c) => c.id === "crash-acknowledged-kept")!;
+    // The kill really did land mid-stream: some acknowledged, and not all 60 sent.
+    const [, acknowledged] = kept.detail!.match(/killed with (\d+) batches acknowledged/)!;
+    expect(Number(acknowledged)).toBeGreaterThanOrEqual(20);
+    expect(Number(acknowledged)).toBeLessThan(60);
+    expect(all.find((c) => c.id === "crash-resend-exact")!.detail).toContain("60 batches sent again, 0 not answered 200");
+  });
+
+  // More than the eight that can be in flight, so some of what is lost was certainly acknowledged.
+  it("catches an app that answers before it saves: it survives a restart and not a kill", async () => {
+    const { failed, all } = await failing({ unsavedOnCrash: 15 });
+    // Resending puts the lost batches back, so the totals end up exact. The
+    // loss is only visible before the resend, which is when it matters: a
+    // gateway does not resend what was acknowledged.
+    expect(failed).toEqual(["crash-acknowledged-kept"]);
+    expect(all.find((c) => c.id === "crash-acknowledged-kept")!.detail).toMatch(/has \d+, acknowledged \d+/);
+  });
+
+  it("catches a kill that keeps the units of a batch and loses its id", async () => {
+    const { failed, all } = await failing({ idsUnsavedOnCrash: 15 });
+    expect(failed).toEqual(["crash-acknowledged-kept", "crash-resend-exact"]);
+    expect(all.find((c) => c.id === "crash-acknowledged-kept")!.detail).toMatch(/accepted a second time: [1-9]/);
+  });
+
+  it("fails both checks, with the reason, when the app does not come back", async () => {
+    const { failed, all } = await failing({ staysDownAfterCrash: true });
+    expect(failed).toEqual(["crash-acknowledged-kept", "crash-resend-exact"]);
+    expect(all.find((c) => c.id === "crash-resend-exact")!.detail).toContain("did not come back after being killed");
+  });
 });
 
 describe("usage-metering task", () => {
@@ -363,7 +428,7 @@ describe("usage-metering task", () => {
 
   it("has calibration solutions for a sound alternative, for each way of being over budget, and for losing data", () => {
     const solutions = usageMeteringTask.calibration!;
-    expect(solutions.map((s) => s.id)).toEqual(["counter-rows", "scan-overages", "event-rows", "memory-only", "minute-save", "sync-fold", "invoice-per-customer"]);
+    expect(solutions.map((s) => s.id)).toEqual(["counter-rows", "scan-overages", "event-rows", "memory-only", "minute-save", "sync-fold", "invoice-per-customer", "ack-then-save"]);
     // The two that pass and are there for what they cost say what that is.
     expect(solutions.filter((s) => s.expect.status === "passed").map((s) => [s.id, s.expect.costRatio !== undefined])).toEqual([
       ["counter-rows", false],

@@ -194,6 +194,16 @@ function killProcessGroup(pid: number | undefined): void {
   }, 800);
 }
 
+/** Ends a process group at once, with a signal nothing in it can handle or delay. */
+function killProcessGroupNow(pid: number | undefined): void {
+  if (!pid) return;
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    // already gone
+  }
+}
+
 /**
  * How the app under test is served for grading.
  * - `built-output`: `vite preview` runs the Build Output that `cf build`
@@ -555,20 +565,41 @@ export async function evaluateTask(
         contextChecks.push(failed(err instanceof Error ? err.message : String(err)));
       }
       if (server) {
-        devPid = server.pid;
-        observer.watch(server.baseUrl);
+        // `crash` replaces the server, so what is cleaned up is whichever is current.
+        let current = server;
+        devPid = current.pid;
+        observer.watch(current.baseUrl);
         const stop = observer.install();
+        const crash = async (): Promise<string> => {
+          killProcessGroupNow(current.pid);
+          // The group is gone when the signal is delivered; the port and the
+          // storage files are free a moment after.
+          await new Promise((r) => setTimeout(r, 300));
+          const port = await findFreePort();
+          emit("info", "boot", `Killed the app without warning; starting it again on port ${port}...`);
+          current = await startLocalServer(
+            serveMode,
+            workDir,
+            port,
+            (line) => emit("info", "workerd:crash", line),
+            sandboxEnv,
+          );
+          devPid = current.pid;
+          observer.watch(current.baseUrl);
+          return current.baseUrl;
+        };
         try {
           contextChecks.push(
             ...(await taskModule.afterRestart(
               {
-                baseUrl: server.baseUrl,
+                baseUrl: current.baseUrl,
                 projectDir: workDir,
                 persistDir,
                 spec,
                 meter: createPhaseMeter(),
                 observe: (endpoint, value) => observer.observe(endpoint, value),
                 emit: (level, message, data) => emit(level, "grade:restart", message, data),
+                crash,
               },
               gradeRes.carry,
             )),
@@ -577,7 +608,7 @@ export async function evaluateTask(
           contextChecks.push(failed(`the check threw: ${err instanceof Error ? err.message : String(err)}`));
         } finally {
           stop();
-          killProcessGroup(server.pid);
+          killProcessGroup(current.pid);
           devPid = undefined;
           await new Promise((r) => setTimeout(r, 400));
         }
