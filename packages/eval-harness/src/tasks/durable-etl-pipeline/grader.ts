@@ -160,6 +160,7 @@ export const durableEtlPipelineTask: TaskGraderModule = {
     const samples: number[] = [];
     let errors = 0;
     const totalOps = 80;
+    const endQuery = ctx.meter.begin("query");
     const tLoad = performance.now();
     await Promise.all(
       Array.from({ length: totalOps }, async (_, i) => {
@@ -181,6 +182,7 @@ export const durableEtlPipelineTask: TaskGraderModule = {
       errors,
       performance.now() - tLoad,
     );
+    endQuery(totalOps);
 
     return {
       checks,

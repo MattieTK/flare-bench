@@ -177,6 +177,7 @@ export const edgeCacheShieldTask: TaskGraderModule = {
       const samples: number[] = [];
       let errors = 0;
       const totalOps = 250;
+      const endRead = ctx.meter.begin("cached-read");
       const tLoad = performance.now();
       let nextIdx = 0;
       await Promise.all(
@@ -197,6 +198,7 @@ export const edgeCacheShieldTask: TaskGraderModule = {
         errors,
         performance.now() - tLoad,
       );
+      endRead(totalOps);
       const loadOriginHits = originHits - hitsBeforeLoad;
 
       return {

@@ -185,6 +185,7 @@ export const collabCrdtEngineTask: TaskGraderModule = {
       // 3. Throughput benchmark: 150 rapid WebSocket CRDT ops
       const samples: number[] = [];
       let errors = 0;
+      const endEdit = ctx.meter.begin("edit");
       const tBenchStart = performance.now();
       for (let i = 0; i < 150; i++) {
         const sender = i % 3 === 0 ? s1 : i % 3 === 1 ? s2 : s3;
@@ -203,6 +204,7 @@ export const collabCrdtEngineTask: TaskGraderModule = {
         }
       }
       const benchDur = performance.now() - tBenchStart;
+      endEdit(150);
       const latency = computeLatencyHistogram(samples, errors, benchDur);
 
       // 4. Snapshot compaction to R2 + DO SQLite pruning + D1 FTS5 full-text search
