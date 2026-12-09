@@ -16,6 +16,9 @@ import {
   type Interval,
 } from "./stats.ts";
 import type { ContainerProvenance } from "./cell-container.ts";
+import { describeDesign } from "./design.ts";
+import { BUDGET_CHECK_ID } from "./efficiency-score.ts";
+import { getEvalTaskById } from "./tasks.ts";
 import type { EvalTaskResult } from "./types.ts";
 
 /** One graded cell: what was run, how the agent behaved, what it built. */
@@ -104,6 +107,75 @@ function costRatioOf(r: CellResult): number | null {
 export function isPassWithinBudget(r: CellResult, budget = COST_BUDGET_RATIO): boolean {
   const ratio = costRatioOf(r);
   return isPass(r) && ratio !== null && ratio <= budget;
+}
+
+/**
+ * One design, as measured, on one task: who chose it and how it fared.
+ *
+ * Only meaningful where the task lets the agent choose. On a task that
+ * prescribes its bindings every cell lands in one row, which is the answer.
+ */
+export interface DesignSummary {
+  taskId: string;
+  /** The products the workload touched: `DesignFingerprint.label`. */
+  label: string;
+  cells: number;
+  passes: number;
+  /** Cells that failed the task's stated budget. Null when the task has none. */
+  overBudget: number | null;
+  medianMonthlyUsd: number | null;
+  medianCostRatio: number | null;
+  /** The cheapest cell's description, as an example of the design done well. */
+  cheapest: string;
+  /** Rows written per operation of the task's hot phase: lowest and highest among the cells. */
+  rowsWrittenPerOp: { min: number; max: number } | null;
+  /** `model / skills`, with a count when chosen more than once. */
+  chosenBy: string[];
+}
+
+/** One row per task and design, cheapest design first within a task. */
+export function summarizeDesigns(results: CellResult[]): DesignSummary[] {
+  const rows: DesignSummary[] = [];
+  const withDesign = scoredCells(results).filter((r) => r.result.design);
+  for (const [taskId, cells] of groupBy(withDesign, (r) => r.cell.taskId)) {
+    const hot = getEvalTaskById(taskId)?.scale?.phases.find((p) => p.hot)?.id;
+    for (const [label, group] of groupBy(cells, (r) => r.result.design!.label)) {
+      const bills = group
+        .map((r) => r.result.efficiency?.monthlyUsd)
+        .filter((v): v is number => typeof v === "number");
+      const ratios = group.map(costRatioOf).filter((v): v is number => v !== null);
+      const budgeted = group.filter((r) => r.result.checks.some((c) => c.id === BUDGET_CHECK_ID));
+      const shapes = group.flatMap((r) => {
+        const all = r.result.design!.perOperation;
+        const shape = all.find((p) => p.phaseId === hot) ?? all[0];
+        return shape ? [shape.rowsWritten] : [];
+      });
+      const cheapest = [...group].sort(
+        (a, b) => (a.result.efficiency?.monthlyUsd ?? Infinity) - (b.result.efficiency?.monthlyUsd ?? Infinity),
+      )[0];
+      const choosers = groupBy(group, (r) => `${r.cell.model} / ${r.cell.skills}`);
+      rows.push({
+        taskId,
+        label,
+        cells: group.length,
+        passes: group.filter(isPass).length,
+        overBudget: budgeted.length
+          ? budgeted.filter((r) => r.result.checks.some((c) => c.id === BUDGET_CHECK_ID && !c.passed)).length
+          : null,
+        medianMonthlyUsd: bills.length ? median(bills) : null,
+        medianCostRatio: ratios.length ? median(ratios) : null,
+        cheapest: describeDesign(cheapest.result.design!, hot),
+        rowsWrittenPerOp: shapes.length ? { min: Math.min(...shapes), max: Math.max(...shapes) } : null,
+        chosenBy: [...choosers].map(([who, n]) => (n.length > 1 ? `${who} ×${n.length}` : who)).sort(),
+      });
+    }
+  }
+  return rows.sort(
+    (a, b) =>
+      a.taskId.localeCompare(b.taskId) ||
+      (a.medianMonthlyUsd ?? Infinity) - (b.medianMonthlyUsd ?? Infinity) ||
+      a.label.localeCompare(b.label),
+  );
 }
 
 function groupBy<T>(items: T[], key: (item: T) => string): Map<string, T[]> {
@@ -406,6 +478,24 @@ export function renderExperimentReport(
           `| ${p.taskId} | ${p.context || "—"} | ${pct(p.baselinePassRate)} | ${pct(p.treatmentPassRate)} | ${num(p.baselineScore)} | ${num(p.treatmentScore)} | ${signed(p.scoreDelta)} |`,
         );
       }
+    }
+  }
+  const designs = summarizeDesigns(results);
+  if (designs.length > 0) {
+    lines.push(
+      "",
+      "### Designs, as measured",
+      "",
+      "The products each solution's workload touched, from the runtime's records, not from its source or its config.",
+      "",
+      "| Task | Design | Cells | Passed | Over budget | Median bill | vs reference | Rows written / op | Chosen by |",
+      "|---|---|---:|---:|---:|---:|---:|---:|---|",
+    );
+    for (const d of designs) {
+      const rows = d.rowsWrittenPerOp;
+      lines.push(
+        `| ${d.taskId} | ${d.label} | ${d.cells} | ${d.passes} | ${d.overBudget === null ? "—" : d.overBudget} | ${d.medianMonthlyUsd === null ? "—" : `$${d.medianMonthlyUsd.toFixed(2)}/mo`} | ${d.medianCostRatio === null ? "—" : `${d.medianCostRatio.toFixed(2)}×`} | ${rows === null ? "—" : rows.min === rows.max ? rows.min : `${rows.min}–${rows.max}`} | ${d.chosenBy.join("; ")} |`,
+      );
     }
   }
   const invalid = results.filter((r) => r.valid === false);

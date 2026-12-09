@@ -20,3 +20,4 @@ export * from "./reference-baselines.ts";
 export * from "./built-config.ts";
 export * from "./contract.ts";
 export * from "./cell-container.ts";
+export * from "./design.ts";

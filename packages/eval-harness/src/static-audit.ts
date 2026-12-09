@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { hostSandboxEnv } from "./sandbox.ts";
-import type { CheckResult, EvalTaskSpec } from "@flare-bench/core";
+import type { BuiltConfig, CheckResult, EvalTaskSpec } from "@flare-bench/core";
 import { buildExtraContexts, checkTaskConfig, readBuiltConfig } from "./config-eval.ts";
 import {
   analyzeBuildOutput,
@@ -49,6 +49,8 @@ export async function auditTaskArchitecture(
   bundleRawBytes: number;
   bundleGzipBytes: number;
   assetBytes: number;
+  /** The production build's evaluated config, or null when it did not build. */
+  built: BuiltConfig | null;
 }> {
   const checks: CheckResult[] = [];
   const cfBin = resolveCfBin(projectDir);
@@ -229,5 +231,6 @@ export async function auditTaskArchitecture(
     bundleRawBytes: buildOut.bundleRawBytes,
     bundleGzipBytes: buildOut.bundleGzipBytes,
     assetBytes: buildOut.assetBytes,
+    built,
   };
 }

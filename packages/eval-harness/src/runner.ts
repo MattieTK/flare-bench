@@ -17,7 +17,9 @@ import {
   computeFrontierScore,
   estimateCostPer1MOps,
   budgetCheck,
+  describeDesign,
   evaluateEfficiency,
+  fingerprintDesign,
   phaseMonthlyUsage,
   priceMonthlyUsage,
   primaryPhase,
@@ -709,6 +711,14 @@ export async function evaluateTask(
     }
     const costPer1M = resourcesPartial.estimatedCostPer1MOpsUsd;
 
+    const design = fingerprintDesign(arch.built, usage) ?? undefined;
+    if (design) {
+      const hot = spec.scale?.phases.find((p) => p.hot)?.id;
+      emit("info", "design", `Design as measured: ${describeDesign(design, hot)}`);
+      if (design.declaredUnused.length) {
+        emit("info", "design", `Declared and never used in this run: ${design.declaredUnused.join(", ")}`);
+      }
+    }
     const budgetChecks = spec.budget ? [budgetCheck(spec.budget, efficiency)] : [];
     for (const c of budgetChecks) emit(c.passed ? "info" : "warn", "efficiency", `${c.name}: ${c.detail}`);
     const allChecks = [...gradeRes.checks, ...contextChecks, ...budgetChecks, ...arch.checks];
@@ -759,6 +769,7 @@ export async function evaluateTask(
       usage,
       efficiency,
       contract,
+      design,
       evalDurationMs: Date.now() - startMs,
       createdAt: new Date().toISOString(),
     };

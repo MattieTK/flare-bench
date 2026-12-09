@@ -1,6 +1,7 @@
 import type { CliUsabilityReport } from "./cli-usability.ts";
 import type { TaskConfigSpec } from "./built-config.ts";
 import type { ApiContract, ContractObservation } from "./contract.ts";
+import type { DesignFingerprint } from "./design.ts";
 import type { EfficiencyResult } from "./efficiency-score.ts";
 import type { ScaleProfile } from "./usage.ts";
 import type { MeasuredUsage } from "./usage-spans.ts";
@@ -184,6 +185,8 @@ export interface EvalTaskResult {
   efficiency?: EfficiencyResult;
   /** What the grader read from the app, checked against the task's contract. */
   contract?: ContractObservation;
+  /** Which products the solution declares and which its measured workload used. */
+  design?: DesignFingerprint;
   evalDurationMs: number;
   attempts?: number;
   retried?: boolean;
