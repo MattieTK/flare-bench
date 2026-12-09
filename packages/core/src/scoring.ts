@@ -47,7 +47,7 @@ export function scoreToGrade(score: number): ScoreGrade {
  * Computes the Frontier Score (0..100) balancing:
  * - Correctness & Concurrency (45%)
  * - Speed & Throughput (25%)
- * - Resource & Cost Efficiency (20%)
+ * - Resource & Cost Efficiency (20%): projected bill vs the reference solution, bundle, D1 rows, DO storage
  * - Architecture & Cloudflare Deployability (10%)
  *
  * Includes an explicit anti-gaming gate: if functional/concurrency/fault correctness is < 50%,
@@ -58,6 +58,7 @@ export function computeFrontierScore(
   checks: CheckResult[],
   latency: LatencyHistogram,
   resources: ResourceMetrics,
+  efficiency?: { costScore?: number },
 ): FrontierScoreBreakdown {
   const behaviorChecks = checks.filter((c) => c.category !== "architecture");
   const archChecks = checks.filter((c) => c.category === "architecture");
@@ -86,10 +87,12 @@ export function computeFrontierScore(
   const ops = Math.max(1, resources.workloadOps || spec.workloadOps);
   const d1RowsPerOp = (resources.d1RowsRead + resources.d1RowsWritten) / ops;
   const bundleScore = scoreLowerIsBetter(resources.bundleGzipBytes, spec.sla.maxBundleGzipBytes);
-  const costScore = scoreLowerIsBetter(
-    resources.estimatedCostPer1MOpsUsd,
-    spec.sla.targetCostPer1MUsd,
-  );
+  // Cost is scored against the reference solution's projected bill under the
+  // same workload when that comparison exists; the absolute per-1M target is
+  // only the fallback for an unmetered run or a task without a baseline.
+  const costScore =
+    efficiency?.costScore ??
+    scoreLowerIsBetter(resources.estimatedCostPer1MOpsUsd, spec.sla.targetCostPer1MUsd);
   const d1Score = scoreLowerIsBetter(d1RowsPerOp, spec.sla.maxD1RowsPerOp);
   const doStorageScore = scoreLowerIsBetter(
     resources.doSqliteDbBytes,

@@ -1,5 +1,6 @@
 import {
   ensureLedgerD1Schema,
+  ledgerInsert,
   TenantMeterDO,
   type LedgerEnv,
   type TenantConfigInput,
@@ -95,7 +96,7 @@ export default {
           .first<{ settled_units: number; event_count: number }>(),
         env.LEDGER_DB.prepare(
           `SELECT idempotency_key, units, created_at
-           FROM ledger_events WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 20`,
+           FROM ledger_events WHERE tenant_id = ? ORDER BY seq DESC LIMIT 20`,
         )
           .bind(tenantId)
           .all(),
@@ -122,7 +123,7 @@ export default {
 
       const { results } = await env.LEDGER_DB.prepare(
         `SELECT idempotency_key, tenant_id, units, metadata_json, created_at
-         FROM ledger_events WHERE tenant_id = ? ORDER BY created_at ASC`,
+         FROM ledger_events WHERE tenant_id = ? ORDER BY seq ASC`,
       )
         .bind(tenantId)
         .all();
@@ -153,29 +154,30 @@ export default {
   async queue(batch: MessageBatch<UsageQueueMessage>, env: LedgerEnv): Promise<void> {
     if (batch.messages.length === 0) return;
     await ensureLedgerD1Schema(env.LEDGER_DB);
-    const stmts = batch.messages.map((m) =>
-      env.LEDGER_DB.prepare(
-        `INSERT OR IGNORE INTO ledger_events (idempotency_key, tenant_id, units, metadata_json, created_at)
-         VALUES (?, ?, ?, ?, ?)`,
-      ).bind(
-        m.body.idempotencyKey,
-        m.body.tenantId,
-        m.body.units,
-        m.body.metadataJson,
-        m.body.createdAt,
-      ),
+    const bodies = batch.messages.map((m) => m.body);
+    await env.LEDGER_DB.batch(
+      bodies.flatMap((b) => b.events.map((e) => ledgerInsert(env.LEDGER_DB, b.tenantId, e))),
     );
-    await env.LEDGER_DB.batch(stmts);
-    const byTenant = new Map<string, string[]>();
-    for (const m of batch.messages) {
-      const list = byTenant.get(m.body.tenantId) ?? [];
-      list.push(m.body.idempotencyKey);
-      byTenant.set(m.body.tenantId, list);
+
+    // Report each tenant's runs in sequence order so the settled watermark advances.
+    const byTenant = new Map<string, UsageQueueMessage[]>();
+    for (const b of bodies) {
+      const list = byTenant.get(b.tenantId) ?? [];
+      list.push(b);
+      byTenant.set(b.tenantId, list);
     }
     await Promise.all(
-      [...byTenant.entries()].map(async ([tenantId, keys]) => {
+      [...byTenant.entries()].map(async ([tenantId, runs]) => {
+        runs.sort((a, b) => a.fromSeq - b.fromSeq);
+        // Merge adjacent runs: one Durable Object call per contiguous range.
+        const merged: Array<{ from: number; to: number }> = [];
+        for (const r of runs) {
+          const last = merged[merged.length - 1];
+          if (last && r.fromSeq <= last.to + 1) last.to = Math.max(last.to, r.toSeq);
+          else merged.push({ from: r.fromSeq, to: r.toSeq });
+        }
         const stub = env.RATE_DO.get(env.RATE_DO.idFromName(tenantId));
-        await stub.ackSettled(keys);
+        for (const m of merged) await stub.ackSettled(m.from, m.to);
       }),
     );
     batch.ackAll();

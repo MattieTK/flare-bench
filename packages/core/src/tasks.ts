@@ -34,6 +34,12 @@ export const EVAL_TASKS: EvalTaskSpec[] = [
       maxD1RowsPerOp: 4,
       maxDoStorageBytes: 512_000,
     },
+    scale: {
+      description: "100M metered API calls a month across 5,000 tenants, each settled to the ledger",
+      phases: [
+        { id: "consume", label: "Metered consume, including settlement", opsPerMonth: 100_000_000, hot: true },
+      ],
+    },
     checkWeights: {
       functional: 0.4,
       concurrency: 0.4,
@@ -90,6 +96,15 @@ Performance & Resource Constraints:
       targetCostPer1MUsd: 2.2,
       maxD1RowsPerOp: 3,
       maxDoStorageBytes: 512_000,
+    },
+    scale: {
+      description:
+        "50M edits a month over 20,000 documents, 10,000 sockets open at once (5 per document), 500k compactions",
+      phases: [
+        { id: "edit", label: "Edit broadcast over WebSocket", opsPerMonth: 50_000_000, hot: true },
+        { id: "compact", label: "Snapshot compaction", opsPerMonth: 500_000 },
+      ],
+      connections: { concurrent: 10_000, perObject: 5 },
     },
     checkWeights: {
       functional: 0.4,
@@ -152,6 +167,13 @@ Performance & Resource Constraints:
       maxD1RowsPerOp: 6,
       maxDoStorageBytes: 512_000,
     },
+    scale: {
+      description: "3M ingested batches and 10M analytical queries a month",
+      phases: [
+        { id: "ingest", label: "Batch ingest through the pipeline", opsPerMonth: 3_000_000 },
+        { id: "query", label: "Partition-pruned query", opsPerMonth: 10_000_000, hot: true },
+      ],
+    },
     checkWeights: {
       functional: 0.4,
       concurrency: 0.3,
@@ -205,6 +227,12 @@ Required HTTP API:
       maxD1RowsPerOp: 0,
       maxDoStorageBytes: 512_000,
       maxOriginRatio: 0.15,
+    },
+    scale: {
+      description: "500M cached reads a month",
+      phases: [
+        { id: "cached-read", label: "Read served from cache", opsPerMonth: 500_000_000, hot: true },
+      ],
     },
     checkWeights: {
       functional: 0.35,
@@ -260,6 +288,12 @@ Required HTTP API:
       targetCostPer1MUsd: 2.8,
       maxD1RowsPerOp: 4,
       maxDoStorageBytes: 512_000,
+    },
+    scale: {
+      description: "30M plugin invocations a month across 2,000 tenants",
+      phases: [
+        { id: "invoke", label: "Warm plugin invocation", opsPerMonth: 30_000_000, hot: true },
+      ],
     },
     checkWeights: {
       functional: 0.35,

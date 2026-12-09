@@ -15,10 +15,15 @@ import {
   analyzeCliUsage,
   computeFrontierScore,
   estimateCostPer1MOps,
+  evaluateEfficiency,
+  phaseMonthlyUsage,
+  priceMonthlyUsage,
   primaryPhase,
   EVAL_TASKS,
   getEvalTaskById,
+  REFERENCE_BASELINES,
   runEvalWithRetries,
+  type EfficiencyResult,
   type EvalRunSummary,
   type CliUsabilityReport,
   type EvalTaskResult,
@@ -495,12 +500,36 @@ export async function evaluateTask(
     resourcesPartial.estimatedCostPer1MOpsUsd = cost.totalPer1MOpsUsd;
     resourcesPartial.costBreakdownUsd = cost.breakdownUsd;
 
+    // Projected bill at the task's scale, scored against the reference's.
+    let efficiency: EfficiencyResult | undefined;
+    if (usage && spec.scale) {
+      efficiency = evaluateEfficiency(
+        spec.scale,
+        usage.phases,
+        options.ignoreBaseline ? undefined : REFERENCE_BASELINES[taskId],
+      );
+      for (const note of efficiency.notes) emit("info", "efficiency", note);
+      // The rate-card price of the measured load phase replaces the legacy
+      // per-1M estimate, which assumed one Worker request per operation.
+      if (primary && primary.ops > 0) {
+        const perMillion = priceMonthlyUsage(phaseMonthlyUsage(primary, 1_000_000), {
+          applyAllowances: false,
+        });
+        resourcesPartial.estimatedCostPer1MOpsUsd = perMillion.totalUsd;
+        resourcesPartial.costBreakdownUsd = Object.fromEntries(
+          perMillion.byProduct.map((p) => [p.product, p.usd]),
+        );
+      }
+    }
+    const costPer1M = resourcesPartial.estimatedCostPer1MOpsUsd;
+
     const allChecks = [...gradeRes.checks, ...arch.checks];
     const score = computeFrontierScore(
       spec,
       allChecks,
       gradeRes.latency,
       resourcesPartial,
+      efficiency,
     );
 
     const passedBehavior = gradeRes.checks.filter((c) => c.passed).length;
@@ -514,7 +543,13 @@ export async function evaluateTask(
     emit(
       status === "passed" ? "success" : "warn",
       "complete",
-      `Task ${taskId}: score=${score.total} (${score.grade}), p99=${gradeRes.latency.p99Ms}ms, rps=${gradeRes.latency.rps}, cost=$${cost.totalPer1MOpsUsd}/1M`,
+      `Task ${taskId}: score=${score.total} (${score.grade}), p99=${gradeRes.latency.p99Ms}ms, rps=${gradeRes.latency.rps}, cost=$${costPer1M}/1M${
+        efficiency
+          ? `, bill=$${efficiency.monthlyUsd.toFixed(2)}/mo${
+              efficiency.costRatio !== undefined ? ` (${efficiency.costRatio}x reference)` : ""
+            }`
+          : ""
+      }`,
     );
 
     return {
@@ -530,6 +565,7 @@ export async function evaluateTask(
       agentDurationMs,
       cli,
       usage,
+      efficiency,
       evalDurationMs: Date.now() - startMs,
       createdAt: new Date().toISOString(),
     };

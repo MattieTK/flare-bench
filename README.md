@@ -110,7 +110,28 @@ The spans come from the runtime the app runs on and the explorer API is reachabl
 
 A correct app can still be a costly one. [packages/core/src/rate-card.ts](packages/core/src/rate-card.ts) holds the Workers Paid rate card — every rate cites the Cloudflare pricing page it was read from on `RATE_CARD_RETRIEVED_AT` — and `priceMonthlyUsage()` prices a month of usage either as invoiced (allowances and round-up rules applied) or as marginal cost (the basis for comparing two designs).
 
-[packages/core/src/usage.ts](packages/core/src/usage.ts) projects measured usage to a task's scale. A task declares a `ScaleProfile` (how often each workload phase happens per month, how much data is retained, how many connections stay open); `projectEfficiency()` scales the per-phase `UsageCounters` to it, prices the result, and attaches findings where a primitive is used against its pricing model (table scans, KV writes on the hot path, several Durable Object calls per request, R2 lists per request, WebSockets without hibernation, Dynamic Workers without a stable id, one Durable Object carrying a high-rate path). Each finding states the measurement that triggered it and the dollars at stake. `scoreCostRatio()` scores a candidate's projected cost against the reference solution's under the same load.
+[packages/core/src/usage.ts](packages/core/src/usage.ts) projects measured usage to a task's scale. A task declares a `ScaleProfile` (how often each workload phase happens per month, how much data is retained, how many connections stay open); `projectEfficiency()` scales the per-phase `UsageCounters` to it, prices the result, and attaches findings where a primitive is used against its pricing model (table scans, KV writes on the hot path, several Durable Object calls per request, R2 lists per request, WebSockets without hibernation, Dynamic Workers without a stable id, one Durable Object carrying a high-rate path). Each finding states the measurement that triggered it and the dollars at stake.
+
+**Scored against the reference, not a guessed target.** Every task declares its scale in [packages/core/src/tasks.ts](packages/core/src/tasks.ts) (for example "100M metered API calls a month across 5,000 tenants") with phase ids that match the phases its grader meters. `eval rebaseline` runs each reference solution through the harness three times and stores the median projected bill in [packages/core/src/reference-baselines.ts](packages/core/src/reference-baselines.ts). A candidate's cost score is `scoreCostRatio(candidate, reference)`: 100 up to 1.1× the reference, about 51 at 3×, 18 at 10×; no bonus for being cheaper. It replaces the absolute `$ / 1M ops` target in the Frontier Score's resource component whenever the run was metered. A bill missing a phase is not scored — it would be cheaper for the wrong reason — and the absolute target is the fallback.
+
+| Task | Scale | Reference bill | Dominant line |
+| --- | --- | --- | --- |
+| `edge-rate-ledger` | 100M consumes / month | $457 / month ($4.57 / M) | Durable Object rows written |
+| `collab-crdt-engine` | 50M edits, 500k compactions | $337 / month | Durable Object rows written |
+| `durable-etl-pipeline` | 3M batches, 10M queries | $224 / month | R2 writes, D1 rows written and Workflow steps per batch |
+| `edge-cache-shield` | 500M cached reads | $407 / month ($0.81 / M) | KV reads |
+| `sandboxed-plugin-mesh` | 30M invocations | $85 / month ($2.84 / M) | Queue operations |
+
+A baseline is only valid for the reference source, grader workload, scale profile and rate card it was measured with. Each one stores a fingerprint of those, and a unit test fails when it no longer matches, so changing a reference or a grader forces a re-baseline in the same change. Reference runs are repeatable to within 0.1%.
+
+The meter is what made the references worth comparing against. The first ledger reference wrote 22 Durable Object rows per consume (a separate idempotency table, a redundant index, and an `UPDATE … WHERE seq <= ?` that rewrote already-marked rows on every dispatch); at $1 per million rows written that is about $26 per million consumes. The current one writes 3 (one state row, one event row and its unique-key entry, with pipeline progress kept as two watermarks) and sends a batch of events as one queue message, for $4.57. Scored against it, the old design gets a cost score of about 30. Rows read barely matter at $0.001 per million; rows written, queue operations and KV reads are where the money goes.
+
+Storage is not yet part of the scored bill: local SQLite file sizes are dominated by page allocation at test volumes and do not extrapolate.
+
+```bash
+pnpm bench:eval rebaseline --task all --runs 3      # re-measure references, rewrite reference-baselines.ts
+pnpm bench:eval efficiency --file results.json      # bill, per-phase cost and findings for a saved run
+```
 
 ---
 

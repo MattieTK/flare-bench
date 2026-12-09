@@ -10,12 +10,15 @@ import {
   expandMatrix,
   FRAMEWORK_SPECS,
   HARNESS_SPECS,
+  REFERENCE_BASELINES,
+  renderEfficiencyResult,
   renderExperimentReport,
   resolveModel,
   SKILLS_VARIANTS,
   type AgentProvider,
   type CellResult,
   type ComparisonAxis,
+  type EvalTaskResult,
   type ExperimentMatrix,
   type HarnessId,
   type LiveRunEvent,
@@ -26,9 +29,11 @@ import {
   evaluateTasksInDocker,
   getHarnessAdapter,
   listHarnessAdapters,
+  measureReferenceBaseline,
   probeHarnessVersion,
   readCliLog,
   recorderEnv,
+  renderBaselinesModule,
   resolveSkillsVariant,
   runHarnessSession,
   SKILL_BUNDLES,
@@ -47,6 +52,8 @@ Commands:
   eval list
   eval run [--task <id|all>] [--provider <reference|anthropic|openai|google|openrouter|cli>] [--model <name>] [--cli-command <cmd>] [--retries <n>] [--docker] [--upload <workerUrl>] [--out <file>]
   eval verify-reference [--task <id|all>] [--retries <n>] [--docker] [--upload <workerUrl>] [--out <file>]
+  eval rebaseline [--task <id|all>] [--runs <n>] [--dry-run]     Re-measure reference solutions' projected bills
+  eval efficiency --file <eval-summary.json> [--task <id>]      Print the projected bill and findings of a run
 
   matrix axes
   matrix plan [--id <name>] [--tasks <ids|all>] [--harnesses <ids>] [--models <ids|aliases>] [--skills <ids>] [--trials <n>] [--seed <n>] [--max-minutes <n>] [--out <file>]
@@ -162,6 +169,62 @@ async function main(): Promise<void> {
     }
 
     console.log(JSON.stringify(summary, null, 2));
+    return;
+  }
+
+  if (group === "eval" && sub === "rebaseline") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        task: { type: "string", default: "all" },
+        runs: { type: "string", default: "3" },
+        "dry-run": { type: "boolean", default: false },
+      },
+    });
+    const scaled = EVAL_TASKS.filter((t) => t.scale).map((t) => t.id);
+    const taskIds =
+      values.task && values.task !== "all"
+        ? values.task.split(",").map((s) => s.trim()).filter(Boolean)
+        : scaled;
+    const runs = Math.max(1, Number.parseInt(values.runs ?? "3", 10) || 3);
+    const next = { ...REFERENCE_BASELINES };
+    for (const taskId of taskIds) {
+      const before = REFERENCE_BASELINES[taskId];
+      const baseline = await measureReferenceBaseline(taskId, { runs, onEvent: logEvent });
+      next[taskId] = baseline;
+      const change = before
+        ? ` (was $${before.monthlyUsd.toFixed(2)}, ${(((baseline.monthlyUsd - before.monthlyUsd) / before.monthlyUsd) * 100).toFixed(1)}%)`
+        : "";
+      console.log(
+        `${taskId.padEnd(24)} $${baseline.monthlyUsd.toFixed(2)}/mo${change}  spread ${(baseline.spread * 100).toFixed(1)}% over ${baseline.runs} run(s)  ${baseline.phases
+          .map((p) => `${p.phaseId}=$${p.usdPerMillionOps}/M`)
+          .join(" ")}`,
+      );
+    }
+    if (values["dry-run"]) {
+      console.log("Dry run: baselines not written.");
+      return;
+    }
+    const file = join(import.meta.dirname, "../../core/src/reference-baselines.ts");
+    writeFileSync(file, renderBaselinesModule(next));
+    console.log(`Wrote ${file}`);
+    return;
+  }
+
+  if (group === "eval" && sub === "efficiency") {
+    const { values } = parseArgs({
+      args: rest,
+      options: { file: { type: "string" }, task: { type: "string" } },
+    });
+    if (!values.file) throw new Error("--file <eval summary json> is required");
+    const summary = JSON.parse(readFileSync(resolve(values.file), "utf8")) as {
+      results?: EvalTaskResult[];
+    };
+    for (const result of summary.results ?? []) {
+      if (values.task && result.taskId !== values.task) continue;
+      console.log(renderEfficiencyResult(result.taskId, result.efficiency));
+      console.log("");
+    }
     return;
   }
 
