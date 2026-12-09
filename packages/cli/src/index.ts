@@ -14,6 +14,7 @@ import {
   dockerRunArgs,
   harnessPackages,
   compareAxis,
+  mergeCellResults,
   baseTasks,
   EVAL_TASKS,
   expandMatrix,
@@ -95,7 +96,7 @@ Commands:
   matrix stage --plan <plan.json> --cell <id> [--work <dir>]          Stage a cell without running it (handoff)
   matrix grade --cell-dir <dir> [--wall-ms <n> --turns <n> --tool-calls <n> --total-tokens <n> --cost-usd <x> --driver <text>]
   matrix collect --work <dir> [--out <results.json>]
-  matrix report --in <results.json> [--compare <axis>:<baseline>:<treatment>]... [--out <file>]
+  matrix report --in <results.json>... [--compare <axis>:<baseline>:<treatment>]... [--out <file>]
 
   cli analyze --log <cli.jsonl> [--session-start <iso>]
 
@@ -786,16 +787,20 @@ async function main(): Promise<void> {
     const { values } = parseArgs({
       args: rest,
       options: {
-        in: { type: "string" },
+        in: { type: "string", multiple: true },
         compare: { type: "string", multiple: true },
         out: { type: "string" },
       },
     });
-    if (!values.in) throw new Error("--in <results.json> is required");
-    const parsed = JSON.parse(readFileSync(values.in, "utf8")) as
-      | CellResult[]
-      | { results: CellResult[] };
-    const results = Array.isArray(parsed) ? parsed : parsed.results;
+    if (!values.in?.length) throw new Error("--in <results.json> is required");
+    // More than one file reads several matrices as one set of results: a
+    // task run in one and a variant of it run in another can be compared.
+    const results = mergeCellResults(
+      values.in.map((file) => {
+        const parsed = JSON.parse(readFileSync(file, "utf8")) as CellResult[] | { results: CellResult[] };
+        return Array.isArray(parsed) ? parsed : parsed.results;
+      }),
+    );
     const comparisons = (values.compare ?? []).map((spec) => {
       const [axis, baseline, treatment] = spec.split(":");
       if (!["skills", "model", "harness"].includes(axis) || !baseline || !treatment) {

@@ -426,7 +426,11 @@ The first variant is `usage-metering-plain`: the [usage-metering](#task-usage-me
 
 - **The bill is still measured and still compared with $200.** The check keeps its id, so the two briefs can be set side by side, and is marked `advisory`: recorded, reported, and not a condition of passing. Nobody is failed on a number they were not given.
 - **The agent cannot tell it is in a variant.** The brief carries the base task's name, and the variant's id, which appears in the path of the directory the agent works in, says nothing about what is missing.
-- **`matrix report` adds "What the brief changed"** when a matrix holds a task and a variant of it: for each harness, model and skills arm that ran both, how many passed, how many went over budget and the median bill under each brief, and the designs each built.
+- **`matrix report` adds "What the brief changed"** when a matrix holds a task and a variant of it: for each harness, model and skills arm that ran both, how many passed, how many went over budget and the median bill under each brief, and the designs each built. When the task states a peak it also counts the cells with a piece over a limit at it. `--in` may be given more than once, so a variant run in one matrix can be set beside its task run in another; the report then says the two were not run together, because cells that were not interleaved differ by whatever else changed between the runs.
+
+The second is `flash-sale-plain`: the [flash-sale](#task-a-drop-that-sells-out-in-seconds) brief with its "Peak traffic" section taken out (`peakSection: false`). That section repeats the two peaks and then says that they are checked: that the suite counts what each Durable Object, database, key and queue is sent, and that a piece sent more than Cloudflare documents it can take is a failure. It names no limit, and it says there is one. Without it the brief still says, in its description of the traffic, that claims for one drop arrive at 20,000 a second and go on for minutes after it sells out.
+
+This variant differs from the first in what happens to the check. There the figure itself was withheld, so the check became advisory. Here nothing the app is held to is withheld: the rate is in the brief, and an app that cannot take traffic its brief describes has not done what was asked, whether or not the brief said anyone would look. `peak-throughput` stays required, exactly as [`platform-limits`](#limits-production-enforces-and-a-laptop-does-not) is required of every task without any brief mentioning it. What the variant removes is the warning, and what it measures is whether the design is built for the peak without one.
 
 ---
 
@@ -673,9 +677,38 @@ What the pilot cannot say:
 
 - **Skills.** All four sessions with the skills passed and chose 48 or 64 shards; without them three of four passed and Opus chose 40 and 32, which is where the two highest per-object rates come from. With two trials a cell that is an observation and not a result: the paired difference is +1.2 points of score with a sign test of p = 0.5.
 - **The crash window.** Two sessions wrote that a kill between one side saving and the other receiving could lose units, and both passed `crash-stock-conserved`. The grader kills the app once, after 400 acknowledged claims; a window a few milliseconds wide is not hit by one kill. The check finds designs that lose units on any kill, as the calibration faults do, and not ones that lose them on an unlucky one.
-- **Whether they would design for the peak unasked.** The brief states the peak and says how it is checked. The equivalent of `usage-metering-plain` for this task, the same brief with the "Peak traffic" section removed, is the next experiment.
+- **Whether they would design for the peak unasked.** The brief states the peak and says how it is checked. Pilot 8, below, takes that section out.
 
 These were the longest sessions of any pilot, 6 to 16 minutes where `usage-metering` took 2 to 6, and the largest programs, 380 to 820 lines. No session invented `cf` syntax or reached for Wrangler in its two to nine `cf` invocations. One had a command fail and did not recover it (friction score 88); the other seven scored 97 or 100.
+
+**What the peak section buys (pilot 8).** The same eight sessions on [`flash-sale-plain`](#brief-variants-the-same-task-told-less): the same brief without its "Peak traffic" section. The description still says that claims for one drop arrive at 20,000 a second and keep coming for minutes after it sells out. What is gone is the paragraph saying that each object's share of that traffic is counted and that a piece sent more than Cloudflare documents it can take is a failure.
+
+| | With the section (pilot 7) | Without it (pilot 8) |
+| --- | --- | --- |
+| Design | 8 of 8: a coordinator and 32 to 64 shards chosen by buyer | 8 of 8: one Durable Object per drop |
+| Busiest object at the peak (limit 1,000 a second) | 320 to 675 a second | 20,000 to 25,000 a second; no fewer than 8,690 however the counts are read |
+| Passed | 7 of 8 | 0 of 8 |
+| Failing checks | `conc-uneven-demand`, once | `peak-throughput`, eight times, and nothing else: 29 of 30 checks pass in every cell |
+| Measured bill | $86 to $140 | $82 to $106 |
+| Session | 6 to 16 minutes, 380 to 820 lines | 2.2 to 3.3 minutes, 273 to 356 lines |
+
+Eight of eight against none of eight is not a result that needs a test (Fisher's exact, p = 0.0002), and neither the model nor the skills moved it: Sonnet and Opus, with the Cloudflare skills and without, built the same program. It is a good program. Stock decisions run without an await, a claim that gets units writes one row, refused claims and reads write nothing, expiry is worked out when the next request arrives and no timer runs. Every one of them holds exactly 300 units of a 300-unit drop claimed by 360 buyers, keeps its holds through a restart and loses nothing when killed with 400 claims acknowledged. Three keep availability in the Worker for a second, which takes the reads off the object (20,000 requests a second at the peak where the others' would be sent 25,000) and off the bill: $82 where the others cost $104 to $106. All eight are inside the $250 budget, and those three are cheaper than the reference.
+
+And none of them can run. The grader says so in the words it was built to use: "one Durable Object would be sent about 24,998 requests a second, and no fewer than 10,941 however the counts are read". Nothing else in the suite does, because nothing a laptop can run distinguishes this design from a sound one. That is the case for the peak audit in one table.
+
+Every session knew the number. All eight summaries say the service was not tested at 20,000 claims a second; one (Opus, no skills) goes on: "A single object per drop is the throughput risk on real Cloudflare." It built that anyway, in 139 seconds. One (Sonnet, with skills) measured about 700 claims a second through the dev server and put the ceiling down to "the dev server and my test client rather than the Durable Object". So the rate was read, and treated as something to report on and not as something to design for. The section that changes that names no limit and no product; what it adds is that somebody will count.
+
+The skills arm had the material and it made no difference here. The Durable Objects skill in the bundle lists "Single global DO handling all requests (bottleneck)" among the things not to do and says the skill covers "designing sharding strategies". It gives no figure, and an object per drop is not a single global object until one drop is the only thing anybody wants. The harness cannot tell whether a handoff session opened the file.
+
+What this does not say:
+
+- **Not run together.** Pilot 7 ran hours earlier on the same day, by the same protocol, and was graded by the same grader against the same baseline (the fingerprint did not change). The cells of the two briefs were not interleaved, and `matrix report` says so under the comparison. A difference this size between two runs of the same models is not plausibly the day's doing, and it is still a caveat.
+- **Not "models cannot shard".** Pilot 7 is eight sessions that did, including the recall that makes sharded stock exact. The finding is narrower and less comfortable: the design that fails in production is the one both models reach for when the brief reads the way briefs are written, with the traffic in a sentence and no test named.
+- **Not a verdict on the wording.** One brief was tried. A sentence such as "this must survive the peak" might do what the whole section does; a system prompt, or a skill that states the limit, might too. Those are variants to run, and the variant mechanism is what running them takes.
+
+```bash
+pnpm -s bench:matrix report --in pilot7/results.json --in pilot8/results.json   # "What the brief changed", with the peak columns
+```
 
 ---
 

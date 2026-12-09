@@ -9,6 +9,9 @@ import {
   getEvalTaskById,
   gradedTaskId,
   isRequiredCheck,
+  mergeCellResults,
+  PEAK_CHECK_ID,
+  peakCheck,
   REFERENCE_BASELINES,
   renderExperimentReport,
   variantProblems,
@@ -43,7 +46,8 @@ describe("task variants", () => {
 
   it("are left out of the tasks that have a reference to verify or measure", () => {
     expect(baseTasks().map((t) => t.id)).not.toContain("usage-metering-plain");
-    expect(baseTasks().length).toBe(EVAL_TASKS.length - 1);
+    expect(baseTasks().map((t) => t.id)).not.toContain("flash-sale-plain");
+    expect(baseTasks().length).toBe(EVAL_TASKS.length - 2);
   });
 
   it("cannot be given a baseline of their own", async () => {
@@ -67,6 +71,10 @@ describe("task variants", () => {
     ]);
     expect(variantProblems([base, plain, { ...plain, id: "third", variantOf: plain.id }])).toEqual([
       "third: variant of usage-metering-plain, which is itself a variant",
+    ]);
+    // usage-metering states no peak, so there is no section to leave out.
+    expect(variantProblems(variant({ peakSection: false }))).toEqual([
+      "usage-metering-plain: leaves out a peak section it would not have had: the task has no peaks",
     ]);
   });
 });
@@ -98,6 +106,57 @@ describe("the brief without the cost section", () => {
     expect(unstated.split("\n")[0]).toBe(`# Task: ${base.name}`);
     // The id is in the path of the directory an agent works in.
     expect(plain.id).not.toMatch(/budget|cost|price|cheap|blind/i);
+  });
+});
+
+describe("the brief without the peak section", () => {
+  const sale = getEvalTaskById("flash-sale")!;
+  const unwarned = getEvalTaskById("flash-sale-plain")!;
+  const told = buildTaskBrief(sale);
+  const untold = buildTaskBrief(unwarned);
+
+  it("is graded as flash-sale", () => {
+    expect(unwarned.variantOf).toBe("flash-sale");
+    expect(getTaskModule("flash-sale-plain")).toBe(getTaskModule("flash-sale"));
+    expect(referenceFingerprint("flash-sale-plain")).toBe(referenceFingerprint("flash-sale"));
+    expect(REFERENCE_BASELINES["flash-sale-plain"]).toBeUndefined();
+    expect(unwarned.scale).toEqual(sale.scale);
+    expect(unwarned.budget).toEqual(sale.budget);
+  });
+
+  it("is the full brief with the section removed and nothing else changed", () => {
+    const start = told.indexOf("## Peak traffic");
+    expect(start).toBeGreaterThan(0);
+    const last = "however well the app does in the tests it can run.";
+    const end = told.indexOf(last) + last.length;
+    expect(end).toBeGreaterThan(start);
+    expect(untold).toBe(told.slice(0, start).trimEnd() + told.slice(end));
+    // The budget is still stated: one thing differs between the two briefs.
+    expect(untold).toContain("## Cost budget");
+  });
+
+  it("still gives the rates, and says nothing about a check or a limit on any one piece", () => {
+    expect(untold).toContain("claims for that one drop arrive at 20,000 a second");
+    expect(untold).toContain("read its availability 5,000 times a second");
+    expect(untold).toContain("keep coming at that rate for minutes afterwards");
+    expect(untold).not.toMatch(/Peak traffic|This is checked|documents it can take|each Durable Object|fractions of these rates/);
+  });
+
+  it("does not tell the agent it is a variant", () => {
+    expect(untold).not.toContain(unwarned.id);
+    expect(untold).not.toContain(unwarned.name);
+    expect(untold).not.toContain(unwarned.tagline);
+    expect(untold.split("\n")[0]).toBe(`# Task: ${sale.name}`);
+    expect(unwarned.id).not.toMatch(/peak|limit|shard|warn|blind/i);
+  });
+
+  it("is held to the same peaks by the same required check", () => {
+    // The runner checks whatever peaks the scale states, and the scale is the same.
+    const check = peakCheck({ peaks: [] }, unwarned.scale!.peaks!);
+    expect(check.id).toBe(PEAK_CHECK_ID);
+    expect(check.passed).toBe(false);
+    expect(check.advisory).toBeUndefined();
+    expect(isRequiredCheck(check)).toBe(true);
   });
 });
 
@@ -216,8 +275,61 @@ describe("a task beside its variant in the experiment report", () => {
     expect(report).toContain(
       "| usage-metering | usage-metering-plain | claude-sonnet-5-5 | none | 2/2 | 2/2 | 0/2 | 1/2 | $35.00/mo | $1110.00/mo | 31.71× |",
     );
+    expect(report).not.toContain("Over a limit at the peak");
     expect(renderExperimentReport(results.filter((r) => r.cell.taskId === "usage-metering"))).not.toContain(
       "What the brief changed",
     );
+  });
+
+  it("counts the cells over a limit at the peak when the tasks state one", () => {
+    const sale = expandMatrix({
+      id: "peaks",
+      tasks: ["flash-sale", "flash-sale-plain"],
+      harnesses: ["handoff"],
+      models: ["claude-sonnet-5-5"],
+      skills: ["none"],
+      trials: 2,
+      seed: 1,
+    }).cells;
+    const peaked = (cell: ExperimentCell, monthlyUsd: number, tookPeak: boolean): CellResult => {
+      const r = graded(cell, "durable-object", 2, monthlyUsd);
+      const peak = { id: PEAK_CHECK_ID, name: "peak", category: "functional", passed: tookPeak, weight: 3, durationMs: 0 };
+      return {
+        ...r,
+        result: { ...r.result, status: tookPeak ? "passed" : "partial", checks: [...r.result.checks, peak as CheckResult] },
+      };
+    };
+    const [a, b] = sale.filter((c) => c.taskId === "flash-sale");
+    const [c, d] = sale.filter((c) => c.taskId === "flash-sale-plain");
+    const both = [peaked(a, 90, true), peaked(b, 100, true), peaked(c, 80, false), peaked(d, 110, true)];
+    const [row] = compareBriefVariants(both);
+    expect(row.base).toMatchObject({ passes: 2, peakChecked: 2, overAtPeak: 0 });
+    expect(row.variant).toMatchObject({ passes: 1, peakChecked: 2, overAtPeak: 1 });
+    const report = renderExperimentReport(both);
+    expect(report).toContain(
+      "| Task | Variant | Model | Skills | Passed | Passed (variant) | Over a limit at the peak | Over a limit at the peak (variant) | Over budget |",
+    );
+    expect(report).toContain(
+      "| flash-sale | flash-sale-plain | claude-sonnet-5-5 | none | 2/2 | 1/2 | 0/2 | 1/2 | 0/2 | 0/2 | $95.00/mo | $95.00/mo | 1.00× |",
+    );
+    expect(report).not.toContain("Not run together");
+  });
+
+  it("reads two matrices as one set and says the two briefs were not run together", () => {
+    const later = (r: CellResult): CellResult => ({ ...r, cell: { ...r.cell, matrixId: "briefs-later" } });
+    const base = results.filter((r) => r.cell.taskId === "usage-metering");
+    const variant = results.filter((r) => r.cell.taskId === "usage-metering-plain").map(later);
+    const merged = mergeCellResults([base, variant]);
+    expect(merged).toHaveLength(results.length);
+    const [row] = compareBriefVariants(merged);
+    expect(row.baseMatrices).toEqual(["briefs"]);
+    expect(row.variantMatrices).toEqual(["briefs-later"]);
+    expect(renderExperimentReport(merged)).toContain(
+      "Not run together: usage-metering in briefs and usage-metering-plain in briefs-later. The cells of the two briefs were not interleaved",
+    );
+    // The same cell of the same matrix twice would pass for a second trial.
+    expect(() => mergeCellResults([base, base])).toThrow(/of matrix briefs appears more than once/);
+    // The same cell id in another matrix is another cell.
+    expect(mergeCellResults([base, base.map(later)])).toHaveLength(base.length * 2);
   });
 });
