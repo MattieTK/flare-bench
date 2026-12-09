@@ -1,5 +1,6 @@
 import { TASK_CONTRACTS } from "./task-contracts.ts";
 import { PREVIEW_SAFE_ORDERS } from "./task-preview-safe-orders.ts";
+import { USAGE_METERING } from "./task-usage-metering.ts";
 import type { EvalTaskSpec } from "./types.ts";
 
 export const EVAL_TASKS: EvalTaskSpec[] = [
@@ -430,6 +431,7 @@ Required HTTP API:
 6. GET /v1/tenants/:tenantId/audit -> returns recent execution audit log + R2/cache metrics.`,
   },
   PREVIEW_SAFE_ORDERS,
+  USAGE_METERING,
 ];
 
 export function getEvalTaskById(taskId: string): EvalTaskSpec | undefined {

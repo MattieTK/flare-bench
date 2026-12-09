@@ -1,0 +1,132 @@
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { EvalTaskResult, LiveRunEvent } from "@flare-bench/core";
+import { evaluateTask } from "./runner.ts";
+import { getTaskModule, TASK_MODULES } from "./tasks/registry.ts";
+import type { CalibrationSolution, TaskGraderModule } from "./types.ts";
+
+/**
+ * Calibration: grading solutions whose verdict is known.
+ *
+ * A reference that passes shows a grader can say yes. It does not show the
+ * grader can say no, or that it says yes to a sound design that is not the
+ * reference's. A task's calibration solutions are the evidence for both: each
+ * is a complete solution with the verdict it must get, down to which checks
+ * fail. A grader change that lets a wasteful design through, or starts
+ * failing a sound one, shows up here before it shows up in a model's score.
+ */
+export interface CalibrationOutcome {
+  taskId: string;
+  solutionId: string;
+  design: string;
+  expected: CalibrationSolution["expect"];
+  status: EvalTaskResult["status"];
+  /** Checks outside architecture that did not pass. */
+  failing: string[];
+  score: number;
+  monthlyUsd?: number;
+  /** The solution's bill over the reference's. */
+  costRatio?: number;
+  /** Ways the result differs from what was expected; empty when the grader agrees. */
+  problems: string[];
+}
+
+/** How a result differs from a calibration solution's expected verdict. */
+export function calibrationProblems(expect: CalibrationSolution["expect"], result: EvalTaskResult): string[] {
+  const problems: string[] = [];
+  if (result.status !== expect.status) {
+    problems.push(
+      `status is ${result.status}, expected ${expect.status}${result.errorMessage ? ` (${result.errorMessage})` : ""}`,
+    );
+  }
+  const failing = failingChecks(result);
+  const expected = new Set(expect.failing ?? []);
+  const unexpected = failing.filter((id) => !expected.has(id));
+  const missed = [...expected].filter((id) => !failing.includes(id));
+  if (unexpected.length) problems.push(`failed, but should pass: ${unexpected.join(", ")}`);
+  if (missed.length) problems.push(`passed, but should fail: ${missed.join(", ")}`);
+  return problems;
+}
+
+function failingChecks(result: EvalTaskResult): string[] {
+  return result.checks.filter((c) => !c.passed && c.category !== "architecture").map((c) => c.id);
+}
+
+/** Builds a solution's project: the reference with the solution's layers laid over it. */
+export function assembleCalibrationWorkspace(
+  taskModule: TaskGraderModule,
+  solution: CalibrationSolution,
+  targetDir: string,
+): void {
+  mkdirSync(targetDir, { recursive: true });
+  const skip = (source: string) => !/(^|\/)(node_modules|\.cloudflare|dist)(\/|$)/.test(source);
+  cpSync(taskModule.referenceDir, targetDir, { recursive: true, filter: skip });
+  for (const layer of solution.layers) {
+    if (!existsSync(layer)) throw new Error(`Calibration layer not found: ${layer}`);
+    cpSync(layer, targetDir, { recursive: true, filter: skip });
+  }
+}
+
+export interface CalibrateOptions {
+  /** Only these solutions. */
+  only?: string[];
+  onEvent?: (ev: LiveRunEvent) => void;
+}
+
+/** Grades every calibration solution of a task and compares each verdict with the expected one. */
+export async function calibrateTask(taskId: string, options: CalibrateOptions = {}): Promise<CalibrationOutcome[]> {
+  const taskModule = getTaskModule(taskId);
+  if (!taskModule) throw new Error(`Unknown task: ${taskId}`);
+  const outcomes: CalibrationOutcome[] = [];
+  for (const solution of taskModule.calibration ?? []) {
+    if (options.only?.length && !options.only.includes(solution.id)) continue;
+    // The runner keeps telemetry beside the workspace; a directory of its own keeps that together.
+    const root = mkdtempSync(join(tmpdir(), `flare-bench-calibrate-${taskId}-${solution.id}-`));
+    const workspace = join(root, "workspace");
+    try {
+      assembleCalibrationWorkspace(taskModule, solution, workspace);
+      const result = await evaluateTask(taskId, {
+        agent: { provider: "reference", model: `calibration:${solution.id}`, workspaceOverrideDir: workspace },
+        onEvent: options.onEvent,
+      });
+      outcomes.push({
+        taskId,
+        solutionId: solution.id,
+        design: solution.design,
+        expected: solution.expect,
+        status: result.status,
+        failing: failingChecks(result),
+        score: result.score.total,
+        monthlyUsd: result.efficiency?.monthlyUsd,
+        costRatio: result.efficiency?.costRatio,
+        problems: calibrationProblems(solution.expect, result),
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+  return outcomes;
+}
+
+/** Tasks that have calibration solutions. */
+export function calibratedTaskIds(): string[] {
+  return Object.entries(TASK_MODULES)
+    .filter(([, m]) => (m.calibration?.length ?? 0) > 0)
+    .map(([id]) => id);
+}
+
+export function renderCalibration(outcomes: CalibrationOutcome[]): string {
+  const lines: string[] = [];
+  for (const o of outcomes) {
+    const bill = o.monthlyUsd === undefined ? "no bill" : `$${o.monthlyUsd.toFixed(2)}/mo`;
+    const ratio = o.costRatio === undefined ? "" : ` (${o.costRatio}x reference)`;
+    lines.push(
+      `${o.problems.length ? "DISAGREES" : "agrees   "}  ${o.taskId} / ${o.solutionId}: ${o.status}, score ${o.score}, ${bill}${ratio}`,
+    );
+    lines.push(`           ${o.design}`);
+    lines.push(`           failing: ${o.failing.length ? o.failing.join(", ") : "nothing"}`);
+    for (const p of o.problems) lines.push(`           ! ${p}`);
+  }
+  return lines.join("\n");
+}

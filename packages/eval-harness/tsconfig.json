@@ -4,5 +4,5 @@
     "types": ["node"]
   },
   "include": ["src/**/*.ts"],
-  "exclude": ["src/tasks/*/starter/**", "src/tasks/*/reference/**"]
+  "exclude": ["src/tasks/*/starter/**", "src/tasks/*/reference/**", "src/tasks/*/calibration/**"]
 }

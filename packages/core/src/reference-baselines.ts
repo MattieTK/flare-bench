@@ -99,5 +99,28 @@ export const REFERENCE_BASELINES: Record<string, ReferenceBaseline> = {
     "fingerprint": "a842cd72d97e216b",
     "rateCardRetrievedAt": "2026-12-09",
     "measuredAt": "2026-12-09T02:48:02.555Z"
+  },
+  "usage-metering": {
+    "taskId": "usage-metering",
+    "monthlyUsd": 25.8944,
+    "phases": [
+      {
+        "phaseId": "ingest",
+        "usdPerMillionOps": 2.4669
+      },
+      {
+        "phaseId": "overages",
+        "usdPerMillionOps": 0.4673
+      },
+      {
+        "phaseId": "usage",
+        "usdPerMillionOps": 0.469
+      }
+    ],
+    "runs": 3,
+    "spread": 0.0001,
+    "fingerprint": "437bc9f48b00b780",
+    "rateCardRetrievedAt": "2026-12-09",
+    "measuredAt": "2026-12-09T07:37:16.374Z"
   }
 };

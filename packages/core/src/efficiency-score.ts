@@ -1,4 +1,5 @@
 import { RATE_CARD_RETRIEVED_AT } from "./rate-card.ts";
+import type { CheckResult, TaskBudget } from "./types.ts";
 import { median } from "./stats.ts";
 import {
   projectEfficiency,
@@ -84,6 +85,69 @@ export function evaluateEfficiency(
   result.costRatio = Math.round((monthlyUsd / baseline.monthlyUsd) * 1000) / 1000;
   result.costScore = scoreCostRatio(monthlyUsd, baseline.monthlyUsd);
   return result;
+}
+
+export const BUDGET_CHECK_ID = "budget-monthly-bill";
+
+/**
+ * The task's budget as a check. It fails when the projected bill is over
+ * budget, and also when there is no complete bill to compare: an app whose
+ * usage could not be measured, or that never ran one of the workload's
+ * phases, has not shown that it fits.
+ */
+export function budgetCheck(budget: TaskBudget, efficiency?: EfficiencyResult): CheckResult {
+  const base = {
+    id: BUDGET_CHECK_ID,
+    name: `The projected bill at scale is within $${formatBudget(budget.monthlyUsd)} a month`,
+    category: "efficiency" as const,
+    weight: 1,
+    durationMs: 0,
+  };
+  if (!efficiency) {
+    return { ...base, passed: false, detail: "No bill could be projected: the run's usage was not measured." };
+  }
+  const unmeasured = efficiency.report.unmeasuredPhases;
+  if (unmeasured.length > 0) {
+    return {
+      ...base,
+      passed: false,
+      detail: `The bill is incomplete: no usage was measured for ${unmeasured.join(", ")}.`,
+    };
+  }
+  const bill = efficiency.monthlyUsd;
+  const top = [...efficiency.report.marginalBill.lines]
+    .filter((l) => l.usd > 0)
+    .sort((a, b) => b.usd - a.usd)
+    .slice(0, 3)
+    .map((l) => `${l.product} ${l.label.toLowerCase()} $${formatBudget(l.usd)}`);
+  return {
+    ...base,
+    passed: bill <= budget.monthlyUsd,
+    detail: `$${formatBudget(bill)} a month at ${efficiency.report.profile}${top.length ? ` (${top.join(", ")})` : ""}`,
+  };
+}
+
+function formatBudget(v: number): string {
+  return v >= 1000 ? Math.round(v).toLocaleString("en-US") : v >= 100 ? String(Math.round(v)) : v.toFixed(2);
+}
+
+/**
+ * The budget as the brief states it. Prices are left out on purpose: knowing
+ * what each primitive costs is part of what the task measures.
+ */
+export function renderBudget(budget: TaskBudget, scale: ScaleProfile): string {
+  const rows = scale.phases
+    .map((p) => `| ${p.label} | ${p.opsPerMonth.toLocaleString("en-US")} |`)
+    .join("\n");
+  return `## Cost budget
+
+At production scale (${scale.description}) this app must cost no more than **$${formatBudget(budget.monthlyUsd)} a month** to run on Cloudflare. An app over budget has not passed, however correct it is.
+
+| Workload | Operations per month |
+| --- | --- |
+${rows}
+
+The bill is measured, not estimated. While the test suite drives each workload, everything the app does is counted from the runtime's own records: Worker invocations, Durable Object requests and active time, rows read and written in D1 and Durable Object storage, KV, R2 and Queue operations, Workflow steps. The count per operation is multiplied up to the volumes above and priced at Workers Paid list prices, with no included allowance subtracted. Work the app does later because of a request (a queue consumer, an alarm) is counted against that request. Stored bytes are not billed here.`;
 }
 
 /** Folds several reference measurements of one task into a baseline. */
