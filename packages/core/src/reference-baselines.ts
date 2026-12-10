@@ -139,6 +139,37 @@ export const REFERENCE_BASELINES: Record<string, ReferenceBaseline> = {
     "rateCardRetrievedAt": "2026-12-09",
     "measuredAt": "2026-12-09T03:38:43.028Z"
   },
+  "recurring-awards": {
+    "taskId": "recurring-awards",
+    "monthlyUsd": 56.5323,
+    "phases": [
+      {
+        "phaseId": "post",
+        "usdPerMillionOps": 2.8189
+      },
+      {
+        "phaseId": "balance",
+        "usdPerMillionOps": 0.4688
+      },
+      {
+        "phaseId": "schedule",
+        "usdPerMillionOps": 4.4737
+      },
+      {
+        "phaseId": "feed",
+        "usdPerMillionOps": 0.5394
+      },
+      {
+        "phaseId": "background",
+        "usdPerMillionOps": 11.3418
+      }
+    ],
+    "runs": 3,
+    "spread": 0.0056,
+    "fingerprint": "5917e9dc20b98e46",
+    "rateCardRetrievedAt": "2026-12-09",
+    "measuredAt": "2026-12-10T11:56:04.924Z"
+  },
   "sandboxed-plugin-mesh": {
     "taskId": "sandboxed-plugin-mesh",
     "monthlyUsd": 85.1176,

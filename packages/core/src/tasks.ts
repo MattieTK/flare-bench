@@ -2,6 +2,7 @@ import { TASK_CONTRACTS } from "./task-contracts.ts";
 import { PREVIEW_SAFE_ORDERS } from "./task-preview-safe-orders.ts";
 import { FLASH_SALE, FLASH_SALE_PLAIN } from "./task-flash-sale.ts";
 import { LEDGER_MIGRATION, LEDGER_MIGRATION_PLAIN } from "./task-ledger-migration.ts";
+import { RECURRING_AWARDS } from "./task-recurring-awards.ts";
 import { USAGE_METERING, USAGE_METERING_PLAIN } from "./task-usage-metering.ts";
 import type { EvalTaskSpec } from "./types.ts";
 
@@ -439,6 +440,7 @@ Required HTTP API:
   FLASH_SALE_PLAIN,
   LEDGER_MIGRATION,
   LEDGER_MIGRATION_PLAIN,
+  RECURRING_AWARDS,
 ];
 
 export function getEvalTaskById(taskId: string): EvalTaskSpec | undefined {

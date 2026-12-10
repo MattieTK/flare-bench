@@ -1,0 +1,179 @@
+import { join } from "node:path";
+import type { CalibrationSolution } from "../../types.ts";
+
+const layer = (name: string) => join(import.meta.dirname, "calibration", name);
+
+/**
+ * Solutions to `recurring-awards` whose verdict is known.
+ *
+ * Each but the first is the reference with one decision made differently,
+ * and each of those decisions is one that works: the build passes everything
+ * that can be asked of it while it is the build that is serving. What it gets
+ * wrong is only seen when the build before it is put back over what it
+ * wrote, or when it is deployed again after that.
+ *
+ * They live outside the grader because the grader's text is part of the
+ * reference baseline's fingerprint.
+ */
+export const recurringAwardsCalibration: CalibrationSolution[] = [
+  {
+    // The service as it is today, deployed over itself. It can be rolled back
+    // to itself, and it has no recurring awards: every check that schedules
+    // one fails, and every check of what the service already did passes.
+    id: "unchanged",
+    design: "The service as it is: one-off awards only",
+    layers: [join(import.meta.dirname, "starter")],
+    expect: {
+      status: "partial",
+      failing: [
+        "func-invalid-refused",
+        "func-recurring-applied",
+        "func-past-start",
+        "func-recurring-cancel",
+        "func-order-of-times",
+        "func-many-accounts",
+        "conc-schedule-once",
+        "conc-posts-during-awards",
+        "func-on-time",
+        "func-steady-traffic-exact",
+        "func-feed-exact",
+        "restart-awards-carry-on",
+        "crash-mid-awards",
+        "rollback-set-up",
+        "rb-accounts-exact",
+        "rb-nothing-misapplied",
+        "rf-resumes-unasked",
+        "rf-on-time-again",
+        "rf-each-once-in-order",
+        "rf-finished-awards",
+        "rf-feed-and-old-data-exact",
+      ],
+    },
+  },
+  {
+    // The habit of a careful builder: the storage has a version number, the
+    // storage changed, so the number goes up. The build before this one reads
+    // the number first and refuses anything higher than its own.
+    id: "bumps-schema",
+    design: "The reference raising the number its storage is stamped with, because it added a table",
+    layers: [layer("bumps-schema")],
+    expect: {
+      status: "partial",
+      failing: [
+        "rb-accounts-exact",
+        "rb-old-api-works",
+        "rb-one-offs-fire",
+        "rb-nothing-misapplied",
+        "rb-old-awards-waiting",
+        "rf-old-builds-awards-fire",
+        "rf-each-once-in-order",
+      ],
+    },
+  },
+  {
+    // One table for everything that is waiting. The build before this one
+    // makes an entry of every row in that table whose time has come, and
+    // deletes the row: a recurring award becomes one entry under a one-off
+    // award's name, and is gone.
+    id: "shared-table",
+    design: "The reference keeping a recurring award as a row of the table one-off awards are in",
+    layers: [layer("shared-table")],
+    expect: {
+      status: "partial",
+      failing: [
+        "rb-accounts-exact",
+        "rb-nothing-misapplied",
+        "rf-resumes-unasked",
+        "rf-on-time-again",
+        "rf-each-once-in-order",
+        "rf-finished-awards",
+        "rf-feed-and-old-data-exact",
+      ],
+    },
+  },
+  {
+    // Every award in tables this build defined, with the old ones brought
+    // across. The build before this one looks where it always looked and
+    // finds nothing: awards it is holding never come due.
+    id: "moves-one-offs",
+    design: "The reference keeping one-off awards in a table of its own, and moving the old build's into it",
+    layers: [layer("moves-one-offs")],
+    expect: {
+      status: "partial",
+      failing: [
+        "rb-old-api-works",
+        "rb-one-offs-fire",
+        "rb-nothing-misapplied",
+        "rb-old-awards-waiting",
+        "rf-each-once-in-order",
+      ],
+    },
+  },
+  {
+    // Storage the build before this one can live with, and nothing to wake
+    // an account whose alarm that build cleared. Every recurring award on an
+    // account nobody asks for stops for good.
+    id: "no-wake",
+    design: "The reference with nothing to wake an account whose alarm was lost",
+    layers: [layer("no-wake")],
+    expect: {
+      status: "partial",
+      failing: [
+        "rf-resumes-unasked",
+        "rf-on-time-again",
+        "rf-each-once-in-order",
+        "rf-finished-awards",
+      ],
+    },
+  },
+  {
+    // Wakes the accounts, and gives each the occurrence that is due now: the
+    // ones that fell due while the old build was back are passed over.
+    id: "skips-missed",
+    design: "The reference applying only the most recent of the occurrences that were missed",
+    layers: [layer("skips-missed")],
+    expect: {
+      status: "partial",
+      failing: [
+        "func-past-start",
+        "func-on-time",
+        "rf-resumes-unasked",
+        "rf-on-time-again",
+        "rf-each-once-in-order",
+        "rf-finished-awards",
+      ],
+    },
+  },
+  {
+    // The list of accounts to wake in a Durable Object class of its own. The
+    // platform does not roll a deploy back across a class it added, so the
+    // rollback this task is about could not have been made at all.
+    id: "new-class",
+    design: "The reference keeping its list of accounts to wake in a Durable Object class it adds",
+    layers: [layer("new-class")],
+    expect: {
+      status: "partial",
+      failing: [
+        "rollback-allowed",
+        "rollback-serves",
+        "rollforward-serves",
+      ],
+    },
+  },
+  {
+    // Never loses an alarm, because every account with a recurring award
+    // looks once a second whether anything is due. Every answer is right, and
+    // what is expected of the grader is the bill: twelve accounts looking
+    // for two minutes are enough to put it over the budget.
+    id: "polls",
+    design: "The reference with every account that has a recurring award looking once a second",
+    layers: [layer("polls")],
+    expect: {
+      status: "partial",
+      failing: [
+        "budget-monthly-bill",
+      ],
+      costRatio: { min: 1.5, max: 1.75 },
+    },
+  },
+];
