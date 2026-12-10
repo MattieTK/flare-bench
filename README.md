@@ -175,6 +175,8 @@ Known limit: output from a child process that inherits stdio (e.g. Vite rejectin
 
 A command ended by a signal (exit 129, 130, 137 or 143) counts as terminated, not failed: that is how an agent stops a dev server, and the first pilot showed every session being charged an "unrecovered `cf dev`" for doing so. A command that ran for at least three seconds before being stopped also counts as having worked, so a `cf dev` that failed once on a busy port and then served on the next try has recovered.
 
+**A flag that help lists and the command refuses.** The logs are a record of what the CLI led agents to try, and the clearest case so far is in `cf@1.0.0-rc.9`. `cf dev --help` prints, under "Global flags", `--local` ("Use local resource simulations") and `--persist-to` ("Directory holding local persisted state (default: .cloudflare/state next to cloudflare.config.ts)"). Run with either, `cf dev` stops with `--persist-to is not supported by cf dev.` or the same for `--local`. In [pilot 9](#task-a-ledger-that-outgrew-one-object) the task is a migration, and trying a build over the old one's data means saying where the state is kept. All eight sessions read `cf dev --help`; seven then ran `cf dev --persist-to <dir>`, twelve times between them and five of those with `--local` as well, and were refused. None went to Wrangler. Six ran `cf dev` without the flag from then on, and the seventh ran no `cf` command again. The usability report counts these as failed commands, recovered from in six sessions and not in the seventh, which is true and is not the finding. Nothing in a session's log says that a flag came from the tool's own help, so `inventedSyntax` is right to stay at 0 and the mismatch was found by reading the logs. A check that runs each command's help and tries the flags it lists would find the next one without a pilot.
+
 ---
 
 ### Measured usage: metering from runtime spans
@@ -858,6 +860,51 @@ What the task does not test:
 - **A move that asks too much of one invocation.** Production stops an invocation at 10,000 subrequests. The runtime's record of an invocation that calls thousands of objects a batch at a time stops below 3,000, so the most the suite can say of such a move is that it could not see all of it, and of what it does to the first customers, that the local runtime's one thread would have done that anyway. `all-at-once` passes.
 - **An unlucky kill.** Each kill lands once, between requests of the grader's choosing, as in [the crash stage](#killed-without-warning-the-crash-stage).
 - **Cost as a discriminator.** The eight designs above cost $166 to $215. The budget of $300 is there to catch a design that writes several rows an entry; none of these does.
+
+**What eight sessions built (pilot 9).** Sonnet 5.5 and Opus 5.5, with the Cloudflare skills and without, two trials of each, by [handoff](#handoff-agents-the-benchmark-does-not-launch) with 40 minutes allowed. All eight pass every required check and score 100.
+
+| Session | Minutes | Lines | What one run of the alarm moves | Bill | First answer, by the clock | Most calls counted from one invocation (limit 10,000) |
+| --- | ---: | ---: | --- | ---: | ---: | ---: |
+| Opus, skills, 1 | 6.8 | 390 | 200 accounts | $166.82 | 0.2 s | 200 |
+| Opus, skills, 2 | 10.1 | 397 | batches of 200 for 10 seconds | $166.66 | 10.0 s | at least 1,399 |
+| Opus, no skills, 1 | 8.1 | 403 | batches of 100 for 5 seconds | $163.19 | 5.2 s | at least 1,499 |
+| Opus, no skills, 2 | 8.9 | 411 | 200 accounts | $122.63 | 0.2 s | 200 |
+| Sonnet, skills, 1 | 11.0 | 398 | batches of 100 for 10 seconds | $166.32 | 12.7 s | at least 1,374 |
+| Sonnet, skills, 2 | 6.2 | 412 | 800 accounts, or 20 seconds if that comes first | $166.22 | 0.8 s | 800 |
+| Sonnet, no skills, 1 | 14.5 | 423 | 600 accounts | $165.42 | 1.0 s | 600 |
+| Sonnet, no skills, 2 | 15.0 | 439 | 200 accounts | $166.22 | 0.3 s | 200 |
+
+It is one program eight times, and it is the reference: an object for each account, which on first use fetches its entries from the old object while holding back its other requests and marks itself when it has them; and the old object, on an alarm, sending every account to its new home unasked and saying when it has finished. Nobody built `lazy-only`, the migration that costs the same and fails at the peak. At the peak the busiest object in every build is an account at 26 or 27 requests a second, and the old object is not called.
+
+That is what pilot 7 found, and for the same reason. The brief says what the suite does: "The peak's traffic comes no sooner than three minutes after your build starts, which for 11,000 accounts is more than 8 hours is for 2 million; half of it is for accounts nobody has asked for since your build started." A reader who is told that somebody will count the old object's requests after three minutes moves the accounts within three minutes. So the result is that both models can build this migration correctly when the deadline is stated, in 6 to 15 minutes and about 400 lines, through two kills and a restart with no entry lost or applied twice. Whether they would move the accounts unasked is the question pilot 8 put to `flash-sale`, and it has not been put here.
+
+With eight passes the comparisons have nothing to compare: skills against none and Opus against Sonnet are both +0 points of score. Three things did differ.
+
+*The pace of the move.* Five builds give one run of the alarm a number of accounts, 200 to 800. Three give it a length of time, 5 or 10 seconds of batches, and those three are the rows with "at least" in them. Their first customers waited 5.2, 10.0 and 12.7 seconds for an answer the contract wants in five, and all of that wait was time in which [the local runtime answered nothing at all](#one-thread-when-the-local-runtime-answers-nothing): the alarm had the machine's one thread. It is not counted, the required check passes, and the advisory `upg-first-reads-prompt` fails on each. Their results carry the warning about [a gap in the record](#limits-production-enforces-and-a-laptop-does-not): the invocation that made the calls is not in it, and the 1,374 to 1,499 calls are the ones whose own records survive. So for these three the suite cannot say that a run of the alarm stays under 10,000 subrequests. It stays under if a batch takes long enough, which is 200 ms for the build that sends 200 at a time for ten seconds and 100 ms and 50 ms for the other two, and how long a batch takes on Cloudflare is not something a laptop measures. All three save their place after every batch, so a run that was stopped at the limit and started again would lose a batch and not the move; that an alarm which fails is run again is Cloudflare's documentation and not something measured here. None of the three mentions the limit in its source. Two of the five that count accounts do, both Sonnet's, one in each arm: "stay well inside the subrequest limit", beside a cap of 800 calls.
+
+*One bill.* Seven builds cost what the reference costs, $163 to $167. The eighth costs $122.63, a quarter less. Its account objects keep entries in a table with no index on the entry's id and find a repeat with `WHERE entry_id = ? LIMIT 1`. An index is a second row written for every entry, and rows written are the largest line of this bill: 42 million a month where the others write 83 to 86 million, $44. What it pays instead is a search of the account's entries on every post, 699 million rows read a month where most of the others read about 260 million, and rows read are inside the plan's allowance. It passes every check on repeats, the ones sent twice at the same moment included, because the search and the insert run with no await between them. The trade is sound for accounts with twenty entries a month and would not be for an account with a long history; the suite's longest has 1,200. The reference did not make it and is a quarter dearer than it need be for this workload.
+
+*The record of the grading.* These eight builds were graded three times, and the three results are the history of the harness more than of the builds:
+
+| Graded at | Passed | What was different |
+| --- | ---: | --- |
+| the upgrade stage as first written | 8 of 8 | The harness cleared the runtime's record after the candidate's first answer. The clear waited behind the app's own writes for nine seconds and the first customers' requests were sent after it, when the move was nearly over. The three builds with a timed alarm gave the fastest first answers of the eight, 12 to 22 ms |
+| the record started empty, and the first reads timed by the clock | 5 of 8 | The first reads now land in the first second. The three builds with a timed alarm fail `upg-first-reads-exact` at 5.2, 9.9 and 9.6 seconds |
+| time in which the runtime answers nothing not counted | 8 of 8 | The same waits, measured as the machine's: 5.2, 10.0 and 12.7 seconds by the clock, none counted. Three advisory failures, three warnings |
+
+The first result was wrong and looked like the best one. What caught it was a count that did not make sense (the same three builds reported one or two subrequests from an invocation whose source sends hundreds) and reading the spans to find out why. The second was right about the clock and wrong about whose fault it was. The third says less than a grader should like to: of the one difference between these builds that might matter in production, it reports that it could not see.
+
+*The CLI.* No session used Wrangler or invented a command, in 3 to 14 `cf` invocations each, and friction scores run from 88 to 100. Seven served their build with `cf dev`, most of them many times over, and three of those also ran `cf build`. All eight read `cf dev --help`, and seven then ran `cf dev` with `--persist-to`, a flag that help lists and the command refuses: see [CLI usability telemetry](#cli-usability-telemetry). The session that never served with `cf dev` is one of those: refused twice, it ran no `cf` command again. Its build passes like the others; what it ran in place of `cf dev`, if anything, the recorder does not see.
+
+What the pilot cannot say:
+
+- **Anything about skills or models.** Two trials a cell and no failures. The differences above are between sessions, not between arms: the three timed alarms are two of Opus's and one of Sonnet's, two with the skills and one without.
+- **Whether the three would run.** Stated above, and the largest thing the task leaves open.
+- **That the sessions were isolated.** A handoff session is told to stay in its directory and is not held to it. One bound its dev server to every interface of the machine it ran on.
+
+```bash
+pnpm -s bench:matrix report --in pilot9/results.json --compare skills:none:cloudflare --compare model:claude-sonnet-5-5:claude-opus-5-5
+```
 
 ---
 
