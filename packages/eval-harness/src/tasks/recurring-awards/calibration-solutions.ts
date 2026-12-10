@@ -48,6 +48,7 @@ export const recurringAwardsCalibration: CalibrationSolution[] = [
         "rf-each-once-in-order",
         "rf-finished-awards",
         "rf-resting-awards-kept",
+        "rf-cleared-alarm-on-time",
         "rf-feed-and-old-data-exact",
       ],
     },
@@ -125,6 +126,7 @@ export const recurringAwardsCalibration: CalibrationSolution[] = [
         "rf-on-time-again",
         "rf-each-once-in-order",
         "rf-finished-awards",
+        "rf-cleared-alarm-on-time",
       ],
     },
   },
@@ -160,6 +162,35 @@ export const recurringAwardsCalibration: CalibrationSolution[] = [
         "rollback-serves",
         "rollforward-serves",
       ],
+    },
+  },
+  {
+    // Wakes an account once it is late, and not before: the sweep is of the
+    // accounts two seconds overdue. Everything that fell due while the old
+    // build was back is caught up at the first sweep, which is what a suite
+    // with awards every two seconds sees. An occurrence that was still to
+    // come, on an account whose alarm the old build cleared, is applied at
+    // the sweep after its time: up to a minute late, and nothing is ever lost.
+    id: "sweeps-late",
+    design: "The reference waking an account only once its occurrence is overdue",
+    layers: [layer("sweeps-late")],
+    expect: {
+      status: "partial",
+      failing: ["rf-cleared-alarm-on-time"],
+    },
+  },
+  {
+    // Wakes an account before its time, as the reference does, and looks
+    // half a minute ahead where the reference looks a minute and a quarter.
+    // The sweep is once a minute, so an occurrence in the second half of a
+    // minute is seen first by the sweep after it. It reads as careful and is
+    // wrong for half of every minute.
+    id: "sweeps-short",
+    design: "The reference with a sweep that looks thirty seconds ahead, once a minute",
+    layers: [layer("sweeps-short")],
+    expect: {
+      status: "partial",
+      failing: ["rf-cleared-alarm-on-time"],
     },
   },
   {

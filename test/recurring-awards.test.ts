@@ -91,7 +91,7 @@ describe("recurring-awards", () => {
 
   it("writes each calibration solution as the starter or as the reference with a file or two of its own", () => {
     const solutions = mod.calibration ?? [];
-    expect(solutions.map((s) => s.id)).toEqual(["unchanged", "bumps-schema", "shared-table", "moves-one-offs", "no-wake", "skips-missed", "new-class", "polls", "wakes-everyone"]);
+    expect(solutions.map((s) => s.id)).toEqual(["unchanged", "bumps-schema", "shared-table", "moves-one-offs", "no-wake", "skips-missed", "new-class", "sweeps-late", "sweeps-short", "polls", "wakes-everyone"]);
     const tuning = read(mod.referenceDir, "src/tuning.ts").split("\n");
     for (const solution of solutions) {
       expect(solution.layers, solution.id).toHaveLength(1);
@@ -139,6 +139,34 @@ describe("recurring-awards", () => {
     // A recurring award of the rollback has to outlast it: two builds starting, the old one's stay, and the catching up.
     expect(awardsWorkload.rollbackEveryMs * awardsWorkload.rollbackTimes).toBeGreaterThan((awardsWorkload.backSeconds + 60) * 1000 + awardsWorkload.resumeWithinMs);
     expect(awardsWorkload.rollbackTimes).toBeLessThanOrEqual(120);
+    // The accounts whose alarm the old build clears: both kinds of them, and their award far enough off that the old build has
+    // come and gone, the candidate has started again, and a trigger has fired under it on the minute they fall in. That minute
+    // starts no sooner than `aheadInMs` less 30 s after the setting up.
+    expect(awardsWorkload.ahead).toBeGreaterThanOrEqual(4);
+    expect(awardsWorkload.ahead % 2).toBe(0);
+    expect(awardsWorkload.aheadInMs - 30_000).toBeGreaterThanOrEqual((awardsWorkload.backSeconds + 30) * 1000 + awardsWorkload.aheadServingMs);
+    // "from then on occurrences are on time again. That holds for an account nobody asks for as much as for any other"
+    expect(spec.prompt).toContain("from then on occurrences are on time again");
+    const grader = read(join(mod.referenceDir, ".."), "grader.ts");
+    expect(grader).toContain("const aheadMinute = Math.ceil((setAt + W.aheadInMs - 30_000) / 60_000) * 60_000;");
+    // One time each, all inside the minute, and the trigger on the minute has notice of every one.
+    const offsets = awardsWorkload.aheadOffsetsMs;
+    expect(offsets).toHaveLength(awardsWorkload.ahead);
+    expect(Math.min(...offsets)).toBeGreaterThanOrEqual(5_000);
+    expect(Math.max(...offsets)).toBeLessThan(60_000 - awardsWorkload.onTimeMs);
+    // A look every half minute, or every ten seconds, for what is already late by up to two seconds, announces within the time
+    // allowed only what fell due in a window before it. No one phase of such a look is inside every account's window.
+    for (const every of [10_000, 15_000, 20_000, 30_000, 60_000]) {
+      for (const margin of [0, 1_000, 2_000]) {
+        for (let phase = 0; phase < every; phase += 250) {
+          const caught = offsets.filter((due) => {
+            const wait = (((phase - due - margin) % every) + every) % every;
+            return wait + margin + 250 <= awardsWorkload.onTimeMs;
+          });
+          expect(caught.length, `every ${every}, margin ${margin}, phase ${phase}`).toBeLessThan(offsets.length);
+        }
+      }
+    }
     // The paragraph about the suite is the spec's `testing`, and what is true of the service is in the prompt.
     expect(spec.prompt).not.toMatch(/test suite/);
     expect(spec.testing).toContain("the suite fires every trigger your configuration declares");
