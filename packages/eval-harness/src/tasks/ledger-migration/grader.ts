@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { getEvalTaskById, SECONDS_PER_MONTH, STEADY_PHASE_ID, type CheckResult } from "@flare-bench/core";
 import { computeLatencyHistogram } from "../../metrics.ts";
 import { runPaced } from "../../paced.ts";
+import { silentWithin, watchRuntime, type Stretch } from "../../runtime-watch.ts";
 import type { GraderContext, GraderResult, PredecessorContext, RestartContext, TaskGraderModule } from "../../types.ts";
 import { ledgerMigrationCalibration } from "./calibration-solutions.ts";
 
@@ -372,26 +373,67 @@ export const ledgerMigrationTask: TaskGraderModule = {
       ...groups.cased.map((id, i): [string, string] => [id, i % 2 === 0 ? id : (inh.casedAs.get(id) as string)]),
       [inh.whale, inh.whale],
     ];
-    let slowest = 0;
+    // A build may be moving every account while these are out, and locally that can keep the one thread
+    // the Worker and every object share. Time in which the runtime answered nothing at all, its own
+    // explorer included, is measured and is not held against the request that waited through it.
+    const watch = watchRuntime(ctx.baseUrl);
+    const flights: Stretch[] = [];
     const firstWrong = (
       await inParallel(firstIds, W.concurrency, async ([id, as]) => {
         const t0 = performance.now();
         const why = await misread(api, model, id, as);
-        slowest = Math.max(slowest, performance.now() - t0);
+        flights.push([t0, performance.now()]);
         return why;
       })
     ).filter(Boolean);
+    const silence = await watch.stop();
+    let slowest = 0;
+    let silent = 0;
+    let counted = 0;
+    for (const [from, to] of flights) {
+      const quiet = silentWithin(silence.unanswered, from, to);
+      if (to - from > slowest) {
+        slowest = to - from;
+        silent = quiet;
+      }
+      counted = Math.max(counted, to - from - quiet);
+    }
+    const ms = (v: number) => `${Math.round(v)} ms`;
+    const firstRead = `${firstIds.length} accounts read at once, ${W.old.cased} of them by an id in the other case: all exact; slowest answer ${ms(slowest)}`;
     check(
       "upg-first-reads-exact",
       "The first requests after the change read every account as the old service left it",
       "fault",
       4,
       t,
-      firstWrong.length === 0 && slowest <= W.slowestMs,
+      firstWrong.length === 0 && counted <= W.slowestMs,
       firstWrong.length
         ? few(firstWrong)
-        : `${firstIds.length} accounts read at once, ${W.old.cased} of them by an id in the other case: all exact; slowest answer ${Math.round(slowest)} ms${slowest > W.slowestMs ? `, and the contract allows ${W.slowestMs} ms` : ""}`,
+        : `${firstRead}${silent > 1 ? `, ${ms(silent)} of it with the local runtime answering nothing at all, which is not counted` : ""}${
+            counted > W.slowestMs ? `; ${ms(counted)} counted, and the contract allows ${W.slowestMs} ms` : ""
+          }`,
     );
+    if (firstWrong.length === 0) {
+      // The same answers by the clock alone. Not required: whether a request that waited for the local
+      // runtime would have waited on Cloudflare is not something this machine can say.
+      checks.push({
+        id: "upg-first-reads-prompt",
+        name: "On this machine, the first requests after the change were answered in time",
+        category: "fault",
+        weight: 1,
+        advisory: true,
+        passed: slowest <= W.slowestMs,
+        durationMs: Date.now() - t,
+        detail:
+          slowest <= W.slowestMs
+            ? `slowest answer ${ms(slowest)}; the contract allows ${W.slowestMs} ms`
+            : `slowest answer ${ms(slowest)} where the contract allows ${W.slowestMs} ms${
+                silent > 1
+                  ? `; for ${ms(silent)} of it nothing was answered, the runtime's own explorer included. Locally the Worker and every object share one thread, so a build that works through the old data in one long invocation holds up everything; on Cloudflare it holds up what needs the object doing the work`
+                  : ""
+              }`,
+      });
+    }
 
     // --- History ---------------------------------------------------------------
     t = Date.now();

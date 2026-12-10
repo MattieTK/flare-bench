@@ -151,6 +151,14 @@ export interface CalibrationSolution {
     costRatio?: { min: number; max: number };
     /** Efficiency findings the result must carry, by id. */
     findings?: string[];
+    /**
+     * Advisory checks that must fail. For a solution with a fault the
+     * verdict cannot rest on, because this machine cannot tell it from its
+     * own doing: what is recorded about it must still be recorded.
+     */
+    advisoryFailing?: string[];
+    /** Text that one of the result's measurement warnings must contain. */
+    warnings?: string[];
   };
 }
 

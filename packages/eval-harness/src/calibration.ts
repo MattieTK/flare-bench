@@ -63,6 +63,16 @@ export function calibrationProblems(expect: CalibrationSolution["expect"], resul
     const absent = expect.findings.filter((id) => !found.has(id));
     if (absent.length) problems.push(`finding not reported: ${absent.join(", ")}`);
   }
+  if (expect.advisoryFailing?.length) {
+    const failed = new Set(result.checks.filter((c) => c.advisory && !c.passed).map((c) => c.id));
+    const passed = expect.advisoryFailing.filter((id) => !failed.has(id));
+    if (passed.length) problems.push(`advisory check did not fail: ${passed.join(", ")}`);
+  }
+  if (expect.warnings?.length) {
+    const said = result.usage?.warnings ?? [];
+    const unsaid = expect.warnings.filter((text) => !said.some((w) => w.includes(text)));
+    if (unsaid.length) problems.push(`no warning containing: ${unsaid.map((t) => `"${t}"`).join(", ")}`);
+  }
   return problems;
 }
 

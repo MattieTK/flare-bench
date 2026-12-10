@@ -514,6 +514,26 @@ describe("calibration", () => {
     expect(calibrationProblems(expectation, result("passed", []))).toHaveLength(2);
   });
 
+  it("holds a solution the verdict cannot rest on to what must still be recorded about it", () => {
+    const seen = (advisoryPassed: boolean, warnings: string[]) =>
+      ({
+        status: "passed",
+        checks: [{ id: "upg-first-reads-prompt", name: "by the clock", category: "fault", passed: advisoryPassed, advisory: true, weight: 1, durationMs: 0 }],
+        usage: { warnings },
+      }) as unknown as EvalTaskResult;
+    const expectation = { status: "passed" as const, advisoryFailing: ["upg-first-reads-prompt"], warnings: ["record has a gap"] };
+    expect(calibrationProblems(expectation, seen(false, ["The runtime's record has a gap: 40,960 spans in 1 trace name a parent that is not in the record"]))).toEqual([]);
+    // An advisory check that fails is not a failing check: the status stays passed.
+    expect(calibrationProblems({ status: "passed" }, seen(false, []))).toEqual([]);
+    // The grader stopped noticing: same verdict, nothing recorded.
+    expect(calibrationProblems(expectation, seen(true, []))).toEqual([
+      "advisory check did not fail: upg-first-reads-prompt",
+      'no warning containing: "record has a gap"',
+    ]);
+    // A required check of the same name failing is not what was asked for.
+    expect(calibrationProblems(expectation, result("passed", []))).toHaveLength(2);
+  });
+
   it("reports a sound solution the grader failed, and a solution failing for another reason", () => {
     expect(calibrationProblems({ status: "passed" }, result("partial", [["func-invoice", "functional"]]))).toEqual([
       "status is partial, expected passed",
