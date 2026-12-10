@@ -175,7 +175,35 @@ Known limit: output from a child process that inherits stdio (e.g. Vite rejectin
 
 A command ended by a signal (exit 129, 130, 137 or 143) counts as terminated, not failed: that is how an agent stops a dev server, and the first pilot showed every session being charged an "unrecovered `cf dev`" for doing so. A command that ran for at least three seconds before being stopped also counts as having worked, so a `cf dev` that failed once on a busy port and then served on the next try has recovered.
 
-**A flag that help lists and the command refuses.** The logs are a record of what the CLI led agents to try, and the clearest case so far is in `cf@1.0.0-rc.9`. `cf dev --help` prints, under "Global flags", `--local` ("Use local resource simulations") and `--persist-to` ("Directory holding local persisted state (default: .cloudflare/state next to cloudflare.config.ts)"). Run with either, `cf dev` stops with `--persist-to is not supported by cf dev.` or the same for `--local`. In [pilot 9](#task-a-ledger-that-outgrew-one-object) the task is a migration, and trying a build over the old one's data means saying where the state is kept. All eight sessions read `cf dev --help`; seven then ran `cf dev --persist-to <dir>`, twelve times between them and five of those with `--local` as well, and were refused. None went to Wrangler. Six ran `cf dev` without the flag from then on, and the seventh ran no `cf` command again. The usability report counts these as failed commands, recovered from in six sessions and not in the seventh, which is true and is not the finding. Nothing in a session's log says that a flag came from the tool's own help, so `inventedSyntax` is right to stay at 0 and the mismatch was found by reading the logs. A check that runs each command's help and tries the flags it lists would find the next one without a pilot.
+**A flag that help lists and the command refuses.** The logs are a record of what the CLI led agents to try, and the clearest case so far is in `cf@1.0.0-rc.9`. `cf dev --help` prints, under "Global flags", `--local` ("Use local resource simulations") and `--persist-to` ("Directory holding local persisted state (default: .cloudflare/state next to cloudflare.config.ts)"). Run with either, `cf dev` stops with `--persist-to is not supported by cf dev.` or the same for `--local`. In [pilot 9](#task-a-ledger-that-outgrew-one-object) the task is a migration, and trying a build over the old one's data means saying where the state is kept. All eight sessions read `cf dev --help`; seven then ran `cf dev --persist-to <dir>`, twelve times between them and five of those with `--local` as well, and were refused. None went to Wrangler. Six ran `cf dev` without the flag from then on, and the seventh ran no `cf` command again. The usability report counts these as failed commands, recovered from in six sessions and not in the seventh, which is true and is not the finding. Nothing in a session's log says that a flag came from the tool's own help, so `inventedSyntax` is right to stay at 0 and the mismatch was found by reading the logs. The next one is found without a session:
+
+**Help against behaviour.** `cli help-check` reads each command's help and, for every flag the help lists, runs the command with that flag and `--dry-run` ([packages/core/src/cli-help.ts](packages/core/src/cli-help.ts) reads help and answers, [packages/eval-harness/src/cli-help-check.ts](packages/eval-harness/src/cli-help-check.ts) walks the commands). A flag is *accepted* when the command parses with it, *refused* when the command names it and turns it down, and *not told* when the run fails for a reason that is not the flag's (two flags that must be given together, a value of the wrong shape); only the second is counted. It reports the other direction too: a flag the command will not run without, which its help does not mark `[required]`.
+
+Nothing is executed. A command is tried only if its own help says its `--dry-run` shows the command "without executing" it. `cf deploy --dry-run` builds the project, so `cf deploy` is not tried, and is listed as not tried. The runner refuses any argument list that has neither `--help` nor `--dry-run` in it, and runs with an empty config directory and an API address nothing listens on, like every other process the harness starts.
+
+```bash
+pnpm exec tsx packages/cli/src/index.ts cli help-check                      # the commands a project is built with, and the products the tasks use
+pnpm exec tsx packages/cli/src/index.ts cli help-check --roots dev,build,d1 --out report.json --md report.md
+```
+
+On `cf@1.0.0-rc.9`, under `init`, `dev`, `build`, `deploy`, `migrate`, `workers`, `previews`, `durable-objects`, `d1`, `kv`, `r2` and `queues`: 128 commands, 120 of them tried, 1,041 flags, in under a minute.
+
+| | |
+| --- | ---: |
+| Flags accepted | 790 |
+| Accepted beside another flag (`--persist-to` with `--local`) | 21 |
+| Listed in help and refused | 198 |
+| Not told | 32 |
+| Flags a command will not run without, not marked as required | 28, on 22 commands |
+| Flag names that help prints broken over two lines | 1 |
+
+The 198 are two flags. Every command's help lists `--local` and `--persist-to` under "Global flags". Of the 120 commands, 21 take `--local`; 96 answer "This command has no local equivalent. Re-run without --local to use the Cloudflare API", and `cf dev`, `cf build` and `cf init` answer "--local is not supported by cf dev" and the like. `--persist-to` goes wherever `--local` goes. So what pilot 9's sessions ran into on `cf dev` is the general case and not an oversight in one command: "Global flags" is a list of flags that exist somewhere, printed everywhere. Among the three that refuse outright are the two commands a session uses most.
+
+The 28 are flags such as `--name` on `cf d1 create` and `--queue-name` on `cf queues create`: listed as `[string]`, and without them the command stops with "--name is required. Pass --name <value> or run interactively." Eight of the 28 can be given inside `--body` instead, which the message says; the other 20 cannot be done without by anything that is not a person at a terminal. An agent learns which flags are required by failing once for each.
+
+The one name is `--durable-objects-code-update-max-delay` on `cf workers deployments create`, which help prints as `--durable-objects-code-update-max-de` with `lay` on the line below. The check puts the name back together and tries the whole of it; the half that a reader would copy is refused as an unknown argument.
+
+What this does not check: that an accepted flag does what its description says, only that it parses; flags a command takes and help does not list; the other 131 of the CLI's 143 top-level commands (`--roots` takes any of them); and the eight commands not tried, `cf deploy` among them, because their dry run does work or because they need something the check cannot guess.
 
 ---
 

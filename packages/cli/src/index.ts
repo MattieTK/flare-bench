@@ -14,6 +14,7 @@ import {
   dockerRunArgs,
   harnessPackages,
   compareAxis,
+  DEFAULT_HELP_CHECK_ROOTS,
   mergeCellResults,
   baseTasks,
   EVAL_TASKS,
@@ -23,6 +24,8 @@ import {
   REFERENCE_BASELINES,
   renderEfficiencyResult,
   renderExperimentReport,
+  renderHelpCheck,
+  summarizeHelpCheck,
   resolveModel,
   SKILLS_VARIANTS,
   type AgentProvider,
@@ -55,6 +58,8 @@ import {
   gradeHandoffCell,
   listHarnessAdapters,
   calibratedTaskIds,
+  checkHelp,
+  hostCliRun,
   calibrateTask,
   measureReferenceBaseline,
   renderCalibration,
@@ -99,6 +104,8 @@ Commands:
   matrix report --in <results.json>... [--compare <axis>:<baseline>:<treatment>]... [--out <file>]
 
   cli analyze --log <cli.jsonl> [--session-start <iso>]
+  cli help-check [--roots <cmd,cmd>] [--project <dir>] [--bin <path>] [--depth <n>] [--out <report.json>] [--md <report.md>]
+                                                                    Try every flag each command's help lists, with --dry-run
 
   harness list
   harness run --harness <id> --model <id|alias> --workspace <dir> --prompt-file <file> [--skills <variant>] [--session-dir <dir>] [--max-minutes <n>] [--max-turns <n>] [--max-usd <n>] [--isolation <auto|home|flags>] [--out <file>]
@@ -832,6 +839,37 @@ async function main(): Promise<void> {
         2,
       ),
     );
+    return;
+  }
+
+  if (group === "cli" && sub === "help-check") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        roots: { type: "string", default: DEFAULT_HELP_CHECK_ROOTS.join(",") },
+        project: { type: "string", default: process.cwd() },
+        bin: { type: "string" },
+        depth: { type: "string", default: "3" },
+        out: { type: "string" },
+        md: { type: "string" },
+      },
+    });
+    const project = resolve(values.project!);
+    const bin = values.bin ? resolve(values.bin) : join(project, "node_modules", ".bin", "cf");
+    const run = hostCliRun({ bin, cwd: project });
+    const version = (await run(["--version"])).output.trim().split("\n").pop() ?? null;
+    const report = await checkHelp(run, {
+      roots: values.roots!.split(",").map((r) => r.trim()).filter(Boolean),
+      maxDepth: Number(values.depth),
+      version,
+    });
+    if (values.out) writeFileSync(values.out, `${JSON.stringify(report, null, 2)}\n`);
+    const markdown = renderHelpCheck(report);
+    if (values.md) writeFileSync(values.md, markdown);
+    console.log(markdown);
+    // A flag that help lists and the command refuses is a finding, and the exit code says so.
+    const found = summarizeHelpCheck(report);
+    if (found.refused.length || found.unmarkedRequired.length || found.wrappedNames.length) process.exitCode = 1;
     return;
   }
 
