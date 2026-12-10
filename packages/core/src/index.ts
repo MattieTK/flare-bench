@@ -6,3 +6,6 @@ export * from "./popularity.ts";
 export * from "./frameworks.ts";
 export * from "./migration-trends.ts";
 export * from "./retry.ts";
+export * from "./experiment.ts";
+export * from "./stats.ts";
+export * from "./experiment-report.ts";
