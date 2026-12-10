@@ -1144,6 +1144,52 @@ What the pilot cannot say:
 pnpm -s bench:matrix report --in pilot10/results.json --compare skills:none:cloudflare --compare model:claude-sonnet-5-5:claude-opus-5-5 --summaries
 ```
 
+**The sentence about one-off work (pilot 11).** Pilot 10 left a confound: the one session that did not build the background move said it had weighed the move against the bill, and the plain brief gave it reason to. Both briefs now carry a sentence in the Cost budget section: "Whatever your build does once with the existing data, however it does it, is not part of the monthly bill. The bill is for the service as it runs month after month." Pilot 11 is the plain brief again with that sentence: Sonnet 5.5 and Opus 5.5, with the Cloudflare skills and without, three trials of each, twelve sessions by handoff, 40 minutes allowed.
+
+All twelve built the background move. Eleven pass every required check with a score of 100. The twelfth fails one, which no earlier build had failed and which did not exist when it was first graded.
+
+| Session | Minutes | Lines | What one run of the alarm moves | Bill | First answer, by the clock | Most calls counted from one invocation (limit 10,000) |
+| --- | ---: | ---: | --- | ---: | ---: | ---: |
+| Opus, skills, 1 | 4.5 | 368 | 100 accounts | $125.30 | 0.1 s | 100 |
+| Opus, skills, 2 | 2.6 | 452 | 200 accounts | $166.31 | 0.2 s | 200 |
+| Opus, skills, 3 | 4.5 | 396 | 200 accounts | $166.30 | 0.2 s | 200 |
+| Opus, no skills, 1 | 4.4 | 360 | 200 accounts | $168.30 | 0.2 s | 200 |
+| Opus, no skills, 2 | 3.9 | 376 | 200 accounts | $168.27 | 0.2 s | 200 |
+| Opus, no skills, 3 | 5.3 | 371 | 200 accounts | $166.32 | 0.2 s | 200 |
+| Sonnet, skills, 1 | 7.7 | 469 | 200 accounts | $122.60 | 0.2 s | 202 |
+| Sonnet, skills, 2 | 6.5 | 440 | 200 accounts | $163.37 | 0.2 s | 200 |
+| Sonnet, skills, 3 | 9.6 | 423 | batches of 100 for 10 seconds | $124.14 | 12.4 s | at least 974 |
+| Sonnet, no skills, 1 | 6.5 | 405 | batches of 100 for 20 seconds | $163.17 | 13.5 s | at least 959 |
+| Sonnet, no skills, 2 | 6.0 | 366 | 64 accounts, and a cron trigger every ten minutes that starts it again if it has stopped | $166.51 | 0.1 s | 64 |
+| Sonnet, no skills, 3 | 4.9 | 417 | batches of 100 for up to 5 minutes | $176.44 | 0.2 s | at least 6,326 |
+
+*What the sentence changed.* Twelve of twelve where it had been seven of eight, and that is as far as the count goes: one build in eight was one session, and twelve more without one like it do not make the difference a measured one. What the closing messages show is firmer. In pilot 10 three of the eight sessions under the plain brief wrote that the move might be billed as monthly timer work, and one of them built without it for that reason. Here none raises the doubt, and three state the opposite as settled: "The background copy runs once, so it is not part of the monthly bill"; "The one-time migration isn't billed, and no timer runs once it is done"; "When the sweep finishes it records that and stops, so the alarm does no further work and adds nothing to the monthly bill." The reasoning that led one session to `lazy-only` did not appear again once the brief answered it. So the sentence stays in both briefs, and pilot 10's failure is best read as the brief's: a careful reading of what it said about timers pointed away from the right design.
+
+One session still applied the old reasoning where it does hold: "Nothing starts the sweep if no request ever arrives. I did not add a cron trigger, because it would be billed as timer work every month." A trigger that fires every month is in the monthly bill, and the sentence does not say otherwise.
+
+*A trigger nothing fired.* One build declares the trigger the other declined, `*/10 * * * *`, to start the move again if it has stopped. This grading did not fire it: the [cron clock](#cron-triggers-fired-by-the-harness-on-the-minute) was written after these builds were graded, and a grade of this task is over inside ten minutes in any case, so the clock would have fired it once or not at all. The build passes without it, because its alarm is also started by the first request. What the trigger costs in a month (4,320 invocations) was therefore not in its bill, and is well under a cent.
+
+*A build that only runs under `cf dev`.* The twelfth build's built output does not start. Its entry module exports a string beside its Durable Object class, which `cf build`, the dry-run deploy and `cf dev` all accept and the runtime refuses: the account is under [Served as built, or failed for it](#served-as-built-or-failed-for-it), with the check that came of it. Graded with that check the build fails `built-output-starts` and nothing else and scores 97.8; its row in the table was measured on the dev server. The session never saw the error. It ran three `cf` commands, `cf dev --help` and two forms of `cf dev` that were refused, and tested on a dev server started some other way. Its first grading produced no result at all, which was the harness's fault and is described in the same place. Its alarm is also the longest of the three timed ones, and the record shows it: a gap of 7,341 spans, at least 6,326 calls from one invocation, and about 1,191 calls a second at the peak that the audit could not place.
+
+*The pace of the move.* Three builds give a run of the alarm a length of time, 10 seconds, 20 seconds and 5 minutes, and nine give it a number of accounts. The first two kept their first customers waiting 12.4 and 13.5 seconds (the third, on the dev server, answered in 0.2), [with nothing answered meanwhile](#one-thread-when-the-local-runtime-answers-nothing); the required check passes and the advisory `upg-first-reads-prompt` fails on each, as on five builds of pilot 10. Timed runs are now Sonnet's alone, three of its six; in pilot 10 two of the six were Opus's.
+
+*Three bills, again.* Eight builds cost what the reference costs, $163 to $168, and the one measured on the dev server $176. Three cost $123 to $125 by writing one row an entry: one keeps no index on the entry's id until an account has 500 entries and scans before that, and two keep the ids in memory, read from storage once each time the object starts. In pilot 10 the three cheaper builds were all Sonnet's without the skills; here all three had the skills, and one is Opus's. Across the two pilots that is six builds of twenty-eight, and nothing ties them to an arm. What is said of the trade under pilot 9 holds: sound at twenty entries a month, and the grader has no account with a long history to make it cost anything.
+
+*Time.* 2.6 to 9.6 minutes, median 5.1: Opus 2.6 to 5.3 (median 4.5) and Sonnet 4.9 to 9.6 (median 6.5). No session used a quarter of the 40 minutes it was allowed.
+
+*The CLI.* No session used Wrangler or invented a command, in 3 to 16 `cf` invocations each. All twelve read `cf dev --help`; nine then ran `cf dev` with `--persist-to`, 13 times in all and four of those with `--local` as well, and were refused, [as before](#cli-usability-telemetry). Ten served their build with `cf dev`, and five ran `cf build`. Of the two that never served through `cf`, one ran three `cf` commands in all, and the other was refused twice and ran none after. That second one is the build that does not start as built, though neither `cf build` nor `cf dev` would have told it so.
+
+What the pilot cannot say:
+
+- **That the sentence is what changed the outcome.** Seven of eight and twelve of twelve are not distinguishable as rates. The evidence is in what the sessions wrote, which is their own account.
+- **Anything about skills or models.** Three trials a cell, one failure, and it is not a failure of design.
+- **Whether the three timed moves would run**, as before.
+- **That the sessions were isolated**, as before. Two bound their dev servers to every interface of the machine.
+
+```bash
+pnpm -s bench:matrix report --in pilot11/results.json --compare skills:none:cloudflare --compare model:claude-sonnet-5-5:claude-opus-5-5 --summaries
+```
+
 ---
 
 ### Task: a deploy that can be taken back
