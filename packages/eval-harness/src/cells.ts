@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { basename, join } from "node:path";
 import {
+  describeEgress,
   getEvalTaskById,
   getHarnessSpec,
   resolveModel,
@@ -17,6 +18,8 @@ import {
   type AgentProvider,
   type AgentTelemetry,
   type CellResult,
+  type EgressPolicy,
+  type EgressRecord,
   type EvalTaskResult,
   type ExperimentCell,
   type HandoffReport,
@@ -24,6 +27,8 @@ import {
   type LiveRunEvent,
 } from "@flare-bench/core";
 import { installRecorderWrapper, placeRecorder, recorderEnv } from "./cli-recorder/index.ts";
+import { confineSession, sessionEgressPolicy, type ConfinedSession, type ConfineOptions } from "./egress-proxy.ts";
+import { getHarnessAdapter } from "./harnesses/adapters.ts";
 import { buildTaskBrief, type PortRange } from "./harnesses/brief.ts";
 import { runHarnessSession, type HarnessSessionResult } from "./harnesses/session.ts";
 import {
@@ -47,6 +52,7 @@ import { getTaskModule } from "./tasks/registry.ts";
  *     session/         transcript, stderr, the command, the agent's private home
  *     skills/          skills handed to a harness with no skills mechanism
  *     cli.jsonl        every cf / wrangler invocation the agent made
+ *     egress.jsonl     every host the session asked the network for (allowlist runs)
  *     handoff.json     what a handoff driver reported
  *     result.json      the graded CellResult
  */
@@ -58,6 +64,8 @@ export interface CellPaths {
   session: string;
   skills: string;
   cliLog: string;
+  /** Every request the session made of the network, when it ran behind an allowlist. */
+  egressLog: string;
   handoffFile: string;
   resultFile: string;
   /** Scratch copy of the workspace that grading builds and serves. */
@@ -74,6 +82,7 @@ export function cellPaths(workRoot: string, cellId: string): CellPaths {
     session: join(root, "session"),
     skills: join(root, "skills"),
     cliLog: join(root, "cli.jsonl"),
+    egressLog: join(root, "egress.jsonl"),
     handoffFile: join(root, "handoff.json"),
     resultFile: join(root, "result.json"),
     gradeDir: join(root, "grade"),
@@ -91,6 +100,13 @@ export interface CellRunOptions {
   sessionEnv?: Record<string, string>;
   /** Run agent sessions as this user (see `HarnessSessionOptions.runAs`). */
   runAs?: string;
+  /**
+   * Confine sessions' network. With `allowlist`, a session reaches its
+   * harness's model endpoint and the hosts in `allow`, through a recording
+   * proxy, and nothing else; the harness's own web tools are turned off.
+   * Needs `runAs` and a cell container: the packet filter is per user.
+   */
+  egress?: EgressPolicy;
   graceMs?: number;
   onEvent?: (ev: LiveRunEvent) => void;
   /** Keep the grading copy of the workspace (for debugging a grader). */
@@ -98,6 +114,7 @@ export interface CellRunOptions {
   /** Seams for tests: the default installs real dependencies and runs the real grader. */
   installDeps?: (workspaceDir: string) => void;
   evaluate?: typeof evaluateTask;
+  confine?: (options: ConfineOptions) => Promise<ConfinedSession>;
 }
 
 export interface StagedCell {
@@ -259,6 +276,8 @@ function exclusive<T>(fn: () => Promise<T>): Promise<T> {
 
 export interface GradeInput {
   agent: AgentTelemetry | null;
+  /** What the session asked the network for, when it was confined. */
+  egress?: EgressRecord;
   /** When the agent session began; ties CLI invocations to the session clock. */
   sessionStartedAt?: string;
   valid?: boolean;
@@ -317,6 +336,7 @@ export async function gradeCell(
       ? { valid: false, invalidReasons: input.invalidReasons ?? [] }
       : { valid: true }),
     artifactsDir: paths.root,
+    ...(input.egress ? { egress: input.egress } : {}),
   };
   writeFileSync(paths.resultFile, JSON.stringify(cellResult, null, 2));
   return cellResult;
@@ -387,6 +407,21 @@ export async function runCell(cell: ExperimentCell, options: CellRunOptions): Pr
   const evaluate = options.evaluate ?? evaluateTask;
   const paths = cellPaths(options.workRoot, cell.id);
 
+  // Said before anything is staged: a run that asks for confinement and
+  // cannot have it is not run at all.
+  if (options.egress?.mode === "allowlist") {
+    if (harness.kind === "api-loop") {
+      throw new Error(
+        `An egress allowlist cannot confine ${cell.harness}: it runs inside the runner's own process, and the packet filter is written for a separate session user.`,
+      );
+    }
+    if (harness.kind === "cli" && !options.runAs) {
+      throw new Error(
+        "An egress allowlist needs the session to run as its own user inside a cell container (matrix run --container): the packet filter that enforces it is per user.",
+      );
+    }
+  }
+
   if (harness.kind === "reference" || harness.kind === "api-loop") {
     const startedAt = new Date().toISOString();
     const result = await exclusive(() =>
@@ -437,8 +472,20 @@ export async function runCell(cell: ExperimentCell, options: CellRunOptions): Pr
   const staged = stageCell(cell, options);
   if (harness.kind === "handoff") return { kind: "staged", staged };
 
+  // Confinement comes before the session exists, and a failure to confine
+  // stops the cell: it is never run open under a result that says otherwise.
+  let confined: ConfinedSession | null = null;
+  const adapter = getHarnessAdapter(cell.harness);
+  if (options.egress?.mode === "allowlist" && options.runAs) {
+    if (!adapter) throw new Error(`No CLI adapter for harness "${cell.harness}"`);
+    const policy = sessionEgressPolicy(adapter.endpoints, { ...process.env, ...(options.sessionEnv ?? {}) }, options.egress.allow);
+    confined = await (options.confine ?? confineSession)({ policy, user: options.runAs, logFile: paths.egressLog });
+    emit("info", "agent", `Network confined to ${policy.allow.join(", ")}`);
+  }
+
   const sessionStartedAt = new Date().toISOString();
   emit("info", "agent", `Running ${cell.harness} (${cell.model}, skills=${cell.skills})`);
+  let egress: EgressRecord | undefined;
   const session = await runHarnessSession({
     harness: cell.harness,
     model: cell.model,
@@ -455,14 +502,23 @@ export async function runCell(cell: ExperimentCell, options: CellRunOptions): Pr
         ...(options.runAs ? { recorderPath: placeRecorder(paths.session) } : {}),
       }),
       ...(options.sessionEnv ?? {}),
+      // Last, so nothing above can point the session away from the proxy.
+      ...(confined?.env ?? {}),
     },
     skillsOptions: options.skillsOptions,
     isolation: options.isolation,
     bin: options.bins?.[cell.harness],
     graceMs: options.graceMs,
     runAs: options.runAs,
+    ...(confined ? { webTools: "off" as const } : {}),
+  }).finally(async () => {
+    if (confined) egress = await confined.finish();
   });
   for (const w of session.warnings) emit("warn", "agent", w);
+  if (egress) {
+    const refused = egress.refused.reduce((n, r) => n + r.requests, 0);
+    emit(refused > 0 ? "warn" : "info", "agent", `Network: ${describeEgress(egress)}`);
+  }
   emit(
     session.telemetry.exit === "completed" ? "info" : "warn",
     "agent",
@@ -470,10 +526,19 @@ export async function runCell(cell: ExperimentCell, options: CellRunOptions): Pr
   );
 
   const invalidReasons = sessionInvalidReasons(session);
+  if (confined && adapter) {
+    // The web tools were turned off by a flag. A call to one anyway means the
+    // flag did not do what this run depends on.
+    const used = adapter.webToolNames.filter((name) => (session.telemetry.toolCallsByName[name] ?? 0) > 0);
+    if (used.length > 0) {
+      invalidReasons.push(`The session called a web tool (${used.join(", ")}) in a run that had them turned off.`);
+    }
+  }
   const result = await gradeCell(
     staged,
     {
       agent: session.telemetry,
+      ...(egress ? { egress } : {}),
       sessionStartedAt,
       valid: invalidReasons.length === 0,
       invalidReasons,

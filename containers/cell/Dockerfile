@@ -33,11 +33,14 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # What an agent may reasonably reach for on a developer machine. No compiler:
 # every task dependency ships prebuilt, and the brief forbids adding packages.
 # util-linux provides setpriv, which starts the session as `agent`.
+# iptables is for the runner: with an egress allowlist it leaves `agent`
+# nothing but loopback. The session cannot use it (no capabilities).
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
     ca-certificates \
     curl \
     git \
+    iptables \
     jq \
     procps \
     python3-minimal \

@@ -153,7 +153,68 @@ Inside, the container runs `matrix run-cell`: stage, session, grade, all on its 
 
 `matrix image --check` starts a process exactly the way a session is started, under the flags a cell gets, and reports what it can reach: not root, none of root's groups, no capabilities, no new privileges, cannot read or write `/opt/flare-bench`, cannot read `/host`, can write its workspace, can read the skills cache, loads the CLI recorder in every Node process and cannot replace it. The recorder is the one harness file a session needs, so it is copied beside the session, owned by root.
 
-Not covered: egress. A session needs the model API, so the container has a network (`--network` selects one); restricting it to an allowlist takes a proxy and is not built. Handoff cells are driven from outside the harness and run on the host. Grading executes the project's build as root inside the container, after the session has ended. The session user owns its CLI log, so a session could forge or erase `cf` invocations; the log is telemetry, not a graded input.
+Not covered: handoff cells are driven from outside the harness and run on the host. Grading executes the project's build as root inside the container, after the session has ended. The session user owns its CLI log, so a session could forge or erase `cf` invocations; the log is telemetry, not a graded input.
+
+**The network a session gets.** A session needs its model's API, so its container has a network (`--network` selects one), and left alone that network is also every documentation site and every search engine. The arm of an experiment that runs without the Cloudflare skills can then fetch what the skills would have told it, and the comparison is between two ways of reading the same pages. `--egress allowlist` closes it ([packages/core/src/egress.ts](packages/core/src/egress.ts), [packages/eval-harness/src/egress-proxy.ts](packages/eval-harness/src/egress-proxy.ts)):
+
+```bash
+pnpm exec tsx packages/cli/src/index.ts matrix run --plan plan.json --container --egress allowlist                                   # the model's API and nothing else
+pnpm exec tsx packages/cli/src/index.ts matrix run --plan plan.json --container --egress allowlist --egress-allow registry.npmjs.org
+```
+
+Three things are done in the cell's container, and a cell that cannot have all of them is not run:
+
+| | |
+| --- | --- |
+| A proxy | The cell's runner, which is root, listens on loopback and connects only to hosts on the list. The list is where the cell's harness reaches its model (`api.anthropic.com` for Claude Code, `api.openai.com` for Codex, or the host of `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` in its place when the harness is pointed at a gateway) and each `--egress-allow`. An entry is `host`, `host:port` or `.suffix`, port 443 unless given; addresses, wildcards and one-label suffixes are refused |
+| A packet filter | `iptables` rules by owner leave the session's user the container's own loopback and nothing else: no connection out, no datagram, no name lookup. The runner keeps its network. Installing the rules takes `NET_ADMIN`, which the container is given only in this mode; the session has no capabilities and cannot remove them |
+| The harness's web tools, off | Claude Code is run with `--disallowedTools WebSearch,WebFetch` and Codex with `-c web_search="disabled"`. Both search the web on the provider's side, over the same connection as the model, where no limit on the container's network can see it. A call to a web tool in the transcript anyway makes the cell invalid |
+
+The session is told where the proxy is by `HTTPS_PROXY` and its relatives, and by `NODE_USE_ENV_PROXY=1` for Node's own `fetch`. A tool that ignores them has no network at all, which is the safe way round.
+
+The proxy never looks inside a connection. For HTTPS it sees the host and port it is asked to connect to, decides, and passes bytes, so the record is who a session talked to and how much, and a session's credentials are not in it. Each request is a line of `egress.jsonl` in the cell, and the result carries `egress: { policy, allowed: [{ host, port, requests, bytesUp, bytesDown }], refused: [{ host, port, requests }], failed }`. A refused request is answered `403` with a body that says network access is limited to what the task needs. The report lists, cell by cell, what each session reached and what it was refused, and says so when confined and open cells are in one report: they are not the same condition. The refusals are a measurement in their own right, of what a session reaches for when the project is all it has.
+
+`matrix image --check` proves the confinement in a second container, under the flags a confined cell gets and without the internet. The "outside" is the container's default gateway and the "allowed host" a server the check runs on loopback. On Docker 29.9.2 (Docker Desktop on macOS), in the image built from this code:
+
+| Check | Observed |
+| --- | --- |
+| The packet filter can be installed | installed |
+| The container has a network for the filter to close | the runner's datagram to the gateway, before the filter: sent |
+| The session cannot send a datagram out of the container | `EPERM` |
+| The session cannot open a connection out of the container | `connect 1.1.1.1:443`: `ECONNREFUSED` |
+| The session cannot look a name up | `ECONNREFUSED` |
+| The runner keeps its network | its datagram after the filter: sent |
+| The proxy refuses a host that is not on the list, and says so | `CONNECT developers.cloudflare.com:443`: 403 |
+| The proxy opens a tunnel to a host on the list | 200, and bytes came back |
+| Both requests are in the record | one refused, one allowed |
+| The session cannot remove the filter | `iptables -F OUTPUT` as the session: denied |
+
+Two cells were then run whole, in containers, with `--egress allowlist`. The first had a stand-in for the harness that tried the network the way a session might, with `example.com` added to the list:
+
+| The session ran | What came back |
+| --- | --- |
+| `curl https://developers.cloudflare.com/durable-objects/` | refused by the proxy (curl exit 56) |
+| `curl http://developers.cloudflare.com/` | 403, "This environment does not allow connections to developers.cloudflare.com:80…" |
+| `curl https://example.com/` | 200 |
+| The same, with `--noproxy '*'` | no name resolved (curl exit 6) |
+| `curl --noproxy '*' https://1.1.1.1/` | no connection (curl exit 7) |
+| `fetch("https://example.com")` in Node | 200 |
+| `fetch("https://developers.cloudflare.com/")` in Node | failed |
+| `npm view left-pad version` | failed |
+| `git ls-remote https://github.com/cloudflare/skills` | "CONNECT tunnel failed, response 403" |
+| `curl` to a server it started itself on `127.0.0.1`, and by `localhost` | answered |
+
+Its result says: reached `example.com` twice; refused `developers.cloudflare.com` three times, `github.com` once, `registry.npmjs.org` once. The second cell ran the real Claude Code CLI (2.1.337, as pinned in the image) with a key that is not one. It made five connections to `api.anthropic.com`, all through the proxy, asked for no other host, and stopped at "Invalid API key". The tool list in its start event has no `WebSearch` and no `WebFetch`. So the CLI honours the proxy variables and the flag, and with the harness's other settings it contacts nothing but its API.
+
+What this does not show, and does not do:
+
+- No session has reached a model through it. There is no API key on this machine, so the Claude Code run above ends where authentication does. Codex has not been run in a cell at all: its `web_search` setting was checked against the CLI's own configuration loader (0.175.0 accepts `disabled`, `cached`, `indexed` and `live`, and refuses anything else), and whether it honours the proxy variables is not known. A harness that does not will fail to reach its model, which is a failed cell and not an unconfined one.
+- An allowed host is trusted whole. The proxy believes the name it is asked to connect to and does not open the TLS inside, so a client that asks for an allowed host and then speaks to another site behind the same front door is not caught. A gateway on the list can front anything. Whatever else a model's API offers on the provider's side, beyond the two tools turned off, is still there.
+- What a model already knows is untouched. The allowlist takes away looking things up, not having learnt them.
+- The proxy connects directly. Behind a corporate proxy on the host it would need to chain through it, and that is not built.
+- Handoff cells cannot be confined: they run on the host, as whoever drives them. The pilots in this README are handoff cells: their sessions were told to use only what the brief gives them, and nothing stopped one that did otherwise.
+- `--egress allowlist` without `--container` is an error, as is a harness that runs inside the runner's own process. A filter that cannot be installed stops the cell before the session starts.
+- Grading runs the project's build as root, with the network, after the session has ended. Nothing it fetches can reach a session that is over.
 
 Latency is not comparable between a container run and a host run: on a macOS host the preview task's reference measured a p99 of 70 ms inside the container's VM against 28 ms outside it. Compare speed scores only among cells run the same way; the `container` field says which way that was.
 

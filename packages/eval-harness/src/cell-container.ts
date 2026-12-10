@@ -28,6 +28,7 @@ import {
   type CellContainerRun,
   type CellResult,
   type ContainerProvenance,
+  type EgressPolicy,
   type ExperimentCell,
   type HarnessId,
 } from "@flare-bench/core";
@@ -261,6 +262,11 @@ export interface ContainerRunnerOptions {
   mounts?: CellContainerRun["mounts"];
   /** Extra arguments for the in-container `matrix run-cell`. */
   innerArgs?: string[];
+  /**
+   * Confine each session's network. With an allowlist, `allow` holds what
+   * the operator adds to the hosts the harness itself needs.
+   */
+  egress?: EgressPolicy;
   hostEnv?: NodeJS.ProcessEnv;
   exec?: DockerExec;
   onLine?: (cell: ExperimentCell, line: string) => void;
@@ -286,6 +292,10 @@ export function containerCellRunner(
   const hostEnv = options.hostEnv ?? process.env;
   const limits = { ...DEFAULT_CELL_LIMITS, ...(options.limits ?? {}) };
   const network = options.network ?? "bridge";
+  const confines = options.egress?.mode === "allowlist";
+  const egressArgs = confines
+    ? ["--egress", "allowlist", ...(options.egress?.allow ?? []).flatMap((host) => ["--egress-allow", host])]
+    : [];
 
   return async (cell, cellOptions) => {
     const harness = getHarnessSpec(cell.harness);
@@ -335,7 +345,8 @@ export function containerCellRunner(
       passEnv,
       mounts: options.mounts,
       labels: { "flare-bench.matrix": cell.matrixId, "flare-bench.task": cell.taskId },
-      innerArgs: options.innerArgs,
+      innerArgs: [...(options.innerArgs ?? []), ...egressArgs],
+      confinesEgress: confines,
     });
 
     // A container left over from an interrupted run would hold the name.

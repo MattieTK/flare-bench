@@ -1,3 +1,4 @@
+import { EGRESS_FIREWALL_CAPABILITY } from "./egress.ts";
 import type { AgentBudget, HarnessId } from "./experiment.ts";
 
 /**
@@ -147,6 +148,12 @@ export interface CellContainerRun {
   innerArgs?: string[];
   /** Run this instead of the cell (the image's isolation self-check). */
   command?: string[];
+  /**
+   * The cell confines its session's network to an allowlist. The runner then
+   * keeps one capability more, `NET_ADMIN`, to install the packet filter.
+   * The session itself still has none.
+   */
+  confinesEgress?: boolean;
 }
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -195,6 +202,7 @@ export function dockerRunArgs(run: CellContainerRun): string[] {
     "--cap-drop",
     "ALL",
     ...CELL_RUNNER_CAPABILITIES.flatMap((cap) => ["--cap-add", cap]),
+    ...(run.confinesEgress ? ["--cap-add", EGRESS_FIREWALL_CAPABILITY] : []),
     "--security-opt",
     "no-new-privileges",
     "--network",

@@ -33,12 +33,15 @@ import {
   type CellResult,
   type ComparisonAxis,
   type EvalTaskResult,
+  type EgressPolicy,
   type ExperimentCell,
   type ExperimentMatrix,
   type HandoffReport,
   type HarnessId,
   type LiveRunEvent,
   referenceProblems,
+  OPEN_EGRESS,
+  parseEgressRule,
 } from "@flare-bench/core";
 import {
   armExpectationFor,
@@ -46,6 +49,7 @@ import {
   collectCellResults,
   cellImageContextDigest,
   cellImageContextFiles,
+  checkEgressConfinement,
   checkSessionIsolation,
   containerCellRunner,
   dockerAvailable,
@@ -98,6 +102,7 @@ Commands:
   matrix run --plan <plan.json> [--work <dir>] [--only <text>] [--cell <id>]... [--concurrency <n>] [--limit <n>] [--isolation auto|home|flags]
              [--container [--cpus <n>] [--memory-mb <n>] [--network <name>] [--pass-env <NAME>]... [--mount <src>:<dst>]... [--rebuild-image]]
              [--bin <harness>=<path>]... [--session-env <KEY>=<VALUE>]...
+             [--egress allowlist [--egress-allow <host[:port]|.suffix>]...]     With --container: sessions reach their model's API and the hosts given, nothing else
   matrix image [--build] [--rebuild] [--harnesses <ids>] [--check]    The cell image for this checkout: tag, pins, whether it exists
   matrix stage --plan <plan.json> --cell <id> [--work <dir>]          Stage a cell without running it (handoff)
   matrix grade --cell-dir <dir> [--wall-ms <n> --turns <n> --tool-calls <n> --total-tokens <n> --cost-usd <x> --driver <text> --summary-file <file>]
@@ -142,6 +147,23 @@ function parsePairs(values: string[] | undefined, flag: string): Record<string, 
     out[item.slice(0, eq)] = item.slice(eq + 1);
   }
   return out;
+}
+
+/**
+ * Reads `--egress` and `--egress-allow`. Extra hosts without the allowlist
+ * would be silently meaningless, so they are an error.
+ */
+function parseEgress(mode: string | undefined, allow: string[] | undefined): EgressPolicy {
+  const hosts = allow ?? [];
+  if (mode !== undefined && mode !== "open" && mode !== "allowlist") {
+    throw new Error(`--egress takes "open" or "allowlist", got "${mode}"`);
+  }
+  if (mode !== "allowlist") {
+    if (hosts.length > 0) throw new Error("--egress-allow only means something with --egress allowlist");
+    return OPEN_EGRESS;
+  }
+  for (const host of hosts) parseEgressRule(host);
+  return { mode: "allowlist", allow: hosts };
 }
 
 function parseHarnessList(value: string | undefined): HarnessId[] | undefined {
@@ -415,9 +437,17 @@ async function main(): Promise<void> {
         mount: { type: "string", multiple: true },
         "image-harnesses": { type: "string" },
         "rebuild-image": { type: "boolean", default: false },
+        egress: { type: "string", default: "open" },
+        "egress-allow": { type: "string", multiple: true },
       },
     });
     if (!values.plan) throw new Error("--plan <plan.json> is required (see `matrix plan --out`)");
+    const egress = parseEgress(values.egress, values["egress-allow"]);
+    if (egress.mode === "allowlist" && sub === "run" && !values.container) {
+      throw new Error(
+        "--egress allowlist needs --container: the allowlist is enforced by a packet filter inside the cell's container, written for the user the session runs as.",
+      );
+    }
     const plan = JSON.parse(readFileSync(resolve(values.plan), "utf8")) as {
       matrix: ExperimentMatrix;
       cells: ExperimentCell[];
@@ -491,6 +521,7 @@ async function main(): Promise<void> {
         network: values.network,
         passEnv: values["pass-env"],
         mounts,
+        egress,
         innerArgs: [
           ...(values.bin ?? []).flatMap((b) => ["--bin", b]),
           ...(values["session-env"] ?? []).flatMap((e) => ["--session-env", e]),
@@ -548,6 +579,8 @@ async function main(): Promise<void> {
         "cache-dir": { type: "string" },
         bin: { type: "string", multiple: true },
         "session-env": { type: "string", multiple: true },
+        egress: { type: "string", default: "open" },
+        "egress-allow": { type: "string", multiple: true },
       },
     });
     if (!values.plan || !values.cell || !values.work) {
@@ -592,6 +625,7 @@ async function main(): Promise<void> {
         runAs: values["run-as"],
         bins: parsePairs(values.bin, "--bin") as Partial<Record<HarnessId, string>>,
         sessionEnv: parsePairs(values["session-env"], "--session-env"),
+        egress: parseEgress(values.egress, values["egress-allow"]),
         onEvent: logEvent,
       });
       if (outcome.kind !== "graded") {
@@ -611,9 +645,15 @@ async function main(): Promise<void> {
   if (group === "matrix" && sub === "check-isolation") {
     const { values } = parseArgs({
       args: rest,
-      options: { "run-as": { type: "string", default: CELL_AGENT_USER } },
+      options: {
+        "run-as": { type: "string", default: CELL_AGENT_USER },
+        egress: { type: "boolean", default: false },
+      },
     });
-    const report = checkSessionIsolation(values["run-as"] ?? CELL_AGENT_USER);
+    const runAs = values["run-as"] ?? CELL_AGENT_USER;
+    // Two checks, two containers: the egress one changes the container's
+    // packet filter and needs a network, the other runs with none.
+    const report = values.egress ? await checkEgressConfinement(runAs) : checkSessionIsolation(runAs);
     console.log(JSON.stringify(report, null, 2));
     if (!report.ok) process.exitCode = 1;
     return;
@@ -647,6 +687,7 @@ async function main(): Promise<void> {
     }
 
     let isolation: unknown;
+    let egressCheck: unknown;
     if (values.check) {
       if (!image) throw new Error(`Image ${tag} does not exist; add --build`);
       // Run the self-check under exactly the flags a cell gets.
@@ -679,6 +720,29 @@ async function main(): Promise<void> {
           throw new Error(`Isolation check produced no report (exit ${res.code}): ${res.stderr.slice(-800)}`);
         }
         if (res.code !== 0) process.exitCode = 1;
+        // The same again for the egress allowlist, under the flags a confined cell gets.
+        const egressRes = await exec(
+          dockerRunArgs({
+            image: tag,
+            name: `fb-check-egress-${digest.slice(0, 10)}-${process.pid}`,
+            cellId: "check",
+            outDir,
+            planFile,
+            skillsCacheDir: skillsDir,
+            limits: DEFAULT_CELL_LIMITS,
+            network: "bridge",
+            passEnv: [],
+            confinesEgress: true,
+            command: ["flare-bench", "matrix", "check-isolation", "--egress", "--run-as", CELL_AGENT_USER],
+          }),
+          { timeoutMs: 120_000 },
+        );
+        try {
+          egressCheck = JSON.parse(egressRes.stdout);
+        } catch {
+          throw new Error(`Egress check produced no report (exit ${egressRes.code}): ${egressRes.stderr.slice(-800)}`);
+        }
+        if (egressRes.code !== 0) process.exitCode = 1;
       } finally {
         rmSync(scratch, { recursive: true, force: true });
       }
@@ -700,6 +764,7 @@ async function main(): Promise<void> {
           contextFiles: cellImageContextFiles(REPO_ROOT).length,
           taskDependencySets: taskDepsManifest().map((e) => ({ fingerprint: e.fingerprint, tasks: e.tasks })),
           ...(isolation ? { isolation } : {}),
+          ...(egressCheck ? { egress: egressCheck } : {}),
         },
         null,
         2,

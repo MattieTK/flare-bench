@@ -87,6 +87,8 @@ export interface HarnessSessionOptions {
    * the SETUID, SETGID and CHOWN capabilities, and a private home.
    */
   runAs?: string;
+  /** `off` asks the harness to leave its web tools out (see `HarnessCommandRequest.webTools`). */
+  webTools?: "on" | "off";
 }
 
 export interface HarnessSessionResult {
@@ -256,6 +258,7 @@ export async function runHarnessSession(
     budget: options.budget,
     homeDir,
     isolation,
+    ...(options.webTools ? { webTools: options.webTools } : {}),
   });
   for (const install of command.installs) {
     installSkillsDirectory(install.bundle, install.targetDir);
@@ -308,6 +311,7 @@ export async function runHarnessSession(
         cwd: options.workspaceDir,
         isolation,
         ...(options.runAs ? { runAs: options.runAs } : {}),
+        ...(options.webTools ? { webTools: options.webTools } : {}),
         env: Object.keys(env).sort(),
         bundles: bundles.map((b) => ({ id: b.source.id, ref: b.ref })),
       },
