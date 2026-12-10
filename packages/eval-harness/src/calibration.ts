@@ -92,7 +92,12 @@ function failingCheckDetails(result: EvalTaskResult): Record<string, string> {
   return details;
 }
 
-/** Builds a solution's project: the reference with the solution's layers laid over it. */
+/**
+ * Builds a solution's project: the reference with the solution's layers laid
+ * over it. For a build kept as it was written (`asBuilt`), the reference's
+ * source is taken out first, and what is left of the reference is its project
+ * files.
+ */
 export function assembleCalibrationWorkspace(
   taskModule: TaskGraderModule,
   solution: CalibrationSolution,
@@ -101,6 +106,7 @@ export function assembleCalibrationWorkspace(
   mkdirSync(targetDir, { recursive: true });
   const skip = (source: string) => !/(^|\/)(node_modules|\.cloudflare|dist)(\/|$)/.test(source);
   cpSync(taskModule.referenceDir, targetDir, { recursive: true, filter: skip });
+  if (solution.asBuilt) rmSync(join(targetDir, "src"), { recursive: true, force: true });
   for (const layer of solution.layers) {
     if (!existsSync(layer)) throw new Error(`Calibration layer not found: ${layer}`);
     cpSync(layer, targetDir, { recursive: true, filter: skip });
