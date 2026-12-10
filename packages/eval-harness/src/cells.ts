@@ -26,7 +26,7 @@ import {
   type HarnessId,
   type LiveRunEvent,
 } from "@flare-bench/core";
-import { installRecorderWrapper, placeRecorder, recorderEnv } from "./cli-recorder/index.ts";
+import { installDevRegistryWrapper, installRecorderWrapper, placeRecorder, recorderEnv } from "./cli-recorder/index.ts";
 import { confineSession, sessionEgressPolicy, type ConfinedSession, type ConfineOptions } from "./egress-proxy.ts";
 import { getHarnessAdapter } from "./harnesses/adapters.ts";
 import { buildTaskBrief, type PortRange } from "./harnesses/brief.ts";
@@ -206,10 +206,14 @@ export function stageCell(cell: ExperimentCell, options: CellRunOptions): Staged
   (options.installDeps ?? ((dir) => ensureWorkspaceDependencies(dir, { privateCopy: true })))(
     paths.workspace,
   );
+  // A session the harness does not start runs in the operator's environment, where every dev server on the machine
+  // shares one registry of Worker names. Each workspace gets its own, through the two commands that start a server.
   const cliRecorded = installRecorderWrapper(paths.workspace, {
     logFile: paths.cliLog,
     offline: true,
+    ownDevRegistry: true,
   });
+  installDevRegistryWrapper(paths.workspace);
 
   // A harness with its own skills mechanism receives the bundles through its
   // adapter. One without gets them as files beside the workspace and an index

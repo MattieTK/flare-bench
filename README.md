@@ -94,6 +94,20 @@ pnpm bench:matrix grade --cell-dir <dir> --wall-ms 412000 --turns 37 --total-tok
 
 In the skills arm, a harness with no skills mechanism gets the pinned skills as files beside the workspace and an index in the brief — one line per skill with its description and the path of its SKILL.md — which mirrors how native skills are disclosed: the agent reads a skill only if it decides it applies. Handoff telemetry is marked `self-reported`, and a token total that is not split by class is recorded but never priced. CLI usage is still measured, by the workspace's wrapped `cf`.
 
+**A registry of its own.** The same wrapper, and one like it on the workspace's `vite`, point the local runtime at a registry of running Workers inside the workspace's own `node_modules`. Without it every dev server on the machine shares the operator's, and the runtime's explorer sends a scheduled invocation to whichever running instance first registered the Worker's name. Staged workspaces of one task all have the same name. Two copies of one build, both served, and the trigger fired at the second:
+
+| Registry | When | Whose handler ran | Answer |
+| --- | --- | --- | --- |
+| shared, as [pilot 12](#task-a-deploy-that-can-be-taken-back) ran | both serving | the first's | 200 `ok` |
+| | the first killed 2 s before, and 35 s | nobody's | 500 `Network connection lost.` |
+| | killed 100 s before | its own | 200 `ok` |
+| one each, started by `cf dev` or by `vite dev` | both serving | its own | 200 `ok` |
+| | the first killed 2 s before | its own | 200 `ok` |
+
+So sessions of that pilot that fired their trigger ran each other's scheduled handlers, over each other's data, and were told it had worked. Nothing graded was affected: [a graded server has had its own registry](#cron-triggers-fired-by-the-harness-on-the-minute) since the harness first fired a trigger, and a registry the harness has chosen for a process is left alone by the wrappers.
+
+What the wrappers do not change is the runtime's own: a server stopped with SIGKILL stays the owner of its name for 90 seconds, in its own registry as in any, so a session that kills its server that way and starts it again has 502 `The owner of Worker "…" is unavailable.` from its own trigger until then. Stopped with SIGTERM it takes itself out, and the next start owns the name at once. A server started by neither the workspace's `cf` nor its `vite` is not covered.
+
 A driver can also hand over what the session said when it finished (`--summary-file <file>`, or `summary` in `handoff.json`). It is kept with the cell as the session wrote it, and `matrix report --summaries` prints each one beside how its cell was graded. Nothing is graded from it, and a session that says it tested something may not have. It is kept because it is the only record of a reason: the source of a build shows that it moves accounts only when they are asked for, and only the session's own words say that it left the background move out to keep a timer off the bill.
 
 ---
@@ -1333,7 +1347,7 @@ What is new is in the closing messages: nine of the twelve say they had trouble 
 
 The local runtime keeps a registry of which running instance owns each Worker name, in the configuration directory, and its explorer sends a scheduled invocation to the owner. The harness met this with its own servers and [gives each a registry of its own](#cron-triggers-fired-by-the-harness-on-the-minute). A handoff session runs in the operator's environment, so the twelve shared one, they ran several at a time, and every one of their Workers is named `points-awards`. Tried afterwards, with two copies of one pilot build served by `cf dev` over one configuration directory: while both ran, a scheduled invocation sent to the second ran the first's handler, both times it was tried, and answered `ok`. With the first killed, the second answered 500 `Network connection lost` at 2 seconds and at 35, and ran its own handler at 100. So a session that fired its trigger while an older session's server was up ran that session's sweep, over that session's data, and was told it had worked. The sessions that met an error were the better informed, and `ok` from that endpoint told a session nothing about its own Worker.
 
-That is the harness's doing. It did not touch the grading, where each server has its own registry, and it means the pilot made its own task harder at the one place that turned out to matter: no session could rely on having watched its own trigger run its own sweep. The next change gives each handoff cell a configuration directory of its own.
+That is the harness's doing. It did not touch the grading, where each server has its own registry, and it means the pilot made its own task harder at the one place that turned out to matter: no session could rely on having watched its own trigger run its own sweep. Each staged workspace [now has a registry of its own](#handoff-agents-the-benchmark-does-not-launch).
 
 What the pilot cannot say:
 

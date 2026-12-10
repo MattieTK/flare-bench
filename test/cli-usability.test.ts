@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -11,6 +11,8 @@ import {
   type CliInvocation,
 } from "@flare-bench/core";
 import {
+  DEV_REGISTRY_CHOSEN,
+  installDevRegistryWrapper,
   installRecorderWrapper,
   isPrivateNodeModules,
   parseCliLog,
@@ -290,6 +292,69 @@ process.exit(Number(process.argv[2] ?? 0));
     const calls = readCliLog(logFile);
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ tool: "cf", argv: ["0", "build"], exitCode: 0 });
+  });
+
+  /** A workspace whose `cf` and `vite` say which registry they were given, and with what arguments. */
+  function registryWorkspace(name: string): string {
+    const ws = join(root, name);
+    for (const [pkg, file] of [
+      ["cf", "cf"],
+      ["vite", "vite.js"],
+    ]) {
+      const bin = join(ws, "node_modules", pkg, "bin");
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(join(ws, "node_modules", pkg, "package.json"), JSON.stringify({ name: pkg, type: "module" }));
+      writeFileSync(
+        join(bin, file),
+        `#!/usr/bin/env node
+console.log("registry=" + (process.env.CLOUDFLARE_DEV_REGISTRY_PATH ?? "unset") + " args=" + process.argv.slice(2).join(","));
+process.exit(process.argv.includes("--fail") ? 7 : 0);
+`,
+        { mode: 0o755 },
+      );
+    }
+    return ws;
+  }
+
+  it("gives a wrapped workspace's cf and vite a dev registry of the workspace's own", () => {
+    const ws = registryWorkspace("registry");
+    const own = join(realpathSync(ws), "node_modules", ".flare-bench", "dev-registry");
+    expect(installRecorderWrapper(ws, { logFile: join(root, "registry.jsonl"), offline: true, ownDevRegistry: true })).toBe(true);
+    expect(installDevRegistryWrapper(ws)).toBe(true);
+    // idempotent
+    expect(installDevRegistryWrapper(ws)).toBe(true);
+
+    const run = (bin: string, args: string[], extra: Record<string, string> = {}) => {
+      const env: Record<string, string | undefined> = { ...process.env, ...extra };
+      delete env.NODE_OPTIONS;
+      if (!("FLARE_BENCH_DEV_REGISTRY" in extra)) delete env.FLARE_BENCH_DEV_REGISTRY;
+      return spawnSync(join(ws, "node_modules", bin), args, { encoding: "utf8", env });
+    };
+    for (const bin of ["cf/bin/cf", "vite/bin/vite.js"]) {
+      // The operator's own setting is the registry every session on the machine would share. It loses.
+      const plain = run(bin, ["dev", "--port", "1"], { CLOUDFLARE_DEV_REGISTRY_PATH: "/operators/own" });
+      expect(plain.status, bin).toBe(0);
+      expect(plain.stdout.trim(), bin).toBe(`registry=${own} args=dev,--port,1`);
+      // The exit code and the arguments are the tool's.
+      expect(run(bin, ["--fail"]).status, bin).toBe(7);
+      // A registry the harness chose for this process is left alone: the grader's, or the one `cf dev` set for the `vite` it starts.
+      const chosen = run(bin, ["preview"], { CLOUDFLARE_DEV_REGISTRY_PATH: "/the/graders", [DEV_REGISTRY_CHOSEN]: "set" });
+      expect(chosen.stdout.trim(), bin).toBe("registry=/the/graders args=preview");
+    }
+    expect(existsSync(own)).toBe(true);
+  });
+
+  it("leaves cf's registry alone when it was not asked for one, and reports a workspace with no vite", () => {
+    const ws = registryWorkspace("registry-off");
+    expect(installRecorderWrapper(ws, { logFile: join(root, "registry-off.jsonl") })).toBe(true);
+    const env: Record<string, string | undefined> = { ...process.env, CLOUDFLARE_DEV_REGISTRY_PATH: "/operators/own" };
+    delete env.NODE_OPTIONS;
+    delete env.FLARE_BENCH_DEV_REGISTRY;
+    const proc = spawnSync(join(ws, "node_modules/cf/bin/cf"), ["dev"], { encoding: "utf8", env });
+    expect(proc.stdout.trim()).toBe("registry=/operators/own args=dev");
+    const bare = join(root, "registry-bare");
+    mkdirSync(bare, { recursive: true });
+    expect(installDevRegistryWrapper(bare)).toBe(false);
   });
 
   it("reports false when there is no local cf to wrap", () => {

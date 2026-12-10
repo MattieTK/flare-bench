@@ -65,10 +65,13 @@ const WRAPPER_MARKER = "flare-bench cli recorder wrapper";
  *
  * Returns false when the workspace has no local `cf` to wrap. The workspace's
  * node_modules must be private to it — never call this on a shared cache.
+ *
+ * `ownDevRegistry` gives every server started through this `cf` the
+ * workspace's own registry (see `installDevRegistryWrapper`).
  */
 export function installRecorderWrapper(
   workspaceDir: string,
-  options: { logFile: string; offline?: boolean },
+  options: { logFile: string; offline?: boolean; ownDevRegistry?: boolean },
 ): boolean {
   const binPath = join(workspaceDir, "node_modules", "cf", "bin", "cf");
   if (!existsSync(binPath)) return false;
@@ -88,12 +91,74 @@ export function installRecorderWrapper(
 // ${WRAPPER_MARKER}
 import { createRequire } from "node:module";
 process.env.FLARE_BENCH_CLI_LOG ??= ${JSON.stringify(options.logFile)};
-${options.offline ? 'process.env.FLARE_BENCH_CF_OFFLINE ??= "1";\n' : ""}try {
+${options.offline ? 'process.env.FLARE_BENCH_CF_OFFLINE ??= "1";\n' : ""}${options.ownDevRegistry ? OWN_DEV_REGISTRY : ""}try {
   createRequire(import.meta.url)("../../.flare-bench/recorder.cjs");
 } catch {
   // recording is best-effort; cf must still run
 }
 await import("./cf-real.mjs");
+`,
+    { mode: 0o755 },
+  );
+  return true;
+}
+
+/** Set, with the registry's path, by whoever has chosen a registry for a process and the processes it starts. */
+export const DEV_REGISTRY_CHOSEN = "FLARE_BENCH_DEV_REGISTRY";
+
+/**
+ * The lines of a wrapper that point the local runtime at a registry inside
+ * the workspace's own node_modules. Both wrapped files are two directories
+ * below node_modules, so the path is the same from each.
+ *
+ * The operator's own `CLOUDFLARE_DEV_REGISTRY_PATH`, if there is one, is
+ * overridden: that is the registry the workspaces must not share. A registry
+ * the harness chose for this process (the grader's, or the one a wrapper
+ * further up already set) is left alone.
+ */
+const OWN_DEV_REGISTRY = `if (process.env.${DEV_REGISTRY_CHOSEN} !== "set") {
+  try {
+    const dir = (await import("node:url")).fileURLToPath(new URL("../../.flare-bench/dev-registry", import.meta.url));
+    (await import("node:fs")).mkdirSync(dir, { recursive: true });
+    process.env.CLOUDFLARE_DEV_REGISTRY_PATH = dir;
+    process.env.${DEV_REGISTRY_CHOSEN} = "set";
+  } catch {
+    // the tool must still run
+  }
+}
+`;
+
+const DEV_REGISTRY_MARKER = "flare-bench dev registry wrapper";
+
+/**
+ * Gives the workspace's dev servers a registry no other workspace writes to.
+ *
+ * The local runtime keeps a registry of which running instance owns each
+ * Worker name, in the configuration directory of whoever started it, and its
+ * explorer sends a scheduled invocation to the owner. Sessions that run in
+ * the operator's environment share that directory. Twelve of them, each
+ * serving a Worker of the same name, could fire each other's scheduled
+ * handlers and be answered `ok`.
+ *
+ * `installRecorderWrapper` covers a server started with `cf dev`. This covers
+ * one started with the workspace's own `vite` (`vite dev`, `vite preview`),
+ * the same way: the package's bin file is moved aside and replaced with one
+ * that sets the registry's path and runs the original. Nothing else about
+ * either tool is changed.
+ *
+ * Returns false when the workspace has no local `vite` to wrap. As with the
+ * recorder, the workspace's node_modules must be private to it.
+ */
+export function installDevRegistryWrapper(workspaceDir: string): boolean {
+  const binPath = join(workspaceDir, "node_modules", "vite", "bin", "vite.js");
+  if (!existsSync(binPath)) return false;
+  if (readFileSync(binPath, "utf8").includes(DEV_REGISTRY_MARKER)) return true;
+  renameSync(binPath, join(dirname(binPath), "vite-real.js"));
+  writeFileSync(
+    binPath,
+    `#!/usr/bin/env node
+// ${DEV_REGISTRY_MARKER}
+${OWN_DEV_REGISTRY}await import("./vite-real.js");
 `,
     { mode: 0o755 },
   );
