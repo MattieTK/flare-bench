@@ -13,6 +13,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import {
   expandMatrix,
   renderExperimentReport,
+  renderSessionSummaries,
   scoredCells,
   summarizeVariants,
   telemetryFromHandoff,
@@ -321,6 +322,14 @@ describe("handoff cells", () => {
     expect(stated.costSource).toBe("harness");
     expect(telemetryFromHandoff({ wallMs: 1, tokens }).costSource).toBe("none");
   });
+
+  it("keeps what the session said when it handed the work back, and nothing when it said nothing", () => {
+    expect(telemetryFromHandoff({ wallMs: 1, summary: "\nBuilt it.\n\nNot tested at the peak.\n" }).summary).toBe(
+      "Built it.\n\nNot tested at the peak.",
+    );
+    expect(telemetryFromHandoff({ wallMs: 1 })).not.toHaveProperty("summary");
+    expect(telemetryFromHandoff({ wallMs: 1, summary: "  \n" })).not.toHaveProperty("summary");
+  });
 });
 
 describe("running cells", () => {
@@ -457,5 +466,55 @@ describe("invalid cells in reports", () => {
     expect(md).toContain(b.id);
     expect(md).toContain("plugin cloudflare loaded in the skills-off arm");
     expect(renderExperimentReport([results[0]])).not.toContain("Excluded cells");
+  });
+});
+
+describe("what sessions said", () => {
+  const [a, b, c] = cells(["handoff"], ["none"], 3);
+  const make = (cell: ExperimentCell, summary: string | undefined, failing: string[] = []): CellResult => {
+    const result = fakeEvalResult(cell.taskId, failing.length ? "partial" : "passed");
+    const check = (id: string, passed: boolean, advisory = false) => ({
+      id,
+      name: id,
+      category: "functional" as const,
+      passed,
+      weight: 1,
+      durationMs: 1,
+      ...(advisory ? { advisory: true } : {}),
+    });
+    return {
+      cell,
+      result: {
+        ...result,
+        checks: [check("works", true), ...failing.map((id) => check(id, false)), check("only-noted", false, true)],
+      },
+      agent: telemetryFromHandoff({ wallMs: 60_000, summary }),
+      startedAt: "2026-12-10T00:00:00Z",
+      finishedAt: "2026-12-10T00:10:00Z",
+      valid: true,
+    };
+  };
+
+  it("are printed as written, beside how the cell was graded", () => {
+    const text = renderSessionSummaries([
+      make(b, "No alarms or timers.\n\nI took that over a background drain.", ["peak-throughput"]),
+      make(a, "A background copy moves every account."),
+      make(c, undefined),
+    ]);
+    expect(text).toContain("### What each session said");
+    expect(text).toContain("Nothing here is graded or checked.");
+    // In cell order, whatever order the results came in.
+    expect(text.indexOf(`trial ${a.trial}`)).toBeLessThan(text.indexOf(`trial ${b.trial}`));
+    expect(text).toContain(`#### ${a.taskId} · ${a.model} · none · trial ${a.trial}\n\nGraded: passed.\n\n> A background copy moves every account.`);
+    // An advisory check that failed is not what the cell failed on.
+    expect(text).toContain("Graded: partial, failing `peak-throughput`.\n\n> No alarms or timers.\n>\n> I took that over a background drain.");
+    expect(text).not.toContain("only-noted");
+    // A cell with nothing said is left out.
+    expect(text).not.toContain(`trial ${c.trial}`);
+  });
+
+  it("are nothing at all when no session said anything", () => {
+    expect(renderSessionSummaries([make(a, undefined)])).toBe("");
+    expect(renderSessionSummaries([])).toBe("");
   });
 });

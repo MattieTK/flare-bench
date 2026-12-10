@@ -505,6 +505,14 @@ export interface AgentTelemetry {
   source?: "transcript" | "self-reported";
   /** Token total when the driver could not split it by class (handoff). Not priced. */
   reportedTotalTokens?: number;
+  /**
+   * What the session said when it handed the work back: what it built, why,
+   * and what it did not check. It is the session's account and nothing is
+   * graded from it. It is kept because it is the only record of a reason:
+   * the source shows that a build has no background move, and only this
+   * says the session left it out to keep a timer off the bill.
+   */
+  summary?: string;
 }
 
 /**
@@ -524,6 +532,8 @@ export interface HandoffReport {
   /** The driver's identity for the record, e.g. "Claude Code subagent (sonnet)". */
   driver?: string;
   notes?: string;
+  /** The session's closing message, verbatim. */
+  summary?: string;
 }
 
 /** Normalizes a handoff driver's report into session telemetry. */
@@ -549,6 +559,7 @@ export function telemetryFromHandoff(
     ...(report.totalTokens !== undefined && !report.tokens
       ? { reportedTotalTokens: report.totalTokens }
       : {}),
+    ...(report.summary?.trim() ? { summary: report.summary.trim() } : {}),
   };
 }
 

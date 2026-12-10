@@ -25,6 +25,7 @@ import {
   renderEfficiencyResult,
   renderExperimentReport,
   renderHelpCheck,
+  renderSessionSummaries,
   summarizeHelpCheck,
   resolveModel,
   SKILLS_VARIANTS,
@@ -99,9 +100,9 @@ Commands:
              [--bin <harness>=<path>]... [--session-env <KEY>=<VALUE>]...
   matrix image [--build] [--rebuild] [--harnesses <ids>] [--check]    The cell image for this checkout: tag, pins, whether it exists
   matrix stage --plan <plan.json> --cell <id> [--work <dir>]          Stage a cell without running it (handoff)
-  matrix grade --cell-dir <dir> [--wall-ms <n> --turns <n> --tool-calls <n> --total-tokens <n> --cost-usd <x> --driver <text>]
+  matrix grade --cell-dir <dir> [--wall-ms <n> --turns <n> --tool-calls <n> --total-tokens <n> --cost-usd <x> --driver <text> --summary-file <file>]
   matrix collect --work <dir> [--out <results.json>]
-  matrix report --in <results.json>... [--compare <axis>:<baseline>:<treatment>]... [--out <file>]
+  matrix report --in <results.json>... [--compare <axis>:<baseline>:<treatment>]... [--summaries] [--out <file>]
 
   cli analyze --log <cli.jsonl> [--session-start <iso>]
   cli help-check [--roots <cmd,cmd>] [--project <dir>] [--bin <path>] [--depth <n>] [--out <report.json>] [--md <report.md>]
@@ -720,6 +721,7 @@ async function main(): Promise<void> {
         exit: { type: "string" },
         driver: { type: "string" },
         notes: { type: "string" },
+        "summary-file": { type: "string" },
         "cache-dir": { type: "string" },
       },
     });
@@ -739,6 +741,7 @@ async function main(): Promise<void> {
             exit: values.exit as HandoffReport["exit"],
             driver: values.driver,
             notes: values.notes,
+            summary: values["summary-file"] ? readFileSync(values["summary-file"], "utf8") : undefined,
           }
         : undefined;
     const result = await gradeHandoffCell(
@@ -796,6 +799,7 @@ async function main(): Promise<void> {
       options: {
         in: { type: "string", multiple: true },
         compare: { type: "string", multiple: true },
+        summaries: { type: "boolean", default: false },
         out: { type: "string" },
       },
     });
@@ -817,7 +821,8 @@ async function main(): Promise<void> {
       }
       return compareAxis(results, axis as ComparisonAxis, baseline, treatment);
     });
-    const markdown = renderExperimentReport(results, comparisons);
+    const said = values.summaries ? renderSessionSummaries(results) : "";
+    const markdown = renderExperimentReport(results, comparisons) + (said ? `\n${said}` : "");
     if (values.out) writeFileSync(values.out, markdown);
     console.log(markdown);
     return;
