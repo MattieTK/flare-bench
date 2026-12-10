@@ -158,6 +158,9 @@ function claudeUsage(usage: Json | null): TokenUsage {
   };
 }
 
+/** The model name Claude Code gives a message it wrote itself. */
+const SYNTHETIC_MODEL = "<synthetic>";
+
 /**
  * Parses a Claude Code stream-json transcript.
  *
@@ -233,7 +236,11 @@ export function parseClaudeCodeTranscript(
     const message = obj(ev.message);
     if (!message) continue;
     const messageId = str(message.id);
-    if (messageId) usageByMessage.set(messageId, claudeUsage(obj(message.usage)));
+    // The CLI writes its own errors as assistant messages (an API key that
+    // is not one, a provider that is down) under the model name
+    // `<synthetic>`. They are the harness speaking, not a turn of the model.
+    const synthetic = message.model === SYNTHETIC_MODEL || ev.is_api_error_message === true;
+    if (messageId && !synthetic) usageByMessage.set(messageId, claudeUsage(obj(message.usage)));
     if (message.stop_reason === "refusal") refused = true;
 
     for (const raw of arr(message.content)) {
