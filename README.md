@@ -335,6 +335,36 @@ What it does not do. A timer has to run at least twice in the stretch for its ca
 
 ---
 
+### Cron triggers: fired by the harness, on the minute
+
+The local runtime never fires a cron trigger. It runs a Worker's scheduled handler when asked and at no other time, which is reasonable for a development server and wrong for a grader: an app whose timed work hangs on a trigger does none of that work under the suite. Measured before anything was built on it (cf 1.0.0-rc.9, workerd 1.20261203.1), with a Worker that counts its scheduled runs and one Durable Object that counts its alarms:
+
+| | What happened |
+| --- | --- |
+| A trigger of `* * * * *`, the app served for 62 seconds | the handler never ran |
+| An alarm set for two seconds ahead | rang within milliseconds of its time |
+| An alarm overdue when the app was started again, its object never called | rang as the app started |
+| `POST /cdn-cgi/local/explorer/api/local/scheduled?worker=<name>` with `{"cron": "* * * * *", "scheduled_time": <ms>}` | the handler ran; `{"success": true, "result": {"outcome": "ok"}}` |
+| The same for a Worker name the build does not have | 404, `Worker "x" is not registered.` |
+| `/cdn-cgi/handler/scheduled`, `/__scheduled`, `/cdn-cgi/mf/scheduled` | 404 |
+| The same request, 43 seconds after another instance serving a Worker of that name was killed | 502, `The owner of Worker "points-awards" is unavailable.` |
+
+So alarms need nothing, and triggers need a clock. Without one the suite was wrong in both directions: a design that relies on a trigger for correctness fails for something production would do for it, and a design that does something wasteful every minute is billed for none of it.
+
+The harness is now that clock ([packages/eval-harness/src/cron-clock.ts](packages/eval-harness/src/cron-clock.ts)). Whenever it serves a build whose built configuration declares scheduled triggers, it asks the runtime, at the start of every minute a trigger's expression matches, to run that Worker's scheduled handler, with the expression and that minute as the scheduled time. It starts when the app answers its health check and stops when the app is stopped or killed, in every stage, the predecessor's included. Nothing is fired early or more often to save the suite time: a trigger that runs every ten minutes does not run in a five-minute grade, here as there.
+
+Expressions are read by a parser of the platform's dialect ([packages/core/src/cron.ts](packages/core/src/cron.ts)), which is not quite cron's: five fields in UTC; lists, ranges and steps; three-letter names for months and days; `L` and `W` in the day of the month; `L` and `#` in the day of the week; and days of the week numbered from 1 for Sunday to 7 for Saturday, where cron has 0 for Sunday and 1 for Monday. An expression the parser cannot read is never fired, and the result says so in a warning, because whatever its handler does is then in no check and no bill.
+
+A run fired this way is an ordinary scheduled invocation to the runtime: the root of its own trace, taken out of the request phases and, for a task with a steady stretch, [billed by the clock](#work-on-a-timer-measured-at-the-tasks-own-pace) like an alarm. Measured on a build with a trigger of `* * * * *` and alarms of its own, over a steady stretch of 120 seconds: 104 scheduled runs in the stretch, two of them the Worker's (the fires at the two minutes that began inside it) and the rest alarms, counted together and multiplied up to a month.
+
+**The last row of the table cost a correct build a minute.** The local runtime keeps a registry of which running instance owns each Worker name, in the configuration directory, so that instances started side by side can find each other, and its explorer forwards a scheduled invocation to the owner. An instance that is killed does not take itself out: it stays the owner until it has missed its heartbeat for 90 seconds. The harness kills instances on purpose and starts the same Worker again at once. In the first grade that used the clock end to end, a build was killed at 10:39:54, another started at 10:40:20, and the fire at 10:41:00 was forwarded to the dead one. The trigger's handler was what that build relied on to catch up after a rollback, and it caught up at 10:42:00 where it would have at 10:41:00; a limit of two minutes was met with twenty seconds to spare, by a build with nothing wrong with it. Every instance the harness serves now gets a registry of its own (`CLOUDFLARE_DEV_REGISTRY_PATH`), so the instance asked is the owner. A fire that does not end `ok` is counted, and the result says what the runtime answered.
+
+What it does not do. The platform takes up to fifteen minutes to start firing a trigger a deploy has just added or changed; here it fires from the first minute, so a design that needs its trigger in the first minute after a deploy is not caught. A handler that fails is not run again. The clock does not wait for a handler that is still running when the next minute comes. Where both a day of the month and a day of the week are given the trigger is taken to fire on either, which is cron's rule and is not stated in the platform's documentation. And how many runs land in a stage depends on where the minutes fall: a stage of twenty seconds sees one run or none.
+
+One existing build is affected. `preview-safe-orders` declares `0 3 * * *`, which now fires if a grade is in progress at 03:00 UTC, and did not before.
+
+---
+
 ### The meter's ceiling, and a second witness
 
 The spans are the meter, and the meter turned out to have a ceiling. The local runtime hands an invocation's span events over when the invocation yields to the event loop. Between yields it buffers them, and past about 4.2 MB it drops the rest of that stretch without a marker. A storage span costs about 1 KB plus the length of its SQL, so one synchronous loop of Durable Object `sql.exec` calls is recorded up to a point that depends only on the statement text:
