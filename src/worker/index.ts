@@ -3,8 +3,12 @@ import { cors } from "hono/cors";
 import {
   EVAL_TASKS,
   FRAMEWORK_SPECS,
+  buildMigrationTrendSeries,
+  diffMigrationRuns,
+  selectComparisonBaseRun,
   type AgentProvider,
   type EvalRunSummary,
+  type MigrationResultLite,
   type MigrationRunSummary,
 } from "@flare-bench/core";
 import {
@@ -17,6 +21,7 @@ import {
   listCfReleases,
   listEvalRuns,
   listMigrationRuns,
+  listMigrationRunsSlim,
 } from "./db.ts";
 import { BenchmarkRunnerDO } from "./container-do.ts";
 import { runDynamicWorkerProbe } from "./dynamic-probe.ts";
@@ -32,16 +37,22 @@ const app = new Hono<{ Bindings: Env }>();
 app.use("/api/*", cors());
 
 app.get("/api/health", async (c) => {
-  const lastSeenCfVersion = await c.env.BENCH_CACHE.get("cf:release:latest");
+  let lastSeenCfVersion = await c.env.BENCH_CACHE.get("cf:release:latest");
+  if (!lastSeenCfVersion) {
+    const recentReleases = await listCfReleases(c.env.BENCH_DB, 1);
+    lastSeenCfVersion = recentReleases[0]?.version ?? null;
+  }
   return c.json({
     ok: true,
     env: c.env.BENCH_ENV || "production",
     timestamp: new Date().toISOString(),
-    cfTargetVersion: "1.0.0-rc.9",
-    lastSeenCfVersion: lastSeenCfVersion ?? "1.0.0-rc.9",
+    cfTargetVersion: lastSeenCfVersion ?? "latest",
+    lastSeenCfVersion,
     releaseWatchSchedule: "*/15 * * * *",
     dailySweepSchedule: "0 4 * * *",
     minRetryFailedCount: 1,
+    alertWebhookConfigured: Boolean(c.env.ALERT_WEBHOOK_URL),
+    releaseWebhookSecured: Boolean(c.env.RELEASE_WEBHOOK_SECRET),
   });
 });
 
@@ -172,6 +183,103 @@ app.get("/api/migrate/runs/latest", async (c) => {
   return c.json(payload);
 });
 
+app.get("/api/migrate/history", async (c) => {
+  const rawLimit = Number.parseInt(c.req.query("limit") ?? "40", 10);
+  const limit = Number.isFinite(rawLimit)
+    ? Math.max(1, Math.min(50, rawLimit))
+    : 40;
+  const cacheKey = "migration:history:v1";
+
+  if (limit === 40 && c.env.BENCH_ENV !== "test") {
+    const cached = await c.env.BENCH_CACHE.get(cacheKey, "json");
+    if (cached) {
+      return c.json(cached);
+    }
+  }
+
+  const [{ frameworks }, runs] = await Promise.all([
+    getRankedFrameworksWithPopularity(c.env),
+    listMigrationRunsSlim(c.env.BENCH_DB, limit),
+  ]);
+  const payload = buildMigrationTrendSeries(runs, frameworks);
+
+  if (limit === 40 && c.env.BENCH_ENV !== "test") {
+    await c.env.BENCH_CACHE.put(cacheKey, JSON.stringify(payload), {
+      expirationTtl: 60,
+    });
+  }
+
+  return c.json(payload);
+});
+
+app.get("/api/migrate/diff", async (c) => {
+  const baseParam = c.req.query("base")?.trim() || undefined;
+  const headParam = c.req.query("head")?.trim() || undefined;
+  const { frameworks } = await getRankedFrameworksWithPopularity(c.env);
+
+  if (baseParam && headParam) {
+    const [baseRun, headRun] = await Promise.all([
+      getMigrationRunDetail(c.env.BENCH_DB, baseParam),
+      getMigrationRunDetail(c.env.BENCH_DB, headParam),
+    ]);
+    if (!baseRun) {
+      return c.json({ error: `Base run not found: ${baseParam}` }, 404);
+    }
+    if (!headRun) {
+      return c.json({ error: `Head run not found: ${headParam}` }, 404);
+    }
+    return c.json({
+      diff: diffMigrationRuns(baseRun, headRun, frameworks),
+      baseRunId: baseRun.id,
+      headRunId: headRun.id,
+    });
+  }
+
+  const runs = await listMigrationRunsSlim(c.env.BENCH_DB, 40);
+  const fullThreshold = Math.min(10, Math.ceil(frameworks.length * 0.5));
+
+  type RunLike = Omit<MigrationRunSummary, "results"> & {
+    results?: readonly MigrationResultLite[];
+  };
+  let headRun: RunLike | null = headParam
+    ? runs.find((r) => r.id === headParam) ?? null
+    : runs.find((r) => r.totalFrameworks >= fullThreshold) ?? runs[0] ?? null;
+
+  if (!headRun && headParam) {
+    headRun = await getMigrationRunDetail(c.env.BENCH_DB, headParam);
+    if (!headRun) {
+      return c.json({ error: `Head run not found: ${headParam}` }, 404);
+    }
+  }
+
+  let baseRun: RunLike | null = baseParam
+    ? runs.find((r) => r.id === baseParam) ?? null
+    : headRun
+      ? selectComparisonBaseRun(runs, headRun, frameworks.length)
+      : null;
+
+  if (!baseRun && baseParam) {
+    baseRun = await getMigrationRunDetail(c.env.BENCH_DB, baseParam);
+    if (!baseRun) {
+      return c.json({ error: `Base run not found: ${baseParam}` }, 404);
+    }
+  }
+
+  if (!headRun || !baseRun) {
+    return c.json({
+      diff: null,
+      baseRunId: baseRun?.id ?? null,
+      headRunId: headRun?.id ?? null,
+    });
+  }
+
+  return c.json({
+    diff: diffMigrationRuns(baseRun, headRun, frameworks),
+    baseRunId: baseRun.id,
+    headRunId: headRun.id,
+  });
+});
+
 app.get("/api/migrate/runs/:id", async (c) => {
   const run = await getMigrationRunDetail(c.env.BENCH_DB, c.req.param("id"));
   if (!run) return c.json({ error: "Migration run not found" }, 404);
@@ -285,7 +393,10 @@ app.post("/api/migrate/runs/ingest", async (c) => {
     ...summary,
     results: enriched,
   });
-  await c.env.BENCH_CACHE.delete("migration:latest:v1");
+  await Promise.all([
+    c.env.BENCH_CACHE.delete("migration:latest:v1"),
+    c.env.BENCH_CACHE.delete("migration:history:v1"),
+  ]);
   return c.json({ ok: true, runId: summary.id }, 201);
 });
 

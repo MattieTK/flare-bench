@@ -6,7 +6,10 @@ import {
   DEV_DEP_CLI_DISCOUNT,
   FRAMEWORK_SPECS,
   NPM_DOWNLOADS_SNAPSHOT,
+  buildMigrationTrendSeries,
   computeFrontierScore,
+  computeMigrationRunScore,
+  diffMigrationRuns,
   estimateCostPer1MOps,
   getEvalTaskById,
   getFrameworkSpecById,
@@ -14,11 +17,14 @@ import {
   runMigrationWithRetries,
   type EvalTaskResult,
   type MigrationFrameworkResult,
+  type MigrationResultLite,
+  type MigrationRunWithLiteResults,
 } from "@flare-bench/core";
 import {
   auditTransferCompleteness,
   buildMigrationReport,
   classifyMigrationFailure,
+  resolveCfBin,
 } from "@flare-bench/migration-bench";
 import {
   buildAppUrl,
@@ -616,6 +622,19 @@ describe("web URL path routing and hash codec", () => {
     });
     expect(buildAppUrl(migRoute)).toBe("/migrations?run=mig-1&tier=T2&sort=generator");
 
+    const diffRoute = parseAppUrl(
+      "/migrations",
+      "?run=mig-2&base=mig-1",
+      "#diff",
+    );
+    expect(diffRoute).toEqual({
+      page: "migrations",
+      runId: "mig-2",
+      base: "mig-1",
+      hash: "diff",
+    });
+    expect(buildAppUrl(diffRoute)).toBe("/migrations?run=mig-2&base=mig-1#diff");
+
     const fwRoute = parseAppUrl(
       "/migrations/my%20fw/",
       "?run=mig-1",
@@ -767,5 +786,167 @@ describe("web URL path routing and hash codec", () => {
       telemetryTaskId: "edge-rate-ledger",
       sectionId: "telemetry",
     });
+  });
+});
+
+describe("@flare-bench/core migration scoring, trend series, & release diffing", () => {
+  const mkLite = (
+    frameworkId: string,
+    status: MigrationResultLite["status"],
+    opts: {
+      failedStage?: MigrationResultLite["failedStage"];
+      generatorVersion?: string | null;
+      cfVersion?: string;
+    } = {},
+  ): MigrationResultLite => ({
+    frameworkId,
+    frameworkName: frameworkId,
+    status,
+    failedStage: opts.failedStage ?? (status === "pass" ? null : "migrate"),
+    failureClass: status === "pass" ? "none" : "framework_unsupported",
+    generatorVersion: opts.generatorVersion ?? "1.0.0",
+    frameworkVersion: `${frameworkId}@1.0.0`,
+    cfVersion: opts.cfVersion ?? "1.0.0-rc.9",
+    bundleGzipBytes: status === "pass" ? 20_000 : 0,
+    startupMs: status === "pass" ? 10 : 0,
+    smokeTtfbMs: status === "pass" ? 15 : 0,
+  });
+
+  const mkRun = (
+    id: string,
+    cfVersion: string,
+    startedAt: string,
+    results: MigrationResultLite[],
+    totalFrameworks?: number,
+  ): MigrationRunWithLiteResults => ({
+    id,
+    cfVersion,
+    status: "completed",
+    totalFrameworks: totalFrameworks ?? results.length,
+    passed: results.filter((r) => r.status === "pass").length,
+    partial: results.filter((r) => r.status === "partial").length,
+    failed: results.filter((r) => r.status === "fail").length,
+    triggeredBy: `cf-release:${cfVersion}`,
+    startedAt,
+    results,
+  });
+
+  it("computes constant-denominator popularity-weighted score with 0.5 partial credit", () => {
+    const t1Only = computeMigrationRunScore([mkLite("vite-react", "pass")]);
+    const t5Only = computeMigrationRunScore([mkLite("honox", "pass")]);
+    const t1Partial = computeMigrationRunScore([
+      mkLite("vite-react", "partial", { failedStage: "smoke_test" }),
+    ]);
+
+    expect(t1Only.weightedScore).toBeGreaterThan(t5Only.weightedScore);
+    expect(t1Partial.weightedScore).toBeCloseTo(t1Only.weightedScore / 2, 0);
+    expect(t1Only.stageDepthScore).toBeCloseTo(t1Only.weightedScore, 1);
+
+    const buildOnly = computeMigrationRunScore([
+      mkLite("sveltekit", "fail", { failedStage: "build" }),
+    ]);
+    expect(buildOnly.weightedScore).toBe(0);
+    expect(buildOnly.stageDepthScore).toBeGreaterThan(0);
+  });
+
+  it("diffs two runs classifying improved, regressed, stage shifts, and generator bumps", () => {
+    const base = mkRun("mig-1", "1.0.0-rc.9", "2026-12-08T10:00:00Z", [
+      mkLite("tanstack-start", "fail", { failedStage: "migrate", generatorVersion: "0.72.0", cfVersion: "1.0.0-rc.9" }),
+      mkLite("nextjs", "pass", { generatorVersion: "15.0.0", cfVersion: "1.0.0-rc.9" }),
+      mkLite("sveltekit", "fail", { failedStage: "migrate", generatorVersion: "2.1.0", cfVersion: "1.0.0-rc.9" }),
+      mkLite("qwik", "fail", { failedStage: "build", generatorVersion: "1.10.0", cfVersion: "1.0.0-rc.9" }),
+      mkLite("astro", "pass", { generatorVersion: "5.0.0", cfVersion: "1.0.0-rc.9" }),
+    ]);
+    const head = mkRun("mig-2", "1.0.0", "2026-12-09T10:00:00Z", [
+      mkLite("tanstack-start", "pass", { generatorVersion: "0.72.1", cfVersion: "1.0.0" }),
+      mkLite("nextjs", "fail", { failedStage: "build", generatorVersion: "15.0.0", cfVersion: "1.0.0" }),
+      mkLite("sveltekit", "fail", { failedStage: "deploy_dry_run", generatorVersion: "2.1.0", cfVersion: "1.0.0" }),
+      mkLite("qwik", "fail", { failedStage: "generate", generatorVersion: "1.10.0", cfVersion: "1.0.0" }),
+      mkLite("astro", "pass", { generatorVersion: "5.1.0", cfVersion: "1.0.0" }),
+    ]);
+
+    const diff = diffMigrationRuns(base, head);
+    expect(diff.cfVersionChanged).toBe(true);
+    expect(diff.improvedCount).toBe(1);
+    expect(diff.regressedCount).toBe(1);
+    expect(diff.stageImprovedCount).toBe(1);
+    expect(diff.stageRegressedCount).toBe(1);
+    expect(diff.generatorChangedCount).toBe(2);
+    expect(diff.functionalDelta).toBe(0);
+
+    const byId = new Map(diff.deltas.map((d) => [d.frameworkId, d]));
+    expect(byId.get("tanstack-start")?.change).toBe("improved");
+    expect(byId.get("tanstack-start")?.generatorVersionChanged).toBe(true);
+    expect(byId.get("nextjs")?.change).toBe("regressed");
+    expect(byId.get("sveltekit")?.change).toBe("stage_improved");
+    expect(byId.get("qwik")?.change).toBe("stage_regressed");
+    expect(byId.get("astro")?.change).toBe("unchanged");
+    expect(byId.get("astro")?.generatorVersionChanged).toBe(true);
+  });
+
+  it("builds chronological trend series and picks prior distinct cfVersion as latestDiff base", () => {
+    const fullIds14 = FRAMEWORK_SPECS.slice(0, 14).map((f) => f.id);
+    const fullIds28 = FRAMEWORK_SPECS.map((f) => f.id);
+
+    const rc9Run = mkRun(
+      "mig-rc9",
+      "1.0.0-rc.9",
+      "2026-12-08T10:00:00Z",
+      fullIds14.map((id, idx) => mkLite(id, idx < 10 ? "pass" : "fail", { cfVersion: "1.0.0-rc.9" })),
+      14,
+    );
+    const tinySubset = mkRun(
+      "mig-tiny",
+      "1.0.0-rc.9",
+      "2026-12-08T12:00:00Z",
+      [mkLite("vite-react", "pass", { cfVersion: "1.0.0-rc.9" })],
+      1,
+    );
+    const v1RunA = mkRun(
+      "mig-v1-a",
+      "1.0.0",
+      "2026-12-09T04:00:00Z",
+      fullIds28.map((id, idx) => mkLite(id, idx < 14 ? "pass" : "fail", { cfVersion: "1.0.0" })),
+      28,
+    );
+    const v1RunB = mkRun(
+      "mig-v1-b",
+      "1.0.0",
+      "2026-12-10T04:00:00Z",
+      fullIds28.map((id, idx) => mkLite(id, idx < 15 ? "pass" : "fail", { cfVersion: "1.0.0" })),
+      28,
+    );
+
+    // Pass unsorted to verify chronological ordering
+    const history = buildMigrationTrendSeries([v1RunB, tinySubset, v1RunA, rc9Run]);
+    expect(history.catalogSize).toBe(28);
+    expect(history.points.map((p) => p.runId)).toEqual([
+      "mig-rc9",
+      "mig-tiny",
+      "mig-v1-a",
+      "mig-v1-b",
+    ]);
+    expect(history.points[1].isFullMatrix).toBe(false);
+    expect(history.points[1].scoreDeltaFromPrev).toBeNull();
+    expect(history.points[2].isFullMatrix).toBe(true);
+    expect(history.points[2].functionalCount).toBe(14);
+    expect(history.points[3].functionalDeltaFromPrev).toBe(1);
+
+    // latestDiff for mig-v1-b (1.0.0) should prefer mig-rc9 (distinct cfVersion) over mig-v1-a
+    expect(history.latestDiff?.headRun.id).toBe("mig-v1-b");
+    expect(history.latestDiff?.baseRun.id).toBe("mig-rc9");
+    expect(history.latestDiff?.cfVersionChanged).toBe(true);
+  });
+
+  it("prioritizes explicit cfBin and FLARE_BENCH_CF_BIN over workspace node_modules/.bin/cf", () => {
+    expect(resolveCfBin("/tmp/custom-cf/bin/cf")).toBe("/tmp/custom-cf/bin/cf");
+    const prevEnv = process.env.FLARE_BENCH_CF_BIN;
+    try {
+      process.env.FLARE_BENCH_CF_BIN = "/tmp/env-cf/bin/cf";
+      expect(resolveCfBin()).toBe("/tmp/env-cf/bin/cf");
+    } finally {
+      if (prevEnv === undefined) delete process.env.FLARE_BENCH_CF_BIN;
+      else process.env.FLARE_BENCH_CF_BIN = prevEnv;
+    }
   });
 });

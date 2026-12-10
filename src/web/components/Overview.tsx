@@ -4,6 +4,7 @@ import type {
   EvalTaskSpec,
   FrameworkMigrationSpec,
   LeaderboardRow,
+  MigrationHistoryResponse,
   MigrationRunSummary,
 } from "@flare-bench/core";
 import { scoreToGrade } from "@flare-bench/core";
@@ -17,6 +18,7 @@ import {
   useScrollToElement,
   type RouterControls,
 } from "../hooks/useRouter.ts";
+import { MigrationTrendChart } from "./MigrationTrendChart.tsx";
 import { SectionHashAnchor } from "./ShareButton.tsx";
 
 interface OverviewProps {
@@ -25,10 +27,12 @@ interface OverviewProps {
   tasks: EvalTaskSpec[];
   frameworks: FrameworkMigrationSpec[];
   latestMigration: MigrationRunSummary | null;
+  migrationHistory: MigrationHistoryResponse | null;
   releases: CfReleaseRecord[];
   totalEvalRuns: number;
   routeHash: string;
   externalHashSeq: number;
+  navigate: RouterControls["navigate"];
   onSetHash: (hash: string, opts?: { replace?: boolean }) => void;
   linkProps: RouterControls["linkProps"];
   onRefresh: () => Promise<void> | void;
@@ -40,16 +44,22 @@ export function Overview({
   tasks,
   frameworks,
   latestMigration,
+  migrationHistory,
   releases,
   totalEvalRuns,
   routeHash,
   externalHashSeq,
+  navigate,
   onSetHash,
   linkProps,
   onRefresh,
 }: OverviewProps) {
   const scrollTarget =
-    routeHash === "probe" || routeHash === "releases" ? routeHash : null;
+    routeHash === "probe" ||
+    routeHash === "releases" ||
+    routeHash === "migration-trend"
+      ? routeHash
+      : null;
   useScrollToElement(scrollTarget, externalHashSeq);
   const [probe, setProbe] = useState<DynamicProbeResult | null>(null);
   const [probing, setProbing] = useState(false);
@@ -369,6 +379,26 @@ export function Overview({
         </div>
       </div>
 
+      <MigrationTrendChart
+        history={migrationHistory}
+        selectedRunId={latestMigration?.id}
+        onSelectRun={(runId) =>
+          navigate({ page: "migrations", runId, hash: "diff" })
+        }
+        id="migration-trend"
+        hash="migration-trend"
+        onSetHash={onSetHash}
+        compact
+        headerAction={
+          <a
+            className="btn btn-sm"
+            {...linkProps({ page: "migrations", hash: "trend" })}
+          >
+            Open Trend &amp; Diff →
+          </a>
+        }
+      />
+
       <div className="card" id="probe">
         <div className="card-header">
           <div>
@@ -481,7 +511,7 @@ export function Overview({
           <div style={{ background: "var(--bg-surface)", padding: 12, borderRadius: 8 }}>
             <div className="kpi-label">Latest Seen cf Version</div>
             <div className="mono" style={{ fontSize: 18, fontWeight: 700, marginTop: 4 }}>
-              v{health?.lastSeenCfVersion ?? health?.cfTargetVersion ?? "1.0.0-rc.9"}
+              v{health?.lastSeenCfVersion ?? health?.cfTargetVersion ?? "latest"}
             </div>
             <div className="card-sub" style={{ marginTop: 4 }}>
               Every failing/partial task or framework automatically reruns in a fresh Container DO.
@@ -502,11 +532,27 @@ export function Overview({
                     style={{
                       display: "flex",
                       justifyContent: "space-between",
+                      gap: 8,
                       fontSize: 11,
                     }}
                   >
                     <span>
                       cf@{rel.version} ({rel.source})
+                      {rel.migrationRunId && (
+                        <>
+                          {" · "}
+                          <a
+                            style={{ color: "var(--accent)", textDecoration: "none" }}
+                            {...linkProps({
+                              page: "migrations",
+                              runId: rel.migrationRunId,
+                              hash: "diff",
+                            })}
+                          >
+                            {rel.migrationRunId}
+                          </a>
+                        </>
+                      )}
                     </span>
                     <span className={`pill ${rel.status === "completed" || rel.status === "triggered" ? "pass" : "partial"}`}>
                       {rel.status}

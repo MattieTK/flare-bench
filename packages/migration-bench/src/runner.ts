@@ -49,8 +49,10 @@ interface ExecResult {
   timedOut: boolean;
 }
 
-function resolveCfBin(explicit?: string): string {
+export function resolveCfBin(explicit?: string): string {
   if (explicit) return explicit;
+  const envBin = process.env.FLARE_BENCH_CF_BIN?.trim();
+  if (envBin) return envBin;
   let cur = resolve(import.meta.dirname);
   while (true) {
     const cand = join(cur, "node_modules", ".bin", "cf");

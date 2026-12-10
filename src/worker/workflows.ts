@@ -4,9 +4,13 @@ import {
   type WorkflowStep,
 } from "cloudflare:workers";
 import {
+  FRAMEWORK_SPECS,
+  computeMigrationRunScore,
+  diffMigrationRuns,
   getFrameworkSpecById,
   mergeEvalAttempt,
   mergeMigrationAttempt,
+  selectComparisonBaseRun,
   type AgentProvider,
   type EvalTaskResult,
   type MigrationFrameworkResult,
@@ -17,10 +21,12 @@ import {
   createMigrationRun,
   insertEvalTaskResult,
   insertMigrationResult,
+  listMigrationRunsSlim,
   updateCfRelease,
   updateEvalRun,
   updateMigrationRun,
 } from "./db.ts";
+import { notifyMigrationCompletion } from "./alerts.ts";
 import type { Env, EvalWorkflowParams, MigrationWorkflowParams } from "./env.ts";
 
 function buildSyntheticEvalError(
@@ -436,6 +442,8 @@ export class MigrationMatrixWorkflow extends WorkflowEntrypoint<
     const partial = finalResults.filter((r) => r.status === "partial").length;
     const failed = finalResults.filter((r) => r.status === "fail").length;
 
+    const finishedAt = new Date().toISOString();
+
     await step.do("finalize-migration-run", async () => {
       await updateMigrationRun(this.env.BENCH_DB, runId, {
         cfVersion: resolvedCfVersion,
@@ -443,9 +451,12 @@ export class MigrationMatrixWorkflow extends WorkflowEntrypoint<
         passed,
         partial,
         failed,
-        finishedAt: new Date().toISOString(),
+        finishedAt,
       });
-      await this.env.BENCH_CACHE.delete("migration:latest:v1");
+      await Promise.all([
+        this.env.BENCH_CACHE.delete("migration:latest:v1"),
+        this.env.BENCH_CACHE.delete("migration:history:v1"),
+      ]);
       if (releaseVersion) {
         await updateCfRelease(this.env.BENCH_DB, releaseVersion, {
           status: "completed",
@@ -453,6 +464,46 @@ export class MigrationMatrixWorkflow extends WorkflowEntrypoint<
         });
       }
     });
+
+    if (this.env.ALERT_WEBHOOK_URL) {
+      await step.do("notify-migration-alerts", async () => {
+        try {
+          const runs = await listMigrationRunsSlim(this.env.BENCH_DB, 20);
+          const headRun: MigrationRunSummary & { results: MigrationFrameworkResult[] } = {
+            id: runId,
+            cfVersion: resolvedCfVersion,
+            status: "completed",
+            totalFrameworks: frameworkIds.length,
+            passed,
+            partial,
+            failed,
+            triggeredBy,
+            startedAt,
+            finishedAt,
+            results: finalResults,
+          };
+          const baseRun = selectComparisonBaseRun(
+            runs,
+            headRun,
+            FRAMEWORK_SPECS.length,
+          );
+          const diff = baseRun
+            ? diffMigrationRuns(baseRun, headRun, FRAMEWORK_SPECS)
+            : null;
+          const { weightedScore } = computeMigrationRunScore(
+            finalResults,
+            FRAMEWORK_SPECS,
+          );
+          await notifyMigrationCompletion(this.env, {
+            headRun,
+            diff,
+            weightedScore,
+          });
+        } catch {
+          // Never fail a completed benchmark workflow on outbound alert errors
+        }
+      });
+    }
 
     return { runId, passed, failed };
   }

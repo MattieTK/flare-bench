@@ -6,6 +6,7 @@ import type {
   FrameworkMigrationSpec,
   FrameworkPopularityMeta,
   LeaderboardRow,
+  MigrationHistoryResponse,
   MigrationRunSummary,
 } from "@flare-bench/core";
 import { api, type HealthInfo } from "./api.ts";
@@ -27,13 +28,15 @@ export function App() {
   const [evalRuns, setEvalRuns] = useState<EvalRunSummary[]>([]);
   const [migRuns, setMigRuns] = useState<MigrationRunSummary[]>([]);
   const [latestMig, setLatestMig] = useState<MigrationRunSummary | null>(null);
+  const [migHistory, setMigHistory] =
+    useState<MigrationHistoryResponse | null>(null);
   const [releases, setReleases] = useState<CfReleaseRecord[]>([]);
   const [loading, setLoading] = useState(true);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [h, t, f, lb, er, mr, lm, rel] = await Promise.all([
+      const [h, t, f, lb, er, mr, lm, mh, rel] = await Promise.all([
         api.health().catch(() => null),
         api.tasks().catch(() => ({ tasks: [] })),
         api.frameworks().catch(() => ({ frameworks: [], popularityMeta: undefined })),
@@ -41,6 +44,7 @@ export function App() {
         api.listEvalRuns().catch(() => ({ runs: [] })),
         api.listMigrationRuns().catch(() => ({ runs: [] })),
         api.getLatestMigration().catch(() => ({ run: null })),
+        api.getMigrationHistory().catch(() => null),
         api.listReleases().catch(() => ({ releases: [], lastSeenVersion: null })),
       ]);
       setHealth(h);
@@ -51,6 +55,7 @@ export function App() {
       setEvalRuns(er.runs);
       setMigRuns(mr.runs);
       setLatestMig(lm.run);
+      setMigHistory(mh);
       setReleases(rel.releases);
     } finally {
       setLoading(false);
@@ -126,7 +131,7 @@ export function App() {
           <div className="health-pill mono">
             <span className={`dot ${health?.ok ? "" : "err"}`} />
             {health?.ok
-              ? `workerd · ${health.env} · cf ${health.cfTargetVersion ?? "1.0"}`
+              ? `workerd · ${health.env} · cf ${health.lastSeenCfVersion ?? health.cfTargetVersion ?? "latest"}`
               : "worker offline"}
           </div>
           <button className="btn btn-sm" onClick={loadAll} disabled={loading}>
@@ -143,10 +148,12 @@ export function App() {
             tasks={tasks}
             frameworks={frameworks}
             latestMigration={latestMig}
+            migrationHistory={migHistory}
             releases={releases}
             totalEvalRuns={evalRuns.length}
             routeHash={route.hash}
             externalHashSeq={externalHashSeq}
+            navigate={navigate}
             onSetHash={setHash}
             linkProps={linkProps}
             onRefresh={loadAll}
@@ -176,6 +183,7 @@ export function App() {
             }}
             runs={migRuns}
             latestRun={latestMig}
+            history={migHistory}
             route={route}
             loading={loading}
             externalHashSeq={externalHashSeq}

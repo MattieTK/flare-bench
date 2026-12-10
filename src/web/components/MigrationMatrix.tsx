@@ -1,19 +1,33 @@
 import { useEffect, useMemo, useState } from "react";
 import type {
   AudienceTier,
+  FrameworkMigrationDelta,
   FrameworkMigrationSpec,
   FrameworkPopularityMeta,
+  MigrationHistoryResponse,
+  MigrationRunDiff,
   MigrationRunSummary,
   MigrationStageName,
 } from "@flare-bench/core";
 import { api } from "../api.ts";
-import type { RouterControls } from "../hooks/useRouter.ts";
+import {
+  useScrollToElement,
+  type RouterControls,
+} from "../hooks/useRouter.ts";
 import { buildAppUrl, type AppRoute } from "../utils/router.ts";
 import { InfoTooltip, type TooltipOutcomes } from "./InfoTooltip.tsx";
+import { MigrationDiffCard } from "./MigrationDiffCard.tsx";
 import { MigrationFrameworkDetail } from "./MigrationFrameworkDetail.tsx";
+import { MigrationTrendChart } from "./MigrationTrendChart.tsx";
 import { ShareLinkButton } from "./ShareButton.tsx";
 
-type MatrixFilter = "all" | AudienceTier | "cf-registry" | "non-npm";
+type MatrixFilter =
+  | "all"
+  | AudienceTier
+  | "cf-registry"
+  | "non-npm"
+  | "improved"
+  | "regressed";
 type MatrixSort = "popularity" | "generator" | "core" | "status";
 
 const VALID_MATRIX_FILTERS = new Set<string>([
@@ -25,6 +39,8 @@ const VALID_MATRIX_FILTERS = new Set<string>([
   "T5",
   "cf-registry",
   "non-npm",
+  "improved",
+  "regressed",
 ]);
 
 const VALID_MATRIX_SORTS = new Set<string>([
@@ -55,6 +71,7 @@ interface MigrationMatrixProps {
   onRefreshPopularity?: () => Promise<void>;
   runs: MigrationRunSummary[];
   latestRun: MigrationRunSummary | null;
+  history: MigrationHistoryResponse | null;
   route: AppRoute;
   loading: boolean;
   externalHashSeq: number;
@@ -166,6 +183,7 @@ export function MigrationMatrix({
   onRefreshPopularity,
   runs,
   latestRun,
+  history,
   route,
   loading,
   externalHashSeq,
@@ -177,6 +195,7 @@ export function MigrationMatrix({
     route.page === "migrations" || route.page === "migration-framework"
       ? route.runId
       : undefined;
+  const urlBaseRunId = route.page === "migrations" ? route.base : undefined;
   const selectedRunId = urlRunId || latestRun?.id || runs[0]?.id || "";
   const filter: MatrixFilter =
     route.page === "migrations" ? parseMatrixFilter(route.tier) : "all";
@@ -185,9 +204,18 @@ export function MigrationMatrix({
   const selectedFrameworkId =
     route.page === "migration-framework" ? route.frameworkId : null;
 
+  const scrollTarget =
+    route.page === "migrations" &&
+    (route.hash === "trend" || route.hash === "diff")
+      ? route.hash
+      : null;
+  useScrollToElement(scrollTarget, externalHashSeq);
+
   const [runDetail, setRunDetail] = useState<MigrationRunSummary | null>(
     latestRun,
   );
+  const [diff, setDiff] = useState<MigrationRunDiff | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
   const [refreshingPop, setRefreshingPop] = useState(false);
 
   useEffect(() => {
@@ -211,14 +239,63 @@ export function MigrationMatrix({
     };
   }, [selectedRunId, latestRun]);
 
+  useEffect(() => {
+    if (!selectedRunId || selectedFrameworkId) return;
+    if (
+      !urlBaseRunId &&
+      history?.latestDiff &&
+      history.latestDiff.headRun.id === selectedRunId
+    ) {
+      setDiff(history.latestDiff);
+      setDiffLoading(false);
+      return;
+    }
+
+    let active = true;
+    setDiffLoading(true);
+    api
+      .getMigrationDiff({
+        ...(urlBaseRunId ? { base: urlBaseRunId } : {}),
+        head: selectedRunId,
+      })
+      .then((res) => {
+        if (!active) return;
+        setDiff(res.diff);
+      })
+      .catch(() => {
+        if (active) setDiff(null);
+      })
+      .finally(() => {
+        if (active) setDiffLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [selectedRunId, urlBaseRunId, selectedFrameworkId, history?.latestDiff]);
+
   const resultsById = useMemo(
     () => new Map((runDetail?.results ?? []).map((r) => [r.frameworkId, r])),
     [runDetail],
   );
 
+  const deltaById = useMemo(
+    () =>
+      new Map<string, FrameworkMigrationDelta>(
+        (diff?.deltas ?? []).map((d) => [d.frameworkId, d]),
+      ),
+    [diff],
+  );
+
   const visibleFrameworks = useMemo(() => {
     const filtered = frameworks.filter((f) => {
       if (filter === "all") return true;
+      if (filter === "improved") {
+        return deltaById.get(f.id)?.change === "improved";
+      }
+      if (filter === "regressed") {
+        return deltaById.get(f.id)?.change === "regressed";
+      }
       if (filter === "cf-registry") {
         return (
           f.cfRegistryStatus !== undefined &&
@@ -266,7 +343,7 @@ export function MigrationMatrix({
       }
       return rankNum(a) - rankNum(b);
     });
-  }, [frameworks, filter, sortBy, resultsById]);
+  }, [frameworks, filter, sortBy, resultsById, deltaById]);
 
   const selectedSpec = selectedFrameworkId
     ? frameworks.find((f) => f.id === selectedFrameworkId) ?? null
@@ -369,11 +446,18 @@ export function MigrationMatrix({
       key: "cf-registry",
       label: `In cf registry (${frameworks.filter((f) => f.cfRegistryStatus !== undefined && f.cfRegistryStatus !== "unregistered").length})`,
     },
+    ...(diff && (diff.improvedCount > 0 || filter === "improved")
+      ? [{ key: "improved" as const, label: `Improved (${diff.improvedCount})` }]
+      : []),
+    ...(diff && (diff.regressedCount > 0 || filter === "regressed")
+      ? [{ key: "regressed" as const, label: `Regressed (${diff.regressedCount})` }]
+      : []),
   ];
 
   const shareUrl = buildAppUrl({
     page: "migrations",
     ...(selectedRunId ? { runId: selectedRunId } : {}),
+    ...(urlBaseRunId ? { base: urlBaseRunId } : {}),
     ...(filter !== "all" ? { tier: filter } : {}),
     ...(sortBy !== "popularity" ? { sort: sortBy } : {}),
     hash: route.hash,
@@ -390,111 +474,164 @@ export function MigrationMatrix({
   };
 
   return (
-    <div className="card">
-      <div className="card-header">
-        <div>
-          <h3 className="card-title">
-            Direction 2 · Framework Generator &amp;{" "}
-            <code className="inline-code">cf</code> Migration Matrix
-          </h3>
-          <div className="card-sub">
-            Sorted by 30-day npm downloads (60% core/weighted deps + 40% greenfield generator CLI). Hover{" "}
-            <code className="mono">?</code> for methodology &amp; stage criteria.
+    <>
+      <MigrationTrendChart
+        history={history}
+        selectedRunId={selectedRunId}
+        onSelectRun={(runId) =>
+          navigate({
+            page: "migrations",
+            runId,
+            ...(filter !== "all" ? { tier: filter } : {}),
+            ...(sortBy !== "popularity" ? { sort: sortBy } : {}),
+            hash: "diff",
+          })
+        }
+        id="trend"
+        hash="trend"
+        onSetHash={setHash}
+      />
+
+      <MigrationDiffCard
+        diff={diff}
+        loading={diffLoading}
+        runs={runs}
+        selectedRunId={selectedRunId}
+        baseRunId={urlBaseRunId}
+        onChangeBaseRun={(nextBase) =>
+          navigate(
+            {
+              page: "migrations",
+              ...(selectedRunId ? { runId: selectedRunId } : {}),
+              ...(nextBase ? { base: nextBase } : {}),
+              ...(filter !== "all" ? { tier: filter } : {}),
+              ...(sortBy !== "popularity" ? { sort: sortBy } : {}),
+              hash: "diff",
+            },
+            { replace: true },
+          )
+        }
+        onSetHash={setHash}
+        linkProps={linkProps}
+        shareUrl={buildAppUrl({
+          page: "migrations",
+          ...(selectedRunId ? { runId: selectedRunId } : {}),
+          ...(diff?.baseRun.id
+            ? { base: diff.baseRun.id }
+            : urlBaseRunId
+              ? { base: urlBaseRunId }
+              : {}),
+          hash: "diff",
+        })}
+      />
+
+      <div className="card">
+        <div className="card-header">
+          <div>
+            <h3 className="card-title">
+              Direction 2 · Framework Generator &amp;{" "}
+              <code className="inline-code">cf</code> Migration Matrix
+            </h3>
+            <div className="card-sub">
+              Sorted by 30-day npm downloads (60% core/weighted deps + 40% greenfield generator CLI). Hover{" "}
+              <code className="mono">?</code> for methodology &amp; stage criteria.
+            </div>
           </div>
-        </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          <select
-            aria-label="Sort frameworks"
-            value={sortBy}
-            onChange={(e) => {
-              const nextSort = parseMatrixSort(e.target.value);
-              navigate(
-                {
-                  page: "migrations",
-                  ...(urlRunId ? { runId: urlRunId } : {}),
-                  ...(filter !== "all" ? { tier: filter } : {}),
-                  ...(nextSort !== "popularity" ? { sort: nextSort } : {}),
-                  hash: route.hash,
-                },
-                { replace: true },
-              );
-            }}
-            style={{ width: "auto" }}
-          >
-            <option value="popularity">Sort: npm Popularity</option>
-            <option value="generator">Sort: Generator 30d DLs</option>
-            <option value="core">Sort: Core / Attr 30d DLs</option>
-            <option value="status">Sort: Migration Status</option>
-          </select>
-          {runs.length > 0 && (
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
             <select
-              value={selectedRunId}
+              aria-label="Sort frameworks"
+              value={sortBy}
               onChange={(e) => {
+                const nextSort = parseMatrixSort(e.target.value);
                 navigate(
                   {
                     page: "migrations",
-                    runId: e.target.value || undefined,
+                    ...(urlRunId ? { runId: urlRunId } : {}),
+                    ...(urlBaseRunId ? { base: urlBaseRunId } : {}),
                     ...(filter !== "all" ? { tier: filter } : {}),
-                    ...(sortBy !== "popularity" ? { sort: sortBy } : {}),
+                    ...(nextSort !== "popularity" ? { sort: nextSort } : {}),
                     hash: route.hash,
                   },
                   { replace: true },
                 );
               }}
-              style={{ width: 290 }}
+              style={{ width: "auto" }}
             >
-              {runs.map((r) => (
-                <option key={r.id} value={r.id}>
-                  cf {r.cfVersion} · {r.passed}/{r.totalFrameworks} pass · {r.id}
-                </option>
-              ))}
+              <option value="popularity">Sort: npm Popularity</option>
+              <option value="generator">Sort: Generator 30d DLs</option>
+              <option value="core">Sort: Core / Attr 30d DLs</option>
+              <option value="status">Sort: Migration Status</option>
             </select>
-          )}
-          {popularityMeta && (
-            <span
-              className="chip mono"
-              title={`Fetched ${popularityMeta.fetchedAt} (${popularityMeta.rankedCount}/${popularityMeta.totalCount} npm-ranked)`}
-            >
-              npm 30d · {popularityMeta.source === "live-npm" ? "live" : "snapshot"}
-            </span>
-          )}
-          {onRefreshPopularity && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={handleRefreshPopularity}
-              disabled={refreshingPop}
-            >
-              {refreshingPop ? "Refreshing npm..." : "Refresh npm"}
-            </button>
-          )}
-          <ShareLinkButton url={shareUrl} label="Share View" />
+            {runs.length > 0 && (
+              <select
+                value={selectedRunId}
+                onChange={(e) => {
+                  navigate(
+                    {
+                      page: "migrations",
+                      runId: e.target.value || undefined,
+                      ...(filter !== "all" ? { tier: filter } : {}),
+                      ...(sortBy !== "popularity" ? { sort: sortBy } : {}),
+                      hash: route.hash,
+                    },
+                    { replace: true },
+                  );
+                }}
+                style={{ width: 290 }}
+              >
+                {runs.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    cf {r.cfVersion} · {r.passed}/{r.totalFrameworks} pass · {r.id}
+                  </option>
+                ))}
+              </select>
+            )}
+            {popularityMeta && (
+              <span
+                className="chip mono"
+                title={`Fetched ${popularityMeta.fetchedAt} (${popularityMeta.rankedCount}/${popularityMeta.totalCount} npm-ranked)`}
+              >
+                npm 30d · {popularityMeta.source === "live-npm" ? "live" : "snapshot"}
+              </span>
+            )}
+            {onRefreshPopularity && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={handleRefreshPopularity}
+                disabled={refreshingPop}
+              >
+                {refreshingPop ? "Refreshing npm..." : "Refresh npm"}
+              </button>
+            )}
+            <ShareLinkButton url={shareUrl} label="Share View" />
+          </div>
         </div>
-      </div>
 
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }}>
-        {filterOptions.map((opt) => (
-          <button
-            key={opt.key}
-            type="button"
-            className={`btn btn-sm ${filter === opt.key ? "btn-primary" : ""}`}
-            onClick={() => {
-              navigate(
-                {
-                  page: "migrations",
-                  ...(urlRunId ? { runId: urlRunId } : {}),
-                  ...(opt.key !== "all" ? { tier: opt.key } : {}),
-                  ...(sortBy !== "popularity" ? { sort: sortBy } : {}),
-                  hash: "",
-                },
-                { replace: true },
-              );
-            }}
-          >
-            {opt.label}
-          </button>
-        ))}
-      </div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }}>
+          {filterOptions.map((opt) => (
+            <button
+              key={opt.key}
+              type="button"
+              className={`btn btn-sm ${filter === opt.key ? "btn-primary" : ""}`}
+              onClick={() => {
+                navigate(
+                  {
+                    page: "migrations",
+                    ...(urlRunId ? { runId: urlRunId } : {}),
+                    ...(urlBaseRunId ? { base: urlBaseRunId } : {}),
+                    ...(opt.key !== "all" ? { tier: opt.key } : {}),
+                    ...(sortBy !== "popularity" ? { sort: sortBy } : {}),
+                    hash: "",
+                  },
+                  { replace: true },
+                );
+              }}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
 
       <div className="table-wrap">
         <table>
@@ -643,7 +780,34 @@ export function MigrationMatrix({
                   })}
                   <td>
                     {res ? (
-                      <span className={`pill ${res.status}`}>{res.status}</span>
+                      <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
+                        <span className={`pill ${res.status}`}>{res.status}</span>
+                        {(() => {
+                          const delta = deltaById.get(fw.id);
+                          if (!delta) return null;
+                          if (delta.change === "improved") {
+                            return <span className="pill pass">↑ improved</span>;
+                          }
+                          if (delta.change === "regressed") {
+                            return <span className="pill fail">↓ regressed</span>;
+                          }
+                          if (delta.change === "stage_improved") {
+                            return (
+                              <span className="pill info" title={`${delta.basePassedStages}/7 -> ${delta.headPassedStages}/7 stages`}>
+                                stage ↑
+                              </span>
+                            );
+                          }
+                          if (delta.change === "stage_regressed") {
+                            return (
+                              <span className="pill partial" title={`${delta.basePassedStages}/7 -> ${delta.headPassedStages}/7 stages`}>
+                                stage ↓
+                              </span>
+                            );
+                          }
+                          return null;
+                        })()}
+                      </div>
                     ) : (
                       <span className="card-sub">not run</span>
                     )}
@@ -698,5 +862,6 @@ export function MigrationMatrix({
         </table>
       </div>
     </div>
+    </>
   );
 }

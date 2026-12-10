@@ -7,6 +7,8 @@ import type {
   FrameworkPopularityMeta,
   LeaderboardRow,
   LiveRunEvent,
+  MigrationHistoryResponse,
+  MigrationRunDiff,
   MigrationRunSummary,
 } from "@flare-bench/core";
 
@@ -15,10 +17,12 @@ export interface HealthInfo {
   env: string;
   timestamp: string;
   cfTargetVersion?: string;
-  lastSeenCfVersion?: string;
+  lastSeenCfVersion?: string | null;
   releaseWatchSchedule?: string;
   dailySweepSchedule?: string;
   minRetryFailedCount?: number;
+  alertWebhookConfigured?: boolean;
+  releaseWebhookSecured?: boolean;
 }
 
 export interface ReleaseCheckResponse {
@@ -118,6 +122,19 @@ export const api = {
     getJson<{ runs: MigrationRunSummary[] }>("/api/migrate/runs"),
   getLatestMigration: () =>
     getJson<{ run: MigrationRunSummary | null }>("/api/migrate/runs/latest"),
+  getMigrationHistory: (limit = 40) =>
+    getJson<MigrationHistoryResponse>(`/api/migrate/history?limit=${limit}`),
+  getMigrationDiff: (params?: { base?: string; head?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.base) sp.set("base", params.base);
+    if (params?.head) sp.set("head", params.head);
+    const qs = sp.toString();
+    return getJson<{
+      diff: MigrationRunDiff | null;
+      baseRunId: string | null;
+      headRunId: string | null;
+    }>(`/api/migrate/diff${qs ? `?${qs}` : ""}`);
+  },
   getMigrationRun: (id: string) =>
     getJson<{ run: MigrationRunSummary }>(
       `/api/migrate/runs/${encodeURIComponent(id)}`,
