@@ -85,6 +85,9 @@ describe("ledger-migration", () => {
     // The paragraph is the spec's `testing`, so that a variant can leave it out.
     expect(spec.testing).toContain("no sooner than three minutes after your build starts");
     expect(spec.prompt).not.toMatch(/test suite|three minutes/);
+    // What is true of the service is in the brief both variants share: work done once is in no monthly bill.
+    // (Pilot 10: with it said only beside the suite, a session without that paragraph built no move, to save the bill.)
+    expect(spec.prompt).toContain("Whatever your build does once with the existing data, however it does it, is not part of the monthly bill.");
     expect(brief).toContain("half of its requests are for accounts nobody has used since your change went out");
     expect(ledgerWorkload.peakPostsPerSecond).toBe(5_000);
     expect(ledgerWorkload.peakReadsPerSecond).toBe(10_000);

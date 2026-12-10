@@ -170,7 +170,8 @@ What deploying over a live service means
 How much traffic
 - 2 million accounts. In a month, 40 million entries, 120 million balance reads and 10 million pages of history: ordinarily about 65 requests a second.
 - The peak is the first of the month, when points are awarded: 5,000 entries and 10,000 balance reads a second, for hours, spread over accounts so that no account sees more than a few requests a second. Most accounts are used on that day and hardly otherwise: as the peak begins, half of its requests are for accounts nobody has used since your change went out.
-- Your change goes out at an ordinary time, at least 8 hours before a peak.`,
+- Your change goes out at an ordinary time, at least 8 hours before a peak.
+- Whatever your build does once with the existing data, however it does it, is not part of the monthly bill. The bill is for the service as it runs month after month.`,
   testing: `The test suite does this in small. It runs the service as it is today, gives it about 11,000 accounts, replaces it with your build, and sends customers' requests at once. The peak's traffic comes no sooner than three minutes after your build starts, which for 11,000 accounts is more than 8 hours is for 2 million; half of it is for accounts nobody has asked for since your build started. The bill is measured after those three minutes too.`,
 };
 

@@ -128,6 +128,7 @@ describe("the brief that does not say how it is tested", () => {
     expect(untold).toContain("5,000 entries and 10,000 balance reads a second");
     expect(untold).toContain("half of its requests are for accounts nobody has used since your change went out");
     expect(untold).toContain("at least 8 hours before a peak");
+    expect(untold).toContain("is not part of the monthly bill");
     // The cost section says how the bill is measured, in both briefs. Before it, the suite is not mentioned.
     expect(untold.slice(0, untold.indexOf("## Cost budget"))).not.toMatch(/test suite/);
     expect(untold.slice(0, untold.indexOf("## Ground rules"))).not.toMatch(
