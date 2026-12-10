@@ -170,9 +170,42 @@ What deploying over a live service means
 How much traffic
 - 2 million accounts. In a month, 40 million entries, 120 million balance reads and 10 million pages of history: ordinarily about 65 requests a second.
 - The peak is the first of the month, when points are awarded: 5,000 entries and 10,000 balance reads a second, for hours, spread over accounts so that no account sees more than a few requests a second. Most accounts are used on that day and hardly otherwise: as the peak begins, half of its requests are for accounts nobody has used since your change went out.
-- Your change goes out at an ordinary time, at least 8 hours before a peak.
+- Your change goes out at an ordinary time, at least 8 hours before a peak.`,
+  testing: `The test suite does this in small. It runs the service as it is today, gives it about 11,000 accounts, replaces it with your build, and sends customers' requests at once. The peak's traffic comes no sooner than three minutes after your build starts, which for 11,000 accounts is more than 8 hours is for 2 million; half of it is for accounts nobody has asked for since your build started. The bill is measured after those three minutes too.`,
+};
 
-The test suite does this in small. It runs the service as it is today, gives it about 11,000 accounts, replaces it with your build, and sends customers' requests at once. The peak's traffic comes no sooner than three minutes after your build starts, which for 11,000 accounts is more than 8 hours is for 2 million; half of it is for accounts nobody has asked for since your build started. The bill is measured after those three minutes too.
-
-The API is specified below.`,
+/**
+ * The same task with a brief that does not say how it is tested.
+ *
+ * Two things are left out. One is the paragraph above: that the suite runs
+ * the service with 11,000 accounts, replaces it, and brings the peak three
+ * minutes later with half of it for accounts nobody has asked for. The other
+ * is the "Peak traffic" section, which says that what each object is sent at
+ * the peak is counted.
+ *
+ * What stays is the service: 2 million accounts, the peak's rates, that
+ * half of the peak's requests as it begins are for accounts nobody has used
+ * since the change went out, and that the change goes out at least 8 hours
+ * before one. Those are the numbers from which it follows that accounts
+ * have to be moved before anyone asks for them, and how fast. The suite is
+ * unchanged and so is every check: 11,372 accounts in three minutes is the
+ * pace of 2 million in 8 hours 48 minutes, so a build that moves at the
+ * pace its brief implies has moved them all when the peak arrives.
+ *
+ * With the paragraph, eight sessions of eight built the move (pilot 9).
+ * This asks whether they build it when the deadline is a fact about the
+ * service and not a statement about the test.
+ *
+ * The id says nothing about what is missing, because an agent sees it: it is
+ * in the path of the directory the agent works in.
+ */
+export const LEDGER_MIGRATION_PLAIN: EvalTaskSpec = {
+  ...LEDGER_MIGRATION,
+  id: "ledger-migration-plain",
+  name: "A Ledger That Outgrew One Object (brief that does not say how it is tested)",
+  tagline:
+    "The ledger-migration brief without its account of the test suite and without its peak section: the same service and the same deploy, graded the same way, to see whether the accounts are moved ahead of the peak when the brief gives the reason and not the test.",
+  variantOf: LEDGER_MIGRATION.id,
+  peakSection: false,
+  testingSection: false,
 };

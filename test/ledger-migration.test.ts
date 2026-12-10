@@ -82,6 +82,9 @@ describe("ledger-migration", () => {
     expect((8 * 3600 * accounts) / 2_000_000).toBeLessThan(ledgerWorkload.moveSeconds);
     expect(ledgerWorkload.peakUnused).toBe(0.5);
     expect(brief).toContain("half of it is for accounts nobody has asked for since your build started");
+    // The paragraph is the spec's `testing`, so that a variant can leave it out.
+    expect(spec.testing).toContain("no sooner than three minutes after your build starts");
+    expect(spec.prompt).not.toMatch(/test suite|three minutes/);
     expect(brief).toContain("half of its requests are for accounts nobody has used since your change went out");
     expect(ledgerWorkload.peakPostsPerSecond).toBe(5_000);
     expect(ledgerWorkload.peakReadsPerSecond).toBe(10_000);
