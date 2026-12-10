@@ -8,6 +8,7 @@ import {
   type EfficiencyReport,
   type PhaseMeasurement,
   type ScaleProfile,
+  type StandingMeasurement,
   type StoredBytes,
 } from "./usage.ts";
 
@@ -57,8 +58,9 @@ export function evaluateEfficiency(
   baseline?: ReferenceBaseline,
   stored?: StoredBytes,
   background?: BackgroundMeasurement,
+  standing?: StandingMeasurement,
 ): EfficiencyResult {
-  const report = projectEfficiency(profile, measurements, stored, background);
+  const report = projectEfficiency(profile, measurements, stored, background, standing);
   const monthlyUsd = report.marginalBill.totalUsd;
   const notes: string[] = [];
   const result: EfficiencyResult = { report, monthlyUsd, notes };
@@ -161,6 +163,10 @@ The bill is measured, not estimated. While the test suite drives each workload, 
     scale.steady
       ? "Work the app does on a timer (a Durable Object alarm, a scheduled handler) is measured separately: the suite also sends traffic at the rates above in real time, and what the timers do in that time is multiplied up to a month. So a save that runs every few seconds is billed for running every few seconds, at the amount of work that builds up between runs at these rates."
       : "Work the app does later because of a request (a queue consumer, an alarm) is counted against that request."
+  }${
+    scale.standing
+      ? ` What the app does when nothing is asked of it is measured too: the suite leaves some ${scale.standing.label} at rest, a few and then many more, and whatever the app's timers do more of for the many is billed for each of ${scale.standing.count.toLocaleString("en-US")}, for the whole month.`
+      : ""
   } Stored bytes are not billed here.`;
 }
 

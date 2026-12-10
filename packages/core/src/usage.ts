@@ -8,6 +8,7 @@ import {
   type MonthlyUsage,
 } from "./rate-card.ts";
 import type { PeakSpec } from "./peak-throughput.ts";
+import { PLATFORM_LIMITS } from "./platform-limits.ts";
 
 /**
  * Measured efficiency.
@@ -171,12 +172,86 @@ export interface BackgroundMeasurement {
   alarmPending: boolean;
 }
 
+/**
+ * Things the task's scale has a number of whether or not anybody is asking
+ * for them: accounts with a recurring award, open subscriptions, tenants.
+ *
+ * A phase scales what is asked for, and the steady stretch scales what timers
+ * do under that traffic. Neither sees work that grows with how many things
+ * exist. An account that looks every second whether anything is due costs
+ * almost the same under the suite as one that waits for its time, because the
+ * suite made a dozen accounts and the brief has forty thousand. A profile with
+ * `standing` has its grader hold some of these things at rest, twice, in
+ * different numbers (`PhaseMeter.rest`). What scheduled handlers do for each
+ * thing added is billed for every one of `count`, every second of the month.
+ */
+export interface StandingPopulation {
+  /** What the things are, as the brief names them, in the plural: "accounts with a recurring award". */
+  label: string;
+  /** How many exist at the task's scale. */
+  count: number;
+}
+
+/** The bill line for what things at rest cost. */
+export const STANDING_PHASE_ID = "standing";
+
+/**
+ * How much one added thing has to do in a stretch before the difference
+ * between two stretches is taken to be the things' doing. Below it a
+ * difference is a timer that fell just inside one stretch and just outside
+ * the other, and every unit of it would be multiplied by the whole
+ * population.
+ */
+export const STANDING_NOISE = 0.1;
+
+/** One stretch with a number of things at rest and nothing asked of the app. */
+export interface StandingStretch {
+  /** How many of the things existed. */
+  population: number;
+  seconds: number;
+  /** Scheduled runs that began in it. */
+  runs: number;
+  /** What those runs did. */
+  counters: UsageCounters;
+  /** The most calls any one of those invocations made. */
+  mostCalls: number;
+}
+
+/**
+ * What scheduled handlers did with things at rest, and how much of it the
+ * things account for.
+ */
+export interface StandingMeasurement {
+  /**
+   * `difference`: two stretches with different numbers at rest. `none`: fewer
+   * than two stretches, or the same number in each, so nothing can be said.
+   */
+  basis: "difference" | "none";
+  /** The stretch with the fewest things at rest, and the one with the most. */
+  low?: StandingStretch;
+  high?: StandingStretch;
+  /** Thing-seconds `counters` account for: the things added between the two, for the length of the second. */
+  thingSeconds: number;
+  /**
+   * What the added things did. Handlers are compared kind by kind (alarms,
+   * each Worker's scheduled handler). Where a kind ran as often in both
+   * stretches it is the same timers, and what counts is how much more each
+   * run did; where it ran more often, the runs added. A difference smaller
+   * than `STANDING_NOISE` for each thing added is left out.
+   */
+  counters: UsageCounters;
+  /** Scheduled runs the added things account for. */
+  runs: number;
+}
+
 export interface ScaleProfile {
   /** One sentence a reader can sanity-check, e.g. "50M metered calls a month across 20k tenants". */
   description: string;
   phases: WorkloadPhase[];
   /** Present when scheduled work is measured under traffic at the stated rates. */
   steady?: SteadyTraffic;
+  /** Present when what things at rest cost is measured. */
+  standing?: StandingPopulation;
   /**
    * Multiplier from the bytes the workload left behind to the bytes retained at
    * scale (e.g. workload wrote 200 events, production retains 500M -> 2.5e6).
@@ -441,6 +516,7 @@ export function projectEfficiency(
   measurements: PhaseMeasurement[],
   stored: StoredBytes = { d1: 0, durableObjects: 0, kv: 0, r2: 0 },
   background?: BackgroundMeasurement,
+  standing?: StandingMeasurement,
 ): EfficiencyReport {
   const byId = new Map(measurements.map((m) => [m.phaseId, m]));
   const measured: Array<{ phase: WorkloadPhase; m: PhaseMeasurement }> = [];
@@ -499,6 +575,34 @@ export function projectEfficiency(
     }
   }
 
+  // What exists, at rest: what each thing added between two quiet stretches
+  // did, for every such thing at the task's scale and every second of the
+  // month.
+  let standingUsd = 0;
+  if (profile.standing) {
+    if (!standing || standing.basis === "none") {
+      unmeasuredPhases.push(STANDING_PHASE_ID);
+    } else {
+      const standingUsage = phaseMonthlyUsage(
+        { phaseId: STANDING_PHASE_ID, ops: standing.thingSeconds, counters: standing.counters },
+        profile.standing.count * SECONDS_PER_MONTH,
+      );
+      usage = addUsage(usage, standingUsage);
+      standingUsd = marginal(standingUsage);
+      phases.push({
+        phaseId: STANDING_PHASE_ID,
+        label: `At rest (${profile.standing.label})`,
+        ops: (standing.high?.population ?? 0) - (standing.low?.population ?? 0),
+        opsPerMonth: profile.standing.count,
+        usdPerMillionOps:
+          profile.standing.count > 0
+            ? Math.round((standingUsd / profile.standing.count) * 1_000_000 * 10_000) / 10_000
+            : 0,
+        monthlyUsd: standingUsd,
+      });
+    }
+  }
+
   const scale = profile.storageScale ?? 0;
   if (scale > 0) {
     usage = addUsage(usage, {
@@ -523,6 +627,9 @@ export function projectEfficiency(
   const findings = findFindings(profile, measured);
   if (profile.steady && background) {
     findings.push(...backgroundFindings(background, backgroundUsd, marginalBill.totalUsd));
+  }
+  if (profile.standing && standing) {
+    findings.push(...standingFindings(profile.standing, standing, standingUsd));
   }
   return {
     profile: profile.description,
@@ -582,6 +689,92 @@ function backgroundFindings(
     });
   }
   return findings;
+}
+
+/** What the bill says about things that exist and are not being asked for. */
+/** One line for a log: what the two stretches at rest showed, and what it comes to. */
+export function describeStanding(
+  population: StandingPopulation,
+  standing: StandingMeasurement | undefined,
+  monthlyUsd: number | undefined,
+): string {
+  const whole = (v: number) => Math.round(v).toLocaleString("en-US");
+  const { low, high } = standing ?? {};
+  if (!standing || standing.basis === "none" || !low || !high) {
+    return `At rest: not measured. The suite did not hold two different numbers of ${population.label} at rest.`;
+  }
+  const c = standing.counters;
+  const kv = c.kvReads + c.kvWrites + c.kvLists + c.kvDeletes;
+  const did = [
+    standing.runs > 0 ? `${whole(standing.runs)} scheduled runs` : "",
+    c.doRequests > 0 ? `${whole(c.doRequests)} Durable Object requests` : "",
+    c.doRowsWritten + c.d1RowsWritten > 0 ? `${whole(c.doRowsWritten + c.d1RowsWritten)} rows written` : "",
+    c.doRowsRead + c.d1RowsRead > 0 ? `${whole(c.doRowsRead + c.d1RowsRead)} rows read` : "",
+    kv > 0 ? `${whole(kv)} KV operations` : "",
+  ].filter(Boolean);
+  const usd =
+    monthlyUsd === undefined
+      ? ""
+      : ` For ${whole(population.count)}, all month: $${monthlyUsd.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`;
+  return (
+    `At rest: ${whole(low.population)} ${population.label} for ${whole(low.seconds)} s, then ${whole(high.population)} for ${whole(high.seconds)} s. ` +
+    `Scheduled runs: ${whole(low.runs)}, then ${whole(high.runs)}. Most calls from one of them: ${whole(low.mostCalls)}, then ${whole(high.mostCalls)}. ` +
+    `The ${whole(high.population - low.population)} added account for ${did.join(", ") || "nothing"}.${usd}`
+  );
+}
+
+function standingFindings(
+  population: StandingPopulation,
+  standing: StandingMeasurement,
+  monthlyUsd: number,
+): EfficiencyFinding[] {
+  const subrequestLimit = PLATFORM_LIMITS["subrequests-per-invocation"].limit;
+  const { low, high } = standing;
+  if (standing.basis === "none" || !low || !high) return [];
+  const findings: EfficiencyFinding[] = [];
+  const whole = (v: number) => Math.round(v).toLocaleString("en-US");
+  const added = high.population - low.population;
+  const held = `With ${whole(high.population)} ${population.label} at rest and nothing asked of the app`;
+
+  if (monthlyUsd >= 0.01) {
+    const c = standing.counters;
+    const did = [
+      standing.runs > 0 ? `${whole(standing.runs)} more scheduled runs` : "",
+      c.doRequests > 0 ? `${whole(c.doRequests)} more Durable Object requests` : "",
+      c.doRowsWritten + c.d1RowsWritten > 0 ? `${whole(c.doRowsWritten + c.d1RowsWritten)} more rows written` : "",
+      c.doRowsRead + c.d1RowsRead > 0 ? `${whole(c.doRowsRead + c.d1RowsRead)} more rows read` : "",
+    ].filter(Boolean);
+    const every = standing.runs > 0 ? ` That is a run about every ${fmtSeconds((added * high.seconds) / standing.runs)} for each of them.` : "";
+    findings.push({
+      id: "work-at-rest",
+      severity: monthlyUsd >= 1 ? "high" : "low",
+      title: `Work is done for every one of the ${population.label}, whether or not anything is due`,
+      evidence: `${held}, scheduled runs in ${whole(high.seconds)} s: ${whole(high.runs)}; with ${whole(low.population)} at rest, in ${whole(low.seconds)} s: ${whole(low.runs)}. The ${whole(added)} added account for ${did.join(", ") || "the difference"}.${every} The brief has ${whole(population.count)}, all month.`,
+      monthlyUsd,
+    });
+  }
+
+  // One invocation that calls every thing: its cost is in the line above, and
+  // whether it can run at all is a separate question the suite can only raise.
+  const perThing = added > 0 ? (high.mostCalls - low.mostCalls) / added : 0;
+  if (perThing >= 0.5) {
+    const atScale = Math.round(low.mostCalls + perThing * (population.count - low.population));
+    if (atScale > subrequestLimit) {
+      findings.push({
+        id: "calls-every-thing",
+        severity: "medium",
+        title: `One scheduled invocation makes a call for every one of the ${population.label}`,
+        evidence: `${held}, the most calls made from one scheduled invocation was ${whole(high.mostCalls)}; with ${whole(low.population)} at rest it was ${whole(low.mostCalls)}. At ${whole(population.count)} that is about ${whole(atScale)}, and an invocation may make ${whole(subrequestLimit)}. A build that stops short of the limit and carries on in another invocation would look the same with this few, so this is a question to read the source for, not a failure.`,
+      });
+    }
+  }
+  return findings;
+}
+
+function fmtSeconds(seconds: number): string {
+  if (seconds < 90) return `${Math.round(seconds * 10) / 10} s`;
+  if (seconds < 5400) return `${Math.round(seconds / 60)} minutes`;
+  return `${Math.round(seconds / 360) / 10} hours`;
 }
 
 /** Cost ratios within this band of the reference are treated as equal (run-to-run noise). */

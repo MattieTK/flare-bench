@@ -11,6 +11,7 @@ import {
   getEvalTaskById,
   projectEfficiency,
   BACKGROUND_PHASE_ID,
+  STANDING_PHASE_ID,
   RATE_CARD_RETRIEVED_AT,
   REFERENCE_BASELINES,
   renderEfficiencyResult,
@@ -245,9 +246,14 @@ describe("reference baselines", () => {
     expect(baseline.monthlyUsd).toBeGreaterThan(0);
     expect(baseline.spread).toBeLessThan(0.05);
     // A reference that does work on a timer has that work as a phase of its own, after the task's.
-    expect(baseline.phases.map((p) => p.phaseId).filter((id) => id !== BACKGROUND_PHASE_ID)).toEqual(
+    // A task that holds things at rest has a phase for what they cost, and the reference's is nothing.
+    const extra = [BACKGROUND_PHASE_ID, STANDING_PHASE_ID];
+    expect(baseline.phases.map((p) => p.phaseId).filter((id) => !extra.includes(id))).toEqual(
       getEvalTaskById(taskId)!.scale!.phases.map((p) => p.id),
     );
+    const standing = baseline.phases.find((p) => p.phaseId === STANDING_PHASE_ID);
+    expect(standing !== undefined).toBe(getEvalTaskById(taskId)!.scale!.standing !== undefined);
+    if (standing) expect(standing.usdPerMillionOps).toBe(0);
   });
 
   it("renders a baselines module that round-trips", () => {

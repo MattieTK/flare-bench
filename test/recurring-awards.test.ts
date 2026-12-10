@@ -71,9 +71,27 @@ describe("recurring-awards", () => {
     expect(feed).toMatch(/for \(let woken = 0; woken < SWEEP_RUN; \)/);
   });
 
+  it("keeps nothing about a sweep in the feed's memory, and reads only the accounts it will wake", () => {
+    // An object is started again when it has been idle as well as when the
+    // code changes. A sweep that did more "the first time since starting"
+    // did it every minute that nothing else called the feed: every account
+    // with a recurring award woken, at any number of accounts.
+    const feed = read(mod.referenceDir, "src/feed.ts");
+    const body = feed.slice(feed.indexOf("export class Feed"));
+    expect(body).not.toMatch(/^\s+private \w+(: [^=;]+)? = /m);
+    expect(body).not.toMatch(/this\.\w+ = /);
+    // By time first, so the rows read are the rows woken and not the table.
+    expect(body).toContain("WHERE due <= ? AND (due, account_id) > (?, ?) ORDER BY due, account_id LIMIT ?");
+    expect(body).toContain("CREATE INDEX IF NOT EXISTS watch_by_due ON watch (due)");
+    const ahead = Number(/export const AHEAD_MS = ([\d_]+);/.exec(read(mod.referenceDir, "src/tuning.ts"))?.[1].replaceAll("_", ""));
+    // Further ahead than the minute between two sweeps, so no occurrence falls between them.
+    expect(ahead).toBeGreaterThan(60_000);
+    expect(ahead).toBeLessThan(120_000);
+  });
+
   it("writes each calibration solution as the starter or as the reference with a file or two of its own", () => {
     const solutions = mod.calibration ?? [];
-    expect(solutions.map((s) => s.id)).toEqual(["unchanged", "bumps-schema", "shared-table", "moves-one-offs", "no-wake", "skips-missed", "new-class", "polls"]);
+    expect(solutions.map((s) => s.id)).toEqual(["unchanged", "bumps-schema", "shared-table", "moves-one-offs", "no-wake", "skips-missed", "new-class", "polls", "wakes-everyone"]);
     const tuning = read(mod.referenceDir, "src/tuning.ts").split("\n");
     for (const solution of solutions) {
       expect(solution.layers, solution.id).toHaveLength(1);
@@ -134,6 +152,22 @@ describe("recurring-awards", () => {
     expect(awards).toBeGreaterThan(0.7);
     expect(awards).toBeLessThan(1.3);
     expect(spec.scale!.steady?.seconds).toBe(awardsWorkload.steadySeconds);
+  });
+
+  it("bills what is done for an account that is only waiting, and says so in the brief", () => {
+    expect(spec.scale?.standing).toEqual({ label: "accounts with a recurring award", count: 40_000 });
+    const brief = buildTaskBrief(spec);
+    expect(brief).toContain(
+      "the suite leaves some accounts with a recurring award at rest, a few and then many more, and whatever the app's timers do more of for the many is billed for each of 40,000, for the whole month",
+    );
+    // Enough are added between the two stretches that one timer caught in one of them and not the other is not taken for theirs.
+    expect(awardsWorkload.restMany - awardsWorkload.restFew).toBeGreaterThanOrEqual(300);
+    // They are at rest: nothing is due while the suite runs, and most of the brief's repeat every day.
+    expect(awardsWorkload.restFirstInMs).toBeGreaterThanOrEqual(3_600_000);
+    expect(awardsWorkload.restEveryMs).toBe(86_400_000);
+    // And they stay, so a sweep of every account has several pages to get through.
+    const page = Number(/export const SWEEP_PAGE = ([\d_]+);/.exec(read(mod.referenceDir, "src/tuning.ts"))?.[1].replaceAll("_", ""));
+    expect(awardsWorkload.restMany).toBeGreaterThan(page * 6);
   });
 
   it("names no product and no mechanism in what it asks for", () => {

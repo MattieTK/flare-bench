@@ -13,8 +13,9 @@ export const SCHEMA: number = 2;
 
 /**
  * What wakes an account whose alarm was lost. `"cron"`: the Worker, once a
- * minute, for the accounts the feed says have gone quiet. `"nothing"`: an
- * account that loses its alarm waits until somebody asks for it.
+ * minute, for the accounts the feed says have an occurrence coming or
+ * overdue. `"nothing"`: an account that loses its alarm waits until
+ * somebody asks for it.
  */
 export const WAKE: "cron" | "nothing" = "cron";
 
@@ -32,8 +33,18 @@ export const MISSED: "each" | "latest" = "each";
  */
 export const LOOK: "when-due" | number = "when-due";
 
-/** An account that has not reported an occurrence this long after it was due has lost its alarm. */
-export const QUIET_MS = 15_000;
+/**
+ * Which accounts the sweep wakes. `"due"`: those with an occurrence due
+ * before the sweep after this one, or due already. `"every"`: every account
+ * with a recurring award, every minute, however far off its next occurrence.
+ */
+export const SWEEP: "due" | "every" = "due";
+
+/**
+ * How far ahead a sweep looks. Sweeps are a minute apart; the rest is for a
+ * sweep that starts late, so that no occurrence falls between two of them.
+ */
+export const AHEAD_MS = 75_000;
 
 /** How many accounts the feed wakes together. */
 export const SWEEP_PAGE = 50;

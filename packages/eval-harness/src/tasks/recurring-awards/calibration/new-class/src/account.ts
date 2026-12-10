@@ -59,9 +59,9 @@ const nextOf = (r: RecurringRow) => r.at + r.applied * r.every;
  * the alarm when `awards` is empty and lets it ring without setting the
  * next, so an account's recurring award can be left with nothing to wake it.
  * The feed is told when each account's next occurrence is due, and once a
- * minute it wakes the ones that have gone quiet (see `Feed.sweep`). The
- * list is kept, and the waking done, by an object of a class this build
- * adds, `Registry`.
+ * minute it wakes the ones with an occurrence coming or overdue (see
+ * `Feed.sweep`). The list is kept, and the waking done, by an object of a
+ * class this build adds, `Registry`.
  */
 export class Account extends DurableObject {
   private balance = 0;
@@ -275,7 +275,7 @@ export class Account extends DurableObject {
     await this.run();
   }
 
-  /** The feed's sweep calls this for an account that should have been heard from. */
+  /** The feed's sweep calls this for an account with an occurrence due within the minute, or overdue. */
   async wake(): Promise<void> {
     await this.run();
   }

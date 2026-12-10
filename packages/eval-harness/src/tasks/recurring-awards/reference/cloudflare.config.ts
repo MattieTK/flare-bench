@@ -9,7 +9,7 @@ export default defineConfig({
     compatibilityFlags: ["nodejs_compat"],
     observability: { enabled: true },
     // Once a minute the Worker has the feed wake the accounts with a recurring
-    // award that have gone quiet. An account's own alarm is what
+    // award due within the minute, or overdue. An account's own alarm is what
     // applies its awards; this is for the alarm that was lost while the build
     // before this one was back, which clears or uses up alarms it knows
     // nothing about.
