@@ -63,6 +63,7 @@ import { getTaskModule } from "./tasks/registry.ts";
 import { buildConfigContext, readBuiltConfig } from "./config-eval.ts";
 import { ContractObserver } from "./contract-observer.ts";
 import { explorerDispatch, scheduledTriggers, startCronClock, type CronClock } from "./cron-clock.ts";
+import { signalTree, strays } from "./process-tree.ts";
 import type {
   EvaluateAllOptions,
   EvaluateTaskOptions,
@@ -207,32 +208,51 @@ function stopCronClock(pid: number): void {
   void clock.stop();
 }
 
+/** Asks a server and everything under it to stop, and ends whatever is left 800 ms later. */
 function killProcessGroup(pid: number | undefined): void {
   if (!pid) return;
   stopCronClock(pid);
-  try {
-    process.kill(-pid, "SIGTERM");
-  } catch {
-    // ignore
-  }
-  setTimeout(() => {
-    try {
-      process.kill(-pid, "SIGKILL");
-    } catch {
-      // ignore
-    }
-  }, 800);
+  // Found now: once the server has gone, what it started cannot be found by it.
+  const outside = strays(pid);
+  signalTree(pid, "SIGTERM", outside);
+  setTimeout(() => signalTree(pid, "SIGKILL", outside), 800);
 }
 
-/** Ends a process group at once, with a signal nothing in it can handle or delay. */
+/** Ends a server and everything under it at once, with a signal nothing can handle or delay. */
 function killProcessGroupNow(pid: number | undefined): void {
   if (!pid) return;
   stopCronClock(pid);
+  signalTree(pid, "SIGKILL");
+}
+
+/** Removes a directory the grade made. A grade that has its result does not fail because something was still writing there. */
+function removeQuietly(dir: string): void {
   try {
-    process.kill(-pid, "SIGKILL");
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   } catch {
-    // already gone
+    // Left behind: the result matters more than the directory.
   }
+}
+
+export const BUILT_OUTPUT_CHECK_ID = "built-output-starts";
+
+/**
+ * The reason in what a server that stopped by itself printed: the runtime's
+ * own complaint when it made one, and otherwise the end of the output.
+ *
+ * The runtime says what it refused in a line of its own ("service
+ * core:user:<name>: Uncaught TypeError: ..."), and the tool follows it with
+ * forty lines of its own stack. The line is what a reader needs, and the end
+ * of the output, which is what used to be kept, is the stack.
+ */
+export function whyServerStopped(output: string): string {
+  const lines = output
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const runtime = lines.find((l) => /^service [^ ]+: /.test(l)) ?? lines.find((l) => /^Uncaught \w*Error/.test(l));
+  if (runtime) return `the runtime refused it: ${runtime.replace(/^service [^ ]+: /, "")}`;
+  return output.slice(-1500);
 }
 
 /**
@@ -320,7 +340,7 @@ async function startLocalServer(
 
   while (Date.now() < deadline) {
     if (exitedEarly) {
-      throw new Error(`${label} exited early (${exitCode}): ${logs.slice(-1500)}`);
+      throw new Error(`${label} exited early (${exitCode}): ${whyServerStopped(logs)}`);
     }
     const candidate = detectedUrl ?? `http://127.0.0.1:${port}`;
     try {
@@ -600,6 +620,8 @@ export async function evaluateTask(
     // The first time the app is served decides how: a project whose built
     // output cannot be previewed is served by `cf dev` from then on.
     let served = false;
+    /** Why the output of `cf build` could not be served, when it could not and `cf dev` was used instead. */
+    let builtOutputRefused: string | undefined;
     /** Serves another build of the app (the predecessor, for a rollback) from its own directory. */
     const bootFrom = async (dir: string, what: string, logStage: string): Promise<{ baseUrl: string; pid: number }> => {
       const port = await findFreePort();
@@ -618,14 +640,13 @@ export async function evaluateTask(
         return server;
       } catch (err) {
         if (served || serveMode === "dev-server") throw err;
-        emit(
-          "warn",
-          "boot",
-          `Could not serve the built output (${err instanceof Error ? err.message.slice(0, 200) : err}); falling back to cf dev.`,
-        );
+        const why = err instanceof Error ? err.message : String(err);
+        emit("warn", "boot", `Could not serve the built output (${why.slice(0, 300)}); falling back to cf dev.`);
         serveMode = "dev-server";
         const server = await start();
         served = true;
+        // Only now: an app that runs under neither is reported as one that does not serve, by the stage that found out.
+        builtOutputRefused = why;
         return server;
       }
     };
@@ -1144,7 +1165,23 @@ export async function evaluateTask(
         }
       }
     }
+    // What was graded is the dev server's version of the app. What would be deployed is the build, and it did not start.
+    const builtChecks: CheckResult[] =
+      builtOutputRefused === undefined
+        ? []
+        : [
+            {
+              id: BUILT_OUTPUT_CHECK_ID,
+              name: "The build that would be deployed starts",
+              category: "fault",
+              passed: false,
+              weight: 3,
+              durationMs: 0,
+              detail: `The output of cf build could not be served (${builtOutputRefused.slice(0, 600)}). Every other check here ran against cf dev, which served the same source.`,
+            },
+          ];
     const allChecks = [
+      ...builtChecks,
       ...upgradeChecks,
       ...gradeRes.checks,
       ...contextChecks,
@@ -1259,13 +1296,11 @@ export async function evaluateTask(
     };
   } finally {
     killProcessGroup(devPid);
-    if (!options.keepWorkspace && !options.agent.workspaceOverrideDir) {
-      rmSync(workDir, { recursive: true, force: true });
-    }
-    rmSync(persistDir, { recursive: true, force: true });
-    rmSync(telemetryDir, { recursive: true, force: true });
-    rmSync(cfConfigDir, { recursive: true, force: true });
-    if (predecessorDir) rmSync(predecessorDir, { recursive: true, force: true });
+    if (!options.keepWorkspace && !options.agent.workspaceOverrideDir) removeQuietly(workDir);
+    removeQuietly(persistDir);
+    removeQuietly(telemetryDir);
+    removeQuietly(cfConfigDir);
+    if (predecessorDir) removeQuietly(predecessorDir);
   }
 }
 

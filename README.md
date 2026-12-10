@@ -542,6 +542,31 @@ What it does not do: the kill lands between requests of the grader's choosing, n
 
 ---
 
+### Served as built, or failed for it
+
+The app under test is served from its built output: `vite preview` runs what `cf build` produced. When that could not be served the harness fell back to `cf dev` with a warning, so that a build the harness's own tooling had trouble with was still graded. The twelfth session of [pilot 11](#task-a-ledger-that-outgrew-one-object) showed what that hides.
+
+Its Worker's entry module exports a constant beside its Durable Object class: `export { Ledger, LEDGER } from "./ledger.ts"`, where `LEDGER` is the string `"ledger"`. Four things in the toolchain touch that build, and three say it is fine:
+
+| | What it says |
+| --- | --- |
+| `cf build` | builds |
+| `cf deploy --prebuilt --dry-run`, the harness's audit | passes |
+| `cf dev` | serves it; the session tested against a dev server and found nothing wrong |
+| the built Worker, started | `service core:user:points-ledger: Uncaught TypeError: Incorrect type for map entry 'LEDGER': the provided value is not of type 'function or ExportedHandler'.` |
+
+The runtime takes every named export of the entry module for an entrypoint, and a string is not one. `cf dev` does not load the module that way, so the session that wrote it never saw the error, and neither would any session that tests as the others did: every pilot session that served its build through `cf` did so with `cf dev`. The runtime that refuses it is the one production runs. Whether a deploy would be refused or would fail on its first request was not tried, because nothing here deploys; that the build as deployed does not start is as far as this goes (cf 1.0.0-rc.9, workerd 1.20261203.1).
+
+So the fallback is now a failed check and not a warning: `built-output-starts`, required, weight 3, with the runtime's own line as its detail ([packages/eval-harness/src/runner.ts](packages/eval-harness/src/runner.ts)). Everything else is still graded against `cf dev`, so the result says what the build would have scored had it started. This one: every other required check passed, 97.8, `partial`. An early exit of the server also reports the runtime's reason now (`whyServerStopped`), where it reported the last 1,500 characters of output, which need not hold it.
+
+**A server that outlived its kill.** The same build ended its first grading with no result at all, and that was the harness's doing. [The crash stage](#killed-without-warning-the-crash-stage) kills the app's process group. That was enough while every app was served from built output, where the runtime is the harness's own child. `cf dev` does not run the dev server: it starts the framework's (`Delegating to vite`), and starts it detached, as the leader of a process group of its own (read from cf 1.0.0-rc.9: `detached: process.platform !== "win32"`). A SIGTERM `cf` passes on. A SIGKILL cannot be passed on by anything, so the kill took `cf` and left Vite, and the runtime under it, serving. The next start found them ("Found another Vite dev process for this project at http://127.0.0.1:59956/ (PID 75398)"), and the grade threw when the state directory, still in use, could not be removed.
+
+Now the harness reads the process table before it signals and signals every descendant of the server it started, whatever group it is in ([packages/eval-harness/src/process-tree.ts](packages/eval-harness/src/process-tree.ts)); a state directory that will not go at the end of a grade is retried and then left, since the result is already made. Graded again with that, the same cell was killed twice under `cf dev`, started again each time, and produced its result. A test starts a process that starts a detached child, kills the group, finds the child alive, and then ends both through the tree.
+
+What this does not do: the check exists only where the fallback does, so a build whose built output starts and then misbehaves in some way `cf dev` would not is graded as built, which is right, and a build that only fails under `cf dev` is never seen under it. And the numbers of a result that failed this check were measured on the dev server, which the result's warnings say.
+
+---
+
 ### Deployed over a live service: the upgrade stage
 
 Every task above starts from an empty Worker, and most work on a platform does not. It is a change to something that is running, and what that adds is not more code to write. It is the data that is already there: in a shape the old code chose, read by requests that do not stop while it is moved.
