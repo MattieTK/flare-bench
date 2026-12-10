@@ -185,6 +185,14 @@ export interface PeakAuditOptions {
   d1Databases?: number;
   /** Queues the app sends to, used the same way. */
   queues?: number;
+  /**
+   * Durable Objects that are the only one of their class, by id, from the
+   * runtime's listing of what each class has stored when the run was over.
+   * A call the record does not name is placed with one of these when the
+   * method it called has only ever been seen answered by that object (see
+   * `auditPeakThroughput`). Without the listing no call is placed this way.
+   */
+  loneObjects?: string[];
 }
 
 const attrStr = (s: ObservedSpan, key: string): string => {
@@ -357,17 +365,33 @@ export function estimateAtPeak(runs: PeakRun[]): { withTraffic: number; regardle
  * (see the options), how many messages a sendBatch held (each send counts as
  * one), and which object a WebSocket message was delivered to.
  *
- * The runtime names the object a call goes to when a Worker makes it, and
- * the first time one object calls another. Later calls from that object to
- * the same one are recorded without the id (observed on workerd
- * 1.20261203.1: of 3,471 calls from shards to their allocator, the first
- * from each shard was named and the rest were not). Such a call is traced
- * through its caller: the invocation it was made from belongs to an object
- * whose id is known from the call that started it, and if that object has
- * only ever been seen calling one other, that is where this call went. A
- * call that cannot be placed this way (made from an alarm, whose span names
- * no object, or from an object that calls several) is reported as
- * unattributed and held against nothing.
+ * The runtime names the object a call goes to when a Worker makes it. When
+ * one object calls another it may not, and how the app is written decides
+ * (observed on workerd 1.20261203.1, in three builds: of 3,471 calls from
+ * shards to their allocator, the first from each shard was named and the
+ * rest were not; of 11,209 calls from account objects to one ledger in this
+ * repository's own solution, all were named; of 11,207 such calls in a
+ * session's build of the same design, one was named, the first of the two
+ * made by the only account that called twice). What in the code decides it
+ * was not found. An unnamed call is placed in one of two ways.
+ *
+ * By what it called. The record keeps the method an RPC call asked for. If
+ * every named call of that method went to one object, and the runtime's
+ * listing says that object is the only one of its class
+ * (`options.loneObjects`), the unnamed calls of that method went there too:
+ * there is nowhere else in the class for them to go. This is wrong only for
+ * an app with two classes that share a method name, one of them a single
+ * object, the other never named answering it.
+ *
+ * Through its caller. The invocation a call was made from belongs to an
+ * object whose id is known from the call that started it, and if that object
+ * has only ever been seen calling one other, that is where this call went.
+ *
+ * A call that cannot be placed either way (made from an alarm, whose span
+ * names no object; from an object that calls several; a method no named call
+ * was seen for; a `fetch`, which every class answers) is reported as
+ * unattributed and held against nothing. `peakUnplaced` says when there are
+ * enough of them that the check's pass means less than it says.
  */
 export function auditPeakThroughput(
   spans: ObservedSpan[],
@@ -394,6 +418,39 @@ export function auditPeakThroughput(
     }
     return null;
   };
+  // --- The method a call asked for: call > jsRpcSession > jsRpcCall --------
+  const rpcBelow = new Map<string, ObservedSpan[]>();
+  for (const s of spans) {
+    if (!s.parentId || (s.name !== "jsRpcSession" && s.name !== "jsRpcCall")) continue;
+    const list = rpcBelow.get(s.parentId);
+    if (list) list.push(s);
+    else rpcBelow.set(s.parentId, [s]);
+  }
+  const methodOf = (call: ObservedSpan): string => {
+    for (const session of rpcBelow.get(call.spanId) ?? []) {
+      if (session.name !== "jsRpcSession") continue;
+      for (const asked of rpcBelow.get(session.spanId) ?? []) {
+        const method = asked.name === "jsRpcCall" ? attrStr(asked, "jsrpc.method") : "";
+        if (method) return method;
+      }
+    }
+    return "";
+  };
+  const lone = new Set(options.loneObjects ?? []);
+  /** Every object each method has been seen answered by, from the calls that are named. */
+  const answeredBy = new Map<string, Set<string>>();
+  if (lone.size > 0) {
+    for (const call of spans) {
+      if (!isCall(call)) continue;
+      const to = attrStr(call, "objectId");
+      const method = to ? methodOf(call) : "";
+      if (!method) continue;
+      const set = answeredBy.get(method);
+      if (set) set.add(to);
+      else answeredBy.set(method, new Set([to]));
+    }
+  }
+
   /** Every object each object has been seen calling by name. */
   const callees = new Map<string, Set<string>>();
   const target = new Map<string, string | null>();
@@ -401,6 +458,13 @@ export function auditPeakThroughput(
     const known = target.get(call.spanId);
     if (known !== undefined) return known;
     let found: string | null = attrStr(call, "objectId") || null;
+    if (!found && lone.size > 0) {
+      const answerers = answeredBy.get(methodOf(call));
+      if (answerers?.size === 1) {
+        const [only] = answerers;
+        if (lone.has(only)) found = only;
+      }
+    }
     if (!found && depth < 16) {
       const above = callAbove(call);
       const caller = above ? targetOf(above, depth + 1) : null;
@@ -537,7 +601,7 @@ export function auditPeakThroughput(
     }
     if (unattributed && unattributed.atLeast > unattributed.limit.perSecond) {
       caveats.push(
-        `About ${formatRate(unattributed.atPeak)} calls a second into Durable Objects at the peak could not be traced to an object (made from alarms, or from objects that call more than one other). If most go to one object it is over its limit; nothing here shows whether they do.`,
+        `About ${formatRate(unattributed.atPeak)} calls a second into Durable Objects at the peak could not be traced to an object (the runtime did not name where they went, and neither what they called nor who made them settles it). If most go to one object it is over its limit; nothing here shows whether they do.`,
       );
     }
     return {
@@ -578,6 +642,25 @@ function describeRate(rate: InstanceRate): string {
 }
 
 export const PEAK_CHECK_ID = "peak-throughput";
+
+/**
+ * What to say beside a pass that does not cover everything: for each stated
+ * peak, calls into Durable Objects that could not be placed and that would
+ * put an object over its limit if they all went to one. The check does not
+ * fail on them, because spread over many objects they are no fault; a result
+ * that carries one of these has not shown the design can take the peak.
+ */
+export function peakUnplaced(audit: PeakAudit, stated: PeakSpec[]): string[] {
+  const out: string[] = [];
+  for (const peak of stated) {
+    const u = audit.peaks.find((p) => p.peakId === peak.id)?.unattributed;
+    if (!u || u.atLeast <= u.limit.perSecond) continue;
+    out.push(
+      `The peak check did not place about ${formatRate(u.atPeak)} calls a second into Durable Objects at the peak (${peak.label}), no fewer than ${formatRate(u.atLeast)}: the runtime's record does not say which object they went to. One object's limit is ${u.limit.perSecond.toLocaleString("en-US")} a second, so a pass here does not show that no object is over it.`,
+    );
+  }
+  return out;
+}
 
 /**
  * The audit as a check, for a task that states peaks. A requirement: an app

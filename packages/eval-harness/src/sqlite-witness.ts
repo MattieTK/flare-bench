@@ -120,3 +120,45 @@ export async function readSqliteChanges(apiBase: string, options: SqliteWitnessO
     return null;
   }
 }
+
+/** The smallest page the explorer's route accepts (miniflare 5.20261203.0: `limit` must be 10 to 10,000). */
+const SMALLEST_PAGE = 10;
+
+/**
+ * The Durable Objects that are the only one of their class: for each class
+ * the app declares, the runtime is asked for its first few objects, and a
+ * class that has exactly one is listed by that object's id.
+ *
+ * This is what lets the peak audit place a call the runtime recorded without
+ * saying where it went (see `auditPeakThroughput` in core). The runtime
+ * lists the objects that have a file in storage, so a class whose objects
+ * keep nothing is never here. It also asks each object it lists for its
+ * name, which starts one that was not running; ten per class is the fewest
+ * the route will list. Returns an empty list when the explorer cannot be
+ * asked.
+ */
+export async function readLoneObjects(apiBase: string, options: { fetch?: typeof fetch } = {}): Promise<string[]> {
+  const doFetch = options.fetch ?? fetch;
+  const call = async <T>(path: string): Promise<Envelope<T>> => {
+    const res = await doFetch(`${apiBase}${path}`, {
+      headers: { "content-type": "application/json" },
+      signal: AbortSignal.timeout(15_000),
+    });
+    const parsed = (await res.json().catch(() => null)) as Envelope<T> | null;
+    if (!res.ok || !parsed || parsed.success === false) throw new Error(`Local explorer ${path} failed (${res.status})`);
+    return parsed;
+  };
+  try {
+    const lone: string[] = [];
+    for (const ns of (await call<Namespace[]>("/workers/durable_objects/namespaces")).result ?? []) {
+      const page = await call<Array<{ id: string }>>(
+        `/workers/durable_objects/namespaces/${encodeURIComponent(ns.id)}/objects?limit=${SMALLEST_PAGE}`,
+      );
+      const objects = page.result ?? [];
+      if (objects.length === 1 && !page.result_info?.cursor) lone.push(objects[0].id);
+    }
+    return lone;
+  } catch {
+    return [];
+  }
+}

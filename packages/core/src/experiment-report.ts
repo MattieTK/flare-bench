@@ -801,6 +801,20 @@ export function renderExperimentReport(
       );
     }
   }
+  // What the meter said it could not vouch for. A pass beside one of these is a pass with that left open.
+  const warned = scoredCells(results).filter((r) => (r.result.usage?.warnings ?? []).length > 0);
+  if (warned.length > 0) {
+    lines.push(
+      "",
+      "### What the measurements leave open",
+      "",
+      `${warned.length} of ${scoredCells(results).length} cells were measured with a warning. Each is counted above as graded; the warning says what its figures or its passes do not cover.`,
+      "",
+    );
+    for (const r of [...warned].sort((a, b) => a.cell.id.localeCompare(b.cell.id))) {
+      for (const w of r.result.usage!.warnings) lines.push(`- \`${r.cell.id}\` (${r.result.status}): ${w.replace(/\s+/g, " ").trim()}`);
+    }
+  }
   const invalid = results.filter((r) => r.valid === false);
   if (invalid.length > 0) {
     lines.push(
