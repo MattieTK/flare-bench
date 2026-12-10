@@ -213,6 +213,10 @@ describe("tableRowsAtMost", () => {
     }
     expect(tableRowsAtMost(span({ name: "alarm", kind: "scheduled" }))).toBe(1);
     expect(tableRowsAtMost(span({ name: "durable_object_storage_get", kind: "do" }))).toBe(0);
+    // The key-value interface that returns no promise writes the same rows.
+    expect(tableRowsAtMost(span({ name: "durable_object_storage_kv_put", kind: "do" }))).toBe(1);
+    expect(tableRowsAtMost(span({ name: "durable_object_storage_kv_delete", kind: "do" }))).toBe(1);
+    expect(tableRowsAtMost(span({ name: "durable_object_storage_kv_get", kind: "do" }))).toBe(0);
     expect(tableRowsAtMost(span({ name: "GET", kind: "http" }))).toBe(0);
   });
 

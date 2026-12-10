@@ -18,7 +18,7 @@ import {
   type PhaseMeasurement,
   type UsageCounters,
 } from "./usage.ts";
-import type { CeilingReport } from "./span-ceiling.ts";
+import { storageOp, type CeilingReport } from "./span-ceiling.ts";
 import type { LimitAudit } from "./platform-limits.ts";
 import type { PeakAudit } from "./peak-throughput.ts";
 
@@ -298,7 +298,7 @@ export function usageFromSpans(
 
     // ---- Durable Object storage ---------------------------------------
     if (name.startsWith("durable_object_storage_")) {
-      const op = name.slice("durable_object_storage_".length);
+      const op = storageOp(name);
       if (op === "exec") {
         const sql = attrStr(span, "db.query.text");
         if (RUNTIME_INTERNAL_SQL.test(sql) || insideWorkflowEngine(span)) continue;

@@ -10,6 +10,7 @@ import {
   measureBackground,
   recoverDroppedWrites,
   splitScheduled,
+  storageOp,
   STEADY_PHASE_ID,
   usageFromSpans,
   withoutIntrospection,
@@ -279,7 +280,7 @@ export async function collectUsage(
   // or key-value puts, whose spans do not say how many keys they wrote.
   const needsWitness =
     findCeilingInvocations(recorded).length > 0 ||
-    recorded.some((s) => s.name === "durable_object_storage_put" || s.name === "durable_object_storage_delete");
+    recorded.some((s) => storageOp(s.name) === "put" || storageOp(s.name) === "delete");
   const sqlite = needsWitness ? await readSqliteChanges(explorer.apiBase) : null;
   const { spans, report: ceiling } = recoverDroppedWrites(recorded, sqlite);
   warnings.push(...ceiling.warnings);

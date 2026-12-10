@@ -115,6 +115,23 @@ const attrNum = (s: ObservedSpan, key: string): number => {
 const isStorageSpan = (s: ObservedSpan) => s.name.startsWith("durable_object_storage_");
 
 /**
+ * The storage operation a span records (`exec`, `get`, `put`, `setAlarm`…),
+ * or null for a span that is not one.
+ *
+ * An object with SQLite storage has two key-value interfaces over the same
+ * hidden table: `ctx.storage.get/put/delete/list`, which return promises,
+ * and `ctx.storage.kv.get/put/delete/list`, which do not. The runtime names
+ * the second kind's spans `durable_object_storage_kv_get` and so on
+ * (workerd 1.20261203.1: `kv_get` and `kv_put` seen). Both are billed as
+ * rows read and written, so both come out of here as the same operation.
+ */
+export function storageOp(name: string): string | null {
+  if (!name.startsWith("durable_object_storage_")) return null;
+  const op = name.slice("durable_object_storage_".length);
+  return op.startsWith("kv_") ? op.slice(3) : op;
+}
+
+/**
  * The invocation each Durable Object storage span ran in: the nearest
  * Durable Object request above it, or the root of its trace (an alarm).
  */
@@ -218,7 +235,7 @@ const INSERT_TARGET = /^(?:INSERT(?:\s+OR\s+\w+)?|REPLACE)\s+INTO\s+(?:\w+\.)?["
 export function tableRowsAtMost(span: ObservedSpan, indexes: Record<string, number> = {}): number {
   if (span.name === "alarm") return 1; // firing clears the stored alarm time
   if (!isStorageSpan(span)) return 0;
-  const op = span.name.slice("durable_object_storage_".length);
+  const op = storageOp(span.name);
   if (op === "put" || op === "delete" || op === "setAlarm" || op === "deleteAlarm") return 1;
   if (op !== "exec") return 0;
 
@@ -270,7 +287,7 @@ export function recoverDroppedWrites(
       report.recordedRowsAtMost = recorded;
       const unexplained = sqlite.rowChanges - recorded;
       if (unexplained >= Math.max(50, recorded * 0.05)) {
-        const puts = spans.filter((s) => s.name === "durable_object_storage_put" || s.name === "durable_object_storage_delete").length;
+        const puts = spans.filter((s) => storageOp(s.name) === "put" || storageOp(s.name) === "delete").length;
         report.warnings.push(
           `SQLite changed ${sqlite.rowChanges} rows in the app's Durable Objects and the spans account for at most ${recorded}. No invocation reached the size at which the runtime drops spans${puts > 0 ? `; ${puts} storage.put or storage.delete calls are counted as one row each, and a call with several keys writes several` : ""}. Row writes may be under-counted by ${unexplained}.`,
         );

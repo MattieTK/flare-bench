@@ -166,6 +166,25 @@ describe("usageFromSpans", () => {
     expect(counters.doRowsWritten).toBe(3);
   });
 
+  it("prices the key-value interface that returns no promise the same as the one that does", () => {
+    // `ctx.storage.kv.get(...)`: recorded under names of its own.
+    const { counters, unmapped } = usageFromSpans([
+      span("do", "durable_object_storage_kv_get"),
+      span("do", "durable_object_storage_kv_get"),
+      span("do", "durable_object_storage_kv_list"),
+      span("do", "durable_object_storage_kv_put"),
+      span("do", "durable_object_storage_kv_delete"),
+    ]);
+    expect(counters.doRowsRead).toBe(3);
+    expect(counters.doRowsWritten).toBe(2);
+    expect(unmapped).toEqual({});
+  });
+
+  it("still reports a storage operation it has no price for", () => {
+    const { unmapped } = usageFromSpans([span("do", "durable_object_storage_kv_frobnicate")]);
+    expect(unmapped).toEqual({ durable_object_storage_kv_frobnicate: 1 });
+  });
+
   it("maps KV, R2 and Queue operations to their billing classes", () => {
     const kv = (name: string, keys = 1) =>
       span("kv", name, { attrs: { "cloudflare.kv.query.keys.count": keys } });
