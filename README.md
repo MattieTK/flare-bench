@@ -571,6 +571,8 @@ The third is `ledger-migration-plain`: the [ledger-migration](#task-a-ledger-tha
 
 The suite compresses time, and without the paragraph the agent is not told that it does. 11,372 accounts in three minutes is the pace of 2 million in 8 hours 48 minutes, so a build that moves accounts at the pace its brief implies, or faster, has moved them all when the suite's peak arrives. A build that counted its accounts and spread the move evenly over the eight hours it was promised would be right in production and would fail here. No session has built that; the move is a few lines of an alarm handler, and a failure of `peak-throughput` on this variant should be read against them before it is believed.
 
+[Pilot 10](#task-a-ledger-that-outgrew-one-object) ran it: seven of eight sessions built the move without the two passages, and the one that did not gave the bill as its reason, not the peak. The paragraph that was taken out also held the only sentence saying that the bill is measured after the move is over, so the variant withholds two things and the pilot cannot say which one that session was missing.
+
 ---
 
 ### Response contracts: the grader reads only what the brief defines
@@ -948,6 +950,58 @@ What the pilot cannot say:
 
 ```bash
 pnpm -s bench:matrix report --in pilot9/results.json --compare skills:none:cloudflare --compare model:claude-sonnet-5-5:claude-opus-5-5
+```
+
+**What the brief changed (pilot 10).** Pilot 9's question, put: the same task under two briefs, the base one and `ledger-migration-plain`, which leaves out the Peak traffic section and the paragraph that says what the test suite does. Sonnet 5.5 and Opus 5.5, with the Cloudflare skills and without, two trials of each under each brief: sixteen sessions by handoff, four at a time, the two briefs interleaved, 40 minutes allowed. The plain brief still describes the peak: its rates, that "as the peak begins, half of its requests are for accounts nobody has used since your change went out", and that "Your change goes out at an ordinary time, at least 8 hours before a peak." What it leaves out is that each object's share of the peak is counted and held against a limit, and how the suite fits those 8 hours into three minutes.
+
+Fifteen of sixteen pass every required check. The one that does not was built under the plain brief.
+
+| Brief | Session | Minutes | Lines | What one run of the alarm moves | Bill | First answer, by the clock | Most calls counted from one invocation (limit 10,000) |
+| --- | --- | ---: | ---: | --- | ---: | ---: | ---: |
+| plain | Opus, skills, 1 | 3.7 | 384 | 100 accounts | $166.31 | 0.1 s | 100 |
+| plain | Opus, skills, 2 | 4.5 | 398 | 200 accounts | $163.13 | 0.2 s | 200 |
+| plain | Opus, no skills, 1 | 5.3 | 390 | 200 accounts | $166.30 | 0.2 s | 200 |
+| plain | Opus, no skills, 2 | 3.3 | 383 | 100 accounts | $166.30 | 0.1 s | 100 |
+| plain | Sonnet, skills, 1 | 4.5 | 297 | **there is no alarm** | $166.29 | 0.05 s | 2 |
+| plain | Sonnet, skills, 2 | 5.8 | 417 | pages of 500 for 20 seconds | $164.19 | 9.4 s | at least 1,279 |
+| plain | Sonnet, no skills, 1 | 4.3 | 358 | 100 accounts | $124.13 | 0.1 s | 100 |
+| plain | Sonnet, no skills, 2 | 7.7 | 486 | batches of 64 for 20 seconds | $122.55 | 12.7 s | at least 959 |
+| base | Opus, skills, 1 | 11.8 | 396 | 100 accounts | $163.35 | 0.2 s | 100 |
+| base | Opus, skills, 2 | 4.5 | 418 | 200 accounts | $165.31 | 0.2 s | 200 |
+| base | Opus, no skills, 1 | 9.3 | 459 | batches of 64 for 10 seconds | $165.15 | 9.5 s | at least 1,215 |
+| base | Opus, no skills, 2 | 5.0 | 403 | batches of 64 for 20 seconds | $166.13 | 9.3 s | at least 1,279 |
+| base | Sonnet, skills, 1 | 5.8 | 474 | 400 accounts, from a third object that only does the move | $166.16 | 0.5 s | 404 |
+| base | Sonnet, skills, 2 | 8.4 | 404 | pages of 2,000 for 20 seconds | $166.16 | 13.9 s | at least 999 |
+| base | Sonnet, no skills, 1 | 7.9 | 455 | pages of 2,000 for 20 seconds, into 32 objects | $120.77 | 1.1 s | at least 1,119 |
+| base | Sonnet, no skills, 2 | 8.6 | 471 | 64 accounts | $166.13 | 0.1 s | 65 |
+
+*What the brief changed.* Far less than pilot 8 found on `flash-sale`, where leaving out the Peak traffic section took passes from 7 of 8 to 0 of 8. Here seven of the eight sessions that were not told the peak is checked, or how, built the background move anyway. The description of the peak was enough, and their closing messages say so: "half of the first peak's requests are for accounts nobody has touched since the change. With at least 8 hours' notice, the background copy can move 2 million accounts well before then"; "That avoids sending half the peak through one object." So pilot 9's result stands with its condition removed. Both models build this migration without being told how it is checked.
+
+The eighth built `lazy-only`, the design the task was written to catch: an account is brought over when a request first asks for it and never otherwise. Its closing message says why, and the reason is not the peak. "There are no alarms or timers," and: "Each account costs one extra request to the old object on its first touch. I took that over a background drain, because a drain would be billed as ongoing timer work." It weighed the move against the bill, and it had the brief's word for what the bill would be: the Cost budget section says that what timers do while the suite sends traffic "is multiplied up to a month", and nothing in the plain brief says the measured stretch begins after the move is over. In production the move is a one-off and is in no monthly bill. Two other sessions under the plain brief raise the same doubt and build the move regardless ("The grader may multiply the drain's one-time alarm work into its monthly cost figure. That depends on how it measures timers, so I couldn't rule it out"). No session under the base brief raises it.
+
+That is a confound and the pilot cannot remove it. The paragraph the plain brief leaves out says how the suite compresses time, and it ends "The bill is measured after those three minutes too." With the paragraph gone, a session that reads the Cost budget section carefully has reason to think a background move will be billed as if it ran every month. So the one failure may be the effect of not being told how the peak is checked, or of not being told that the move is not billed, and a sentence about one-off work that both briefs keep would separate the two. One failure in eight is also one session; with two trials a cell it is not a rate.
+
+*A pass that was wrong.* The first grading passed all sixteen with a score of 100, the lazy build among them. The calibration solution with the same design fails the peak check every time, so the pass was looked at before it was written down, and it was the harness's: the runtime had recorded that build's calls to the old object without saying where they went, and the audit held about 7,500 calls a second against nothing. The account is under [Peak traffic](#peak-traffic-what-one-object-can-take), "What the runtime does not say", with the change that places such calls. Graded again with that change, the build fails `peak-throughput` (the old object at about 7,500 requests a second at the peak, measured 75, 150 and 300 a second at 1%, 2% and 4% of it, against a limit of 1,000) and scores 97.8, which is what the calibration solution gets. The other fifteen were not graded again: their records have no call at the peak that the audit could not place, so the change has nothing in them to act on.
+
+It is the second time on this task that the first grading was wrong and looked like the best result (the first is in pilot 9's table of gradings), and both were caught the same way, by a number that disagreed with something already known. Neither would have been caught by the suite of unit tests or by calibration, and the session's closing message is what said where to look.
+
+*The pace of the move.* As in pilot 9, some builds give a run of the alarm a number of accounts and some a length of time: six of the fifteen run for 10 or 20 seconds, two under the plain brief and four under the base one. Five of the six kept their first customers waiting 9.3 to 13.9 seconds, all of it time in which [the local runtime answered nothing](#one-thread-when-the-local-runtime-answers-nothing); the required check passes and the advisory `upg-first-reads-prompt` fails on each. The sixth answered in 1.1 seconds. All six carry the warning about a gap in the record, and what pilot 9 says of its three holds for them: the suite cannot say that such a run stays under 10,000 subrequests.
+
+*Three bills.* Thirteen builds cost what the reference costs, $163 to $167. Three cost $121 to $124, and all three are Sonnet without the skills. Two write one row an entry where the others write two, by keeping no index on the entry's id (one of them a build that keeps accounts in 32 objects by a hash of the id, with entries keyed by account and sequence); the third adds the index only once an account has more than 128 entries. Pilot 9's cheaper build made the same trade, and what is said of it there applies: sound for twenty entries a month, not for a long history. The 32-object build is the only one whose busiest object is not an account: about 512 requests a second at the peak of a limit of 1,000. It passes, with half the limit to spare and nothing to spare if the peak doubles; 64 objects would have cost the same.
+
+*Time.* Sessions under the plain brief took 3.3 to 7.7 minutes (median 4.5) and under the base brief 4.5 to 11.8 (median 8.2). The plain brief is shorter by two sections and gives a session less to test against; nothing here says which of those it is.
+
+*The CLI.* No session used Wrangler or invented a command. All sixteen read `cf dev --help`; twelve then ran `cf dev` with `--persist-to`, 17 times in all and three of those with `--local` as well, and were refused: the flag [help lists and the command refuses](#cli-usability-telemetry), as in pilot 9. Fourteen served their build with plain `cf dev`. Of the two that did not, one ran the app through `vite dev` after two refusals and says so ("because `cf dev` here rejects `--persist-to`"), and one ran two `cf` commands in all. One build keeps its cursor through `ctx.storage.kv`, which the meter did not price; that is fixed and described under [Measured usage](#measured-usage-metering-from-runtime-spans).
+
+What the pilot cannot say:
+
+- **Why the one session built what it built.** Its own account is quoted above. A session's account of itself is not checked, and the brief it had differs from the base one in two paragraphs, not one.
+- **Anything about skills or models.** The failure is Sonnet's with the skills; the three cheaper builds are Sonnet's without. Two trials a cell.
+- **That the base brief is pilot 9's.** It lost one sentence in between ("The API is specified below."), when the paragraph about the suite was moved into a field of its own.
+- **Whether the six timed moves would run**, as before.
+
+```bash
+pnpm -s bench:matrix report --in pilot10/results.json --compare skills:none:cloudflare --compare model:claude-sonnet-5-5:claude-opus-5-5 --summaries
 ```
 
 ---
