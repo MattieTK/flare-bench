@@ -25,8 +25,9 @@ let resolvedCfBin;
 
 if (values["cf-version"] || values["refresh-cf"]) {
   const pkgSpec = values["cf-version"] ? `cf@${values["cf-version"]}` : "cf@latest";
-  const cfPrefix = "/tmp/flare-bench-cf-cli";
-  rmSync(cfPrefix, { recursive: true, force: true });
+  const cfRoot = "/tmp/flare-bench-cf-cli";
+  const cfPrefix = join(cfRoot, "dlx-cf");
+  rmSync(cfRoot, { recursive: true, force: true });
   mkdirSync(cfPrefix, { recursive: true });
 
   const installArgs = [
@@ -38,9 +39,9 @@ if (values["cf-version"] || values["refresh-cf"]) {
     "--no-fund",
     pkgSpec,
   ];
-  let inst = spawnSync("npm", installArgs, { encoding: "utf8" });
+  let inst = spawnSync("npm", installArgs, { cwd: cfPrefix, encoding: "utf8" });
   if (inst.status !== 0) {
-    inst = spawnSync("npm", installArgs, { encoding: "utf8" });
+    inst = spawnSync("npm", installArgs, { cwd: cfPrefix, encoding: "utf8" });
   }
 
   const binDir = join(cfPrefix, "node_modules", ".bin");
@@ -50,8 +51,15 @@ if (values["cf-version"] || values["refresh-cf"]) {
   let installedVer = "unknown";
   if (inst.status === 0 && existsSync(resolvedCfBin)) {
     const verProc = spawnSync(resolvedCfBin, ["--version"], {
+      cwd: cfPrefix,
       encoding: "utf8",
-      env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0" },
+      env: {
+        ...process.env,
+        CI: "true",
+        NO_COLOR: "1",
+        FORCE_COLOR: "0",
+        CF_DELEGATION: "1",
+      },
       timeout: 15_000,
     });
     const verText = `${verProc.stdout ?? ""}\n${verProc.stderr ?? ""}`;
@@ -77,6 +85,8 @@ if (values["cf-version"] || values["refresh-cf"]) {
     });
     throw new Error(detail);
   }
+
+  process.env.CF_DELEGATION = "1";
 
   emitEvent({
     runId,
