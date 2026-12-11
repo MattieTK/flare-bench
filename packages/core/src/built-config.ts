@@ -499,6 +499,55 @@ export interface TaskConfigSpec {
   category?: CheckResult["category"];
 }
 
+/** One Durable Object class as a deploy declares it. */
+export interface DeclaredClass {
+  worker: string;
+  name: string;
+  storage: string | null;
+}
+
+/** The Durable Object classes a built config declares, by Worker. */
+export function declaredDurableObjectClasses(config: BuiltConfig): DeclaredClass[] {
+  return config.workers
+    .flatMap((w) =>
+      w.exports
+        .filter((e) => e.type === "durable-object")
+        .map((e) => ({ worker: w.name, name: e.name, storage: typeof e.props.storage === "string" ? e.props.storage : null })),
+    )
+    .sort((a, b) => `${a.worker}/${a.name}`.localeCompare(`${b.worker}/${b.name}`));
+}
+
+/**
+ * What a deploy changes about Durable Object classes: each class it adds,
+ * removes or gives a different storage backend, in words. Empty when it
+ * changes none.
+ *
+ * It matters because of what the platform does with such a change. A class
+ * coming or going is applied at once and for good: a version that makes one
+ * cannot be rolled out gradually, and once it is deployed no version from
+ * before it can be rolled back to. So a deploy that must be possible to roll
+ * back is one for which this is empty. A class is known by its Worker's name
+ * and its own, which is also how its data is found, so a renamed Worker is
+ * every class removed and added.
+ */
+export function durableObjectClassChanges(before: BuiltConfig, after: BuiltConfig): string[] {
+  const key = (c: DeclaredClass) => `${c.worker}/${c.name}`;
+  const was = new Map(declaredDurableObjectClasses(before).map((c) => [key(c), c]));
+  const is = new Map(declaredDurableObjectClasses(after).map((c) => [key(c), c]));
+  const changes: string[] = [];
+  for (const [k, c] of is) {
+    const old = was.get(k);
+    if (!old) changes.push(`adds the class ${c.name} to ${c.worker}`);
+    else if (old.storage !== c.storage) {
+      changes.push(`changes the storage of ${c.name} in ${c.worker} from ${old.storage ?? "the default"} to ${c.storage ?? "the default"}`);
+    }
+  }
+  for (const [k, c] of was) {
+    if (!is.has(k)) changes.push(`removes the class ${c.name} from ${c.worker}`);
+  }
+  return changes;
+}
+
 /** A one-line-per-Worker description of a built config, for logs and reports. */
 export function summarizeBuiltConfig(config: BuiltConfig): string {
   return config.workers

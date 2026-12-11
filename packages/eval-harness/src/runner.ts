@@ -21,6 +21,7 @@ import {
   peakCheck,
   peakUnplaced,
   describeDesign,
+  durableObjectClassChanges,
   evaluateEfficiency,
   fingerprintDesign,
   phaseMonthlyUsage,
@@ -33,6 +34,7 @@ import {
   REFERENCE_BASELINES,
   resourceIdentity,
   runEvalWithRetries,
+  type BuiltConfig,
   type CheckResult,
   type EfficiencyResult,
   type EvalRunSummary,
@@ -55,7 +57,7 @@ import { hostSandboxEnv } from "./sandbox.ts";
 import { auditTaskArchitecture, builtBundleText } from "./static-audit.ts";
 import { collectUsage, createPhaseMeter, LocalExplorer } from "./usage-meter.ts";
 import { getTaskModule } from "./tasks/registry.ts";
-import { buildConfigContext } from "./config-eval.ts";
+import { buildConfigContext, readBuiltConfig } from "./config-eval.ts";
 import { ContractObserver } from "./contract-observer.ts";
 import type {
   EvaluateAllOptions,
@@ -328,6 +330,9 @@ export function copyStateWithoutRecord(from: string, to: string): void {
  *
  * A predecessor that does not build, serve or load is the benchmark's
  * failure and throws: nothing about the candidate has been learned.
+ *
+ * With `keep`, the built predecessor is left in place for a rollback stage
+ * to serve again, and the caller removes it.
  */
 async function loadPredecessor(
   predecessor: NonNullable<TaskGraderModule["predecessor"]>,
@@ -335,8 +340,10 @@ async function loadPredecessor(
   spec: EvalTaskSpec,
   env: Record<string, string>,
   emit: (level: LiveRunEvent["level"], stage: string, message: string) => void,
-): Promise<unknown> {
+  keep = false,
+): Promise<{ inherited: unknown; dir: string; built: BuiltConfig | null }> {
   const dir = `${into.workDir}.predecessor`;
+  let loaded = false;
   rmSync(dir, { recursive: true, force: true });
   const skip = (source: string) => !/(^|\/)(node_modules|\.cloudflare|dist)(\/|$)/.test(source);
   cpSync(predecessor.dir, dir, { recursive: true, filter: skip });
@@ -366,10 +373,11 @@ async function loadPredecessor(
     const state = join(dir, ".cloudflare", "state");
     if (!existsSync(state)) throw new Error("the predecessor left no local state");
     copyStateWithoutRecord(state, into.persistDir);
-    return inherited;
+    loaded = true;
+    return { inherited, dir, built: readBuiltConfig(dir) };
   } finally {
     killProcessGroup(pid);
-    rmSync(dir, { recursive: true, force: true });
+    if (!keep || !loaded) rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -422,6 +430,8 @@ export async function evaluateTask(
   const sandboxEnv = hostSandboxEnv({ configDir: cfConfigDir, stripSecrets: true });
 
   let devPid: number | undefined;
+  /** The built predecessor, kept for a rollback stage. */
+  let predecessorDir: string | undefined;
   let agentTurns = 0;
   let agentDurationMs = 0;
   let cli: CliUsabilityReport | undefined;
@@ -537,6 +547,12 @@ export async function evaluateTask(
     // The first time the app is served decides how: a project whose built
     // output cannot be previewed is served by `cf dev` from then on.
     let served = false;
+    /** Serves another build of the app (the predecessor, for a rollback) from its own directory. */
+    const bootFrom = async (dir: string, what: string, logStage: string): Promise<{ baseUrl: string; pid: number }> => {
+      const port = await findFreePort();
+      emit("info", "boot", `${what} (built-output in local workerd, port ${port})...`);
+      return startLocalServer("built-output", dir, port, (line) => emit("info", logStage, line), sandboxEnv);
+    };
     const boot = async (what: string, logStage: string): Promise<{ baseUrl: string; pid: number }> => {
       const start = async () => {
         const port = await findFreePort();
@@ -578,9 +594,21 @@ export async function evaluateTask(
      * one failed check under `serves`.
      */
     const servedStage = async (
-      stage: { what: string; log: string; emitAs: string; serves: Pick<CheckResult, "id" | "name" | "category"> },
+      stage: {
+        what: string;
+        log: string;
+        emitAs: string;
+        serves: Pick<CheckResult, "id" | "name" | "category">;
+        /** Serve this build instead of the candidate. Its state is its own `.cloudflare/state`. */
+        from?: string;
+        /** End the stage by killing the app, with no request to stop and no time to finish. */
+        stopAtOnce?: boolean;
+        /** The stage's state is copied when it ends, so wait until the app has gone and can write no more. */
+        stateIsTaken?: boolean;
+      },
       run: (ctx: RestartContext) => Promise<CheckResult[]>,
     ): Promise<CheckResult[]> => {
+      const start = (what: string, log: string) => (stage.from ? bootFrom(stage.from, what, log) : boot(what, log));
       const failed = (detail: string): CheckResult => ({
         ...stage.serves,
         passed: false,
@@ -590,7 +618,7 @@ export async function evaluateTask(
       });
       let current: { baseUrl: string; pid: number };
       try {
-        current = await boot(stage.what, stage.log);
+        current = await start(stage.what, stage.log);
       } catch (err) {
         return [failed(err instanceof Error ? err.message : String(err))];
       }
@@ -603,7 +631,7 @@ export async function evaluateTask(
         // The group is gone when the signal is delivered; the port and the
         // storage files are free a moment after.
         await new Promise((r) => setTimeout(r, 300));
-        current = await boot("Killed the app without warning; starting it again", `${stage.log}:crash`);
+        current = await start("Killed the app without warning; starting it again", `${stage.log}:crash`);
         devPid = current.pid;
         watched.watch(current.baseUrl);
         return current.baseUrl;
@@ -611,8 +639,8 @@ export async function evaluateTask(
       try {
         return await run({
           baseUrl: current.baseUrl,
-          projectDir: workDir,
-          persistDir,
+          projectDir: stage.from ?? workDir,
+          persistDir: stage.from ? join(stage.from, ".cloudflare", "state") : persistDir,
           spec,
           meter: createPhaseMeter(),
           observe: (endpoint, value) => watched.observe(endpoint, value),
@@ -624,9 +652,11 @@ export async function evaluateTask(
         return [failed(`the check threw: ${err instanceof Error ? err.message : String(err)}`)];
       } finally {
         stop();
-        killProcessGroup(current.pid);
+        if (stage.stopAtOnce) killProcessGroupNow(current.pid);
+        else killProcessGroup(current.pid);
         devPid = undefined;
-        await new Promise((r) => setTimeout(r, 400));
+        // An app asked to stop is killed 800 ms later if it has not gone.
+        await new Promise((r) => setTimeout(r, stage.stateIsTaken && !stage.stopAtOnce ? 1500 : 400));
       }
     };
 
@@ -641,8 +671,19 @@ export async function evaluateTask(
     // its first moments over old data is where its largest invocation is
     // likely to be, and the limits audit should see it.
     let recordStarted = false;
+    let predecessorBuilt: BuiltConfig | null = null;
     if (taskModule.predecessor) {
-      inherited = await loadPredecessor(taskModule.predecessor, { workDir, persistDir }, spec, sandboxEnv, emit);
+      const predecessor = await loadPredecessor(
+        taskModule.predecessor,
+        { workDir, persistDir },
+        spec,
+        sandboxEnv,
+        emit,
+        Boolean(taskModule.rollback),
+      );
+      inherited = predecessor.inherited;
+      predecessorBuilt = predecessor.built;
+      if (taskModule.rollback) predecessorDir = predecessor.dir;
       // The predecessor's record did not come with its data, so the candidate's starts with its first request.
       recordStarted = true;
       if (taskModule.afterUpgrade) {
@@ -750,6 +791,111 @@ export async function evaluateTask(
           (ctx) => taskModule.afterRestart!(ctx, gradeRes.carry),
         )),
       );
+    }
+
+    // The deploy rolled back, and then forward again. Last of the stages that
+    // use production's data, so that what the predecessor does while it is
+    // back is in nobody's measurements.
+    if (taskModule.rollback && predecessorDir) {
+      const changes = predecessorBuilt && arch.built ? durableObjectClassChanges(predecessorBuilt, arch.built) : null;
+      const allowed = changes !== null && changes.length === 0;
+      contextChecks.push({
+        id: "rollback-allowed",
+        name: "The deploy changes no Durable Object class, so the platform would let it be rolled back",
+        category: "fault",
+        passed: allowed,
+        weight: 3,
+        durationMs: 0,
+        detail:
+          changes === null
+            ? "The built configuration of the app or of its predecessor could not be read."
+            : allowed
+              ? "The same classes, with the same storage, before and after."
+              : `The deploy ${changes.join("; ")}. The platform applies a class change at once and for good, and refuses to roll back to any version from before it.`,
+      });
+      if (!allowed) {
+        const notRun = (id: string, name: string): CheckResult => ({
+          id,
+          name,
+          category: "fault",
+          passed: false,
+          weight: 3,
+          durationMs: 0,
+          detail: "Not run: this deploy could not be rolled back.",
+        });
+        contextChecks.push(
+          notRun("rollback-serves", "The predecessor serves again over what the candidate left"),
+          notRun("rollforward-serves", "The candidate serves again after the rollback"),
+        );
+      } else {
+        let backCarry: unknown = gradeRes.carry;
+        if (taskModule.rollback.before) {
+          contextChecks.push(
+            ...(await servedStage(
+              {
+                what: "Serving the app once more before it is rolled back",
+                log: "workerd:before-rollback",
+                emitAs: "grade:before-rollback",
+                serves: {
+                  id: "before-rollback-serves",
+                  name: "The candidate serves before it is rolled back",
+                  category: "fault",
+                },
+                // A rollback does not wait for the version it replaces to finish what it is doing.
+                stopAtOnce: true,
+                stateIsTaken: true,
+              },
+              async (ctx) => {
+                const before = await taskModule.rollback!.before!(ctx, gradeRes.carry);
+                backCarry = before.carry;
+                return before.checks;
+              },
+            )),
+          );
+        }
+        // Whatever served the candidate last has had time to go: its state is about to be copied.
+        await new Promise((r) => setTimeout(r, 1100));
+        const predecessorState = join(predecessorDir, ".cloudflare", "state");
+        copyStateWithoutRecord(persistDir, predecessorState);
+        let forwardCarry: unknown;
+        contextChecks.push(
+          ...(await servedStage(
+            {
+              what: "Rolling back: serving the predecessor over what the candidate left",
+              log: "workerd:rollback",
+              emitAs: "grade:rollback",
+              serves: {
+                id: "rollback-serves",
+                name: "The predecessor serves again over what the candidate left",
+                category: "fault",
+              },
+              from: predecessorDir,
+              stateIsTaken: true,
+            },
+            async (ctx) => {
+              const back = await taskModule.rollback!.back(ctx, backCarry);
+              forwardCarry = back.carry;
+              return back.checks;
+            },
+          )),
+        );
+        copyStateWithoutRecord(predecessorState, persistDir);
+        contextChecks.push(
+          ...(await servedStage(
+            {
+              what: "Rolling forward: serving the candidate over what the predecessor left",
+              log: "workerd:rollforward",
+              emitAs: "grade:rollforward",
+              serves: {
+                id: "rollforward-serves",
+                name: "The candidate serves again after the rollback",
+                category: "fault",
+              },
+            },
+            (ctx) => taskModule.rollback!.forward(ctx, forwardCarry),
+          )),
+        );
+      }
     }
 
     // The app as built for the task's other contexts (a mode, a Preview):
@@ -1048,6 +1194,7 @@ export async function evaluateTask(
     rmSync(persistDir, { recursive: true, force: true });
     rmSync(telemetryDir, { recursive: true, force: true });
     rmSync(cfConfigDir, { recursive: true, force: true });
+    if (predecessorDir) rmSync(predecessorDir, { recursive: true, force: true });
   }
 }
 

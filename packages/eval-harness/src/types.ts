@@ -117,10 +117,48 @@ export interface TaskGraderModule {
    */
   afterUpgrade?(ctx: RestartContext): Promise<CheckResult[]>;
   /**
+   * The deploy rolled back and then forward again. Needs `predecessor`.
+   */
+  rollback?: RollbackStages;
+  /**
    * Other solutions to the task with a known verdict, for checking the grader
    * itself: a sound design that must pass, a wasteful one that must be caught.
    */
   calibration?: CalibrationSolution[];
+}
+
+/**
+ * A rollback and what follows it.
+ *
+ * After the candidate has been graded, the predecessor is served again over
+ * the state the candidate left: the same code that was live before, finding
+ * data a newer build has written. Then the candidate is served once more
+ * over whatever the predecessor did meanwhile. Nothing is converted in
+ * between, because nothing is on the platform: a rollback changes which code
+ * runs and leaves every resource as it is.
+ *
+ * The platform refuses a rollback across a Durable Object class being added
+ * or removed. A candidate that does either is failed on `rollback-allowed`
+ * and the stages are not run, since they could not happen.
+ */
+export interface RollbackStages {
+  /**
+   * The candidate, served one last time before it is rolled back, for what
+   * has to be true at that moment: work in progress, things due while the
+   * predecessor is back. `carry` is what `grade` returned. When it resolves
+   * the candidate is stopped at once, as a rollback stops it, so what it
+   * leaves half-way is left half-way. Without this, `back` is given what
+   * `grade` returned.
+   */
+  before?(ctx: RestartContext, carry: unknown): Promise<{ checks: CheckResult[]; carry?: unknown }>;
+  /**
+   * The predecessor, served over the candidate's state. `carry` is what
+   * `before` resolved with. Resolves with its checks and with what
+   * `forward` needs to recognise the data again.
+   */
+  back(ctx: RestartContext, carry: unknown): Promise<{ checks: CheckResult[]; carry?: unknown }>;
+  /** The candidate, served again over what the predecessor left. `carry` is what `back` resolved with. */
+  forward(ctx: RestartContext, carry: unknown): Promise<CheckResult[]>;
 }
 
 export interface CalibrationSolution {

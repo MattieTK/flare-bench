@@ -550,6 +550,27 @@ What the stage does not do: the old version stops before the new one starts, so 
 
 ---
 
+### Taken back: the rollback stage
+
+A deploy is judged twice: once on whether it works, and once, on the day something looks wrong, on whether it can be undone. The second question is put to the new build and answered by the old one. A rollback runs yesterday's code over today's data, and nothing is converted on the way, because the old code was finished before the new shape existed. Whether it can still read an account is decided entirely by what the new code wrote there.
+
+The upgrade stage cannot see any of this. A candidate that rewrites every row it finds into a better shape passes it, and has made a deploy that cannot be taken back.
+
+So a task with a predecessor can also declare `rollback` ([packages/eval-harness/src/types.ts](packages/eval-harness/src/types.ts)). For such a task the runner keeps the predecessor's built project, and after `afterRestart` it does this ([packages/eval-harness/src/runner.ts](packages/eval-harness/src/runner.ts)):
+
+1. **Asks whether the platform would roll the deploy back at all** (`rollback-allowed`, weight 3). On Cloudflare a deploy that adds or removes a Durable Object class is applied at once and for good, and no version from before it can be rolled back to. The runner compares the classes the two built configurations declare (`durableObjectClassChanges` in [packages/core/src/built-config.ts](packages/core/src/built-config.ts): a class added, a class removed, a class given another storage backend). A candidate that changes any is failed here, and the two stages below are reported as failed and not run: there is no rollback to test.
+2. **Serves the candidate once more**, for the grader's `before`, which leaves whatever it wants in flight. Then the candidate is killed, with no request to stop and no time to finish. A rollback does not wait for the version it replaces.
+3. **Serves the predecessor over the candidate's state** (`back`). The state is copied into the predecessor's project the way the upgrade stage copied it out: everything but the runtime's own record.
+4. **Serves the candidate again over what the predecessor left** (`forward`).
+
+A stage that cannot be served, or whose checks throw, is one failed check of weight 3 (`before-rollback-serves`, `rollback-serves`, `rollforward-serves`), as in the other stages, and each has `ctx.crash()`. What a grader carries from one stage to the next (which accounts, which awards, when it last saw the candidate alive) is returned by each stage and handed to the one after it.
+
+The stage is the last that uses production's data. The bill and `platform-limits` are read before it starts, so nothing the predecessor does while it is back, and nothing the candidate does to catch up afterwards, is in anybody's measurements.
+
+What it does not do. The candidate stops before the predecessor starts, so the two never serve at once; a real rollback moves traffic in seconds and for those seconds both do. `rollback-allowed` is one rule of the platform's, read from configuration: a rollback also leaves every other resource as the new version left it (a D1 schema, a KV key, a queue's messages), and only Durable Object state has been exercised. It is one rollback and one deploy after it. And no task uses the stage yet: until one does, it is covered only by the tests of the class comparison.
+
+---
+
 ### One thread: when the local runtime answers nothing
 
 Locally the Worker and every Durable Object run on one thread. On Cloudflare an object's work occupies that object. Most of the time the difference shows only as speed, and the harness already allows for it in one place: [paced traffic is bounded](#work-on-a-timer-measured-at-the-tasks-own-pace) because the local trace store can hold the thread for seconds. The upgrade stage found a case where it decides a verdict.

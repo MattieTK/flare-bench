@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  declaredDurableObjectClasses,
+  durableObjectClassChanges,
   EVAL_TASKS,
   evaluateConfigAssertions,
   getPath,
@@ -477,6 +479,70 @@ describe("readBuiltConfig", () => {
     mkdirSync(out, { recursive: true });
     writeFileSync(join(out, "config.json"), "{ not json");
     expect(readBuiltConfig(dir)).toBeNull();
+  });
+});
+
+describe("what a deploy changes about Durable Object classes", () => {
+  const withExports = (name: string, exports: Record<string, unknown>) =>
+    built("production", false, { dir: "default", config: { ...ledgerWorker({ name }), exports } });
+  const one = { TenantMeterDO: { type: "durable-object", storage: "sqlite" }, default: { type: "worker" } };
+
+  it("lists the classes a build declares, and not its other exports", () => {
+    expect(declaredDurableObjectClasses(production)).toEqual([
+      { worker: "ledger", name: "TenantMeterDO", storage: "sqlite" },
+    ]);
+    const two = withExports("ledger", { ...one, Admin: { type: "worker" }, Index: { type: "durable-object" } });
+    expect(declaredDurableObjectClasses(two)).toEqual([
+      { worker: "ledger", name: "Index", storage: null },
+      { worker: "ledger", name: "TenantMeterDO", storage: "sqlite" },
+    ]);
+  });
+
+  it("is nothing when the classes are the same, whatever else changed", () => {
+    const after = built("production", false, {
+      dir: "default",
+      config: { ...ledgerWorker({ d1: "22222222-2222-2222-2222-222222222222", drop: ["TIER_KV"] }), compatibilityDate: "2026-11-01" },
+    });
+    expect(durableObjectClassChanges(production, after)).toEqual([]);
+    expect(durableObjectClassChanges(production, production)).toEqual([]);
+  });
+
+  it("names a class that is added", () => {
+    const after = withExports("ledger", { ...one, ScheduleIndex: { type: "durable-object", storage: "sqlite" } });
+    expect(durableObjectClassChanges(production, after)).toEqual(["adds the class ScheduleIndex to ledger"]);
+  });
+
+  it("names a class that is removed, and one whose storage changed", () => {
+    const none = withExports("ledger", { default: { type: "worker" } });
+    expect(durableObjectClassChanges(production, none)).toEqual(["removes the class TenantMeterDO from ledger"]);
+    const legacy = withExports("ledger", { ...one, TenantMeterDO: { type: "durable-object", storage: "legacy-kv" } });
+    expect(durableObjectClassChanges(production, legacy)).toEqual([
+      "changes the storage of TenantMeterDO in ledger from sqlite to legacy-kv",
+    ]);
+  });
+
+  it("counts a renamed class or Worker as one removed and one added", () => {
+    const renamed = withExports("ledger", { Meter: { type: "durable-object", storage: "sqlite" }, default: { type: "worker" } });
+    expect(durableObjectClassChanges(production, renamed)).toEqual([
+      "adds the class Meter to ledger",
+      "removes the class TenantMeterDO from ledger",
+    ]);
+    const moved = withExports("ledger-v2", one);
+    expect(durableObjectClassChanges(production, moved)).toEqual([
+      "adds the class TenantMeterDO to ledger-v2",
+      "removes the class TenantMeterDO from ledger",
+    ]);
+  });
+
+  it("looks at every Worker of the build", () => {
+    const withAux = built(
+      "production",
+      false,
+      { dir: "default", config: ledgerWorker() },
+      { dir: "settler", config: { name: "settler", exports: { Batch: { type: "durable-object", storage: "sqlite" } } } },
+    );
+    expect(durableObjectClassChanges(production, withAux)).toEqual(["adds the class Batch to settler"]);
+    expect(durableObjectClassChanges(withAux, production)).toEqual(["removes the class Batch from settler"]);
   });
 });
 
