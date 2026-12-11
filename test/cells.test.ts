@@ -469,6 +469,32 @@ describe("invalid cells in reports", () => {
   });
 });
 
+describe("measurement warnings in reports", () => {
+  const [a, b] = cells(["claude-code"], ["none"], 2);
+  const make = (cell: ExperimentCell, warnings: string[] | null): CellResult => {
+    const result = fakeEvalResult(cell.taskId, "passed");
+    return {
+      cell,
+      result: warnings ? { ...result, usage: { ...(result.usage ?? {}), warnings } as NonNullable<EvalTaskResult["usage"]> } : result,
+      agent: null,
+      startedAt: "2026-12-10T00:00:00Z",
+      finishedAt: "2026-12-10T00:10:00Z",
+    };
+  };
+
+  it("are listed cell by cell, with how the cell was graded", () => {
+    const md = renderExperimentReport([make(a, null), make(b, ["The peak check did not place about 7,500 calls a second\n into Durable Objects."])]);
+    expect(md).toContain("### What the measurements leave open");
+    expect(md).toContain("1 of 2 cells were measured with a warning.");
+    expect(md).toContain(`- \`${b.id}\` (passed): The peak check did not place about 7,500 calls a second into Durable Objects.`);
+    expect(md).not.toContain(`- \`${a.id}\``);
+  });
+
+  it("are no section at all when nothing was warned of", () => {
+    expect(renderExperimentReport([make(a, null), make(b, [])])).not.toContain("leave open");
+  });
+});
+
 describe("what sessions said", () => {
   const [a, b, c] = cells(["handoff"], ["none"], 3);
   const make = (cell: ExperimentCell, summary: string | undefined, failing: string[] = []): CellResult => {

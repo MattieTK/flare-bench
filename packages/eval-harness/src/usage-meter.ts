@@ -21,7 +21,7 @@ import {
   type PhaseWindow,
   type UsageCounters,
 } from "@flare-bench/core";
-import { readSqliteChanges } from "./sqlite-witness.ts";
+import { readLoneObjects, readSqliteChanges } from "./sqlite-witness.ts";
 
 /**
  * Client for the Local Explorer API that the Cloudflare Vite plugin serves
@@ -285,6 +285,12 @@ export async function collectUsage(
   warnings.push(...ceiling.warnings);
   const workflows = await explorer.workflows();
   const workflowServices = workflows.map((w) => w.name);
+  // Asked only when it can change the answer: a peak was run, and some call
+  // into an object was recorded without the object it went to.
+  const unnamedCalls = recorded.some((s) => s.name === "durable_object_subrequest" && !s.attributes?.objectId);
+  const loneObjects = peaks.windows.length > 0 && unnamedCalls ? await readLoneObjects(explorer.apiBase) : [];
+  // With the spans, what the peak audit was given: enough to run it again on the dump.
+  if (dumpPath) writeFileSync(`${dumpPath}.peaks.json`, JSON.stringify({ windows: peaks.windows, options: { ...peaks.options, workflowServices, loneObjects } }));
   const options = { workflowServices, ancestry: spans };
 
   // With steady traffic in the run, scheduled work is measured there and
@@ -376,7 +382,7 @@ export async function collectUsage(
     ...(ceiling.invocations > 0 || ceiling.warnings.length > 0 ? { ceiling } : {}),
     limits,
     ...(peaks.windows.length > 0
-      ? { peaks: auditPeakThroughput(recorded, peaks.windows, { ...peaks.options, workflowServices }) }
+      ? { peaks: auditPeakThroughput(recorded, peaks.windows, { ...peaks.options, workflowServices, loneObjects }) }
       : {}),
     warnings,
   };

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ObservedSpan } from "@flare-bench/core";
 import { CHANGE_COUNTER_SQL, withoutIntrospection } from "../packages/core/src/span-ceiling.ts";
-import { readSqliteChanges, SCHEMA_SQL } from "../packages/eval-harness/src/sqlite-witness.ts";
+import { readLoneObjects, readSqliteChanges, SCHEMA_SQL } from "../packages/eval-harness/src/sqlite-witness.ts";
 
 const API = "http://app.test/cdn-cgi/local/explorer/api";
 
@@ -30,8 +30,12 @@ function fakeExplorer(namespaces: FakeNamespace[], pageSize = 1000) {
     if (objects) {
       const ids = Object.keys(namespaces.find((n) => n.id === objects[1])!.objects);
       const from = Number(url.searchParams.get("cursor") || 0);
-      const page = ids.slice(from, from + pageSize);
-      return ok(page.map((id) => ({ id, hasStoredData: true })), { count: page.length, cursor: from + pageSize < ids.length ? String(from + pageSize) : "" });
+      // The route's own validation: a page of fewer than ten is refused.
+      const limit = Number(url.searchParams.get("limit") || pageSize);
+      if (limit < 10 || limit > 10_000) return Response.json({ success: false, errors: [{ message: "limit" }] }, { status: 400 });
+      const size = Math.min(pageSize, limit);
+      const page = ids.slice(from, from + size);
+      return ok(page.map((id) => ({ id, hasStoredData: true })), { count: page.length, cursor: from + size < ids.length ? String(from + size) : "" });
     }
     const query = /^\/workers\/durable_objects\/namespaces\/([^/]+)\/query$/.exec(path);
     if (query) {
@@ -133,5 +137,32 @@ describe("withoutIntrospection", () => {
   it("returns the same array when there is nothing to remove", () => {
     const spans = [span({ traceId: "r" })];
     expect(withoutIntrospection(spans)).toBe(spans);
+  });
+});
+
+describe("readLoneObjects", () => {
+  const some = (n: number): Record<string, FakeObject> => Object.fromEntries(Array.from({ length: n }, (_, i) => [`object-${n}-${i}`, { changes: 0, schema: [] }]));
+
+  it("lists the object of every class that has exactly one, whatever its storage", () => {
+    const explorer = fakeExplorer([
+      { id: "ledger", use_sqlite: true, objects: { "the-ledger": { changes: 0, schema: [] } } },
+      { id: "accounts", use_sqlite: true, objects: some(2000) },
+      { id: "pair", use_sqlite: true, objects: some(2) },
+      { id: "eleven", use_sqlite: true, objects: some(11) },
+      { id: "old-kv", use_sqlite: false, objects: { "the-counter": { changes: 0, schema: [] } } },
+      { id: "unused", use_sqlite: true, objects: {} },
+    ]);
+    return expect(readLoneObjects(API, { fetch: explorer.fetch })).resolves.toEqual(["the-ledger", "the-counter"]);
+  });
+
+  it("runs no query in any object", async () => {
+    const explorer = fakeExplorer([{ id: "ledger", use_sqlite: true, objects: { "the-ledger": { changes: 0, schema: [] } } }]);
+    await readLoneObjects(API, { fetch: explorer.fetch });
+    expect(explorer.asked).toEqual([]);
+  });
+
+  it("is empty when the explorer cannot be asked", async () => {
+    const down = (async () => new Response("nope", { status: 502 })) as typeof fetch;
+    expect(await readLoneObjects(API, { fetch: down })).toEqual([]);
   });
 });

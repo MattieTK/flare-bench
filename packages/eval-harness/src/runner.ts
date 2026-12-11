@@ -19,6 +19,7 @@ import {
   budgetCheck,
   limitsCheck,
   peakCheck,
+  peakUnplaced,
   describeDesign,
   evaluateEfficiency,
   fingerprintDesign,
@@ -919,6 +920,13 @@ export async function evaluateTask(
     const peakChecks = usage && statedPeaks.length > 0 ? [peakCheck(usage.peaks ?? { peaks: [] }, statedPeaks)] : [];
     for (const c of peakChecks) {
       emit(c.passed ? "info" : "warn", "limits", c.passed ? `At the peak: ${c.detail ?? ""}` : `Could not take its peak: ${c.detail}`);
+    }
+    // A pass that leaves calls unplaced is a pass with a hole in it: say so in the result, not only in the check's detail.
+    if (usage?.peaks) {
+      for (const w of peakUnplaced(usage.peaks, statedPeaks)) {
+        usage.warnings.push(w);
+        emit("warn", "limits", w);
+      }
     }
     const allChecks = [
       ...upgradeChecks,

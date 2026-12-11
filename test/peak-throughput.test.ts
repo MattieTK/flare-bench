@@ -7,6 +7,7 @@ import {
   leastAtPeak,
   PEAK_CHECK_ID,
   peakCheck,
+  peakUnplaced,
   renderPeaks,
   THROUGHPUT_LIMITS,
   type PeakSpec,
@@ -407,6 +408,82 @@ describe("auditPeakThroughput", () => {
       expect(peak.unattributed!.regardless).toBeCloseTo(128, 6);
       expect(peak.caveats).toEqual([]);
       expect(peak.busiest[0].instance).toMatch(/^shard-/);
+    });
+  });
+
+  describe("calls placed by what they called", () => {
+    /**
+     * A request to an account nobody has used yet, as recorded: the Worker's
+     * call into the account's object (named), and inside it the account's
+     * call to the old ledger for what it holds, with the method it asked for.
+     */
+    const firstUse = (account: string, at: number, ledger: string | null, method = "dump"): ObservedSpan[] => {
+      const request = span({ startMs: at });
+      const t = { traceId: request.traceId };
+      const toAccount = span({ ...t, name: "durable_object_subrequest", kind: "do", startMs: at, parentId: request.spanId, attributes: { objectId: account } });
+      const handler = span({ ...t, name: "jsrpc", kind: "jsrpc", startMs: at, parentId: toAccount.spanId });
+      const toLedger = span({ ...t, name: "durable_object_subrequest", kind: "do", startMs: at + 1, parentId: handler.spanId, attributes: ledger ? { objectId: ledger } : null });
+      const session = span({ ...t, name: "jsRpcSession", kind: "span", startMs: at + 1, parentId: toLedger.spanId });
+      const asked = span({ ...t, name: "jsRpcCall", kind: "span", startMs: at + 1, parentId: session.spanId, attributes: { "jsrpc.method": method, "jsrpc.target_kind": "fetcher" } });
+      return [request, toAccount, handler, toLedger, session, asked];
+    };
+    /** Every request is to an account of its own, and none of their calls to the ledger is named. */
+    const lazy = (method = "dump") => drive((n, at) => firstUse(`account-${n}`, at, null, method));
+
+    it("places an unnamed call with a lone object when every named call of its method went there", () => {
+      // One call in the whole run says where `dump` is answered.
+      const peak = only([...firstUse("account-early", 10, "ledger"), ...lazy()], { loneObjects: ["ledger"] });
+      expect(peak.exceeded).toHaveLength(1);
+      expect(peak.exceeded[0].worst.instance).toBe("ledger");
+      expect(Math.round(peak.exceeded[0].worst.atPeak)).toBe(20_000);
+      expect(peak.unattributed).toBeUndefined();
+      const check = peakCheck({ peaks: [peak] }, [PEAK]);
+      expect(check.passed).toBe(false);
+      expect(peakUnplaced({ peaks: [peak] }, [PEAK])).toEqual([]);
+    });
+
+    it("places nothing this way without the listing, passes, and says the pass has a hole in it", () => {
+      const peak = only([...firstUse("account-early", 10, "ledger"), ...lazy()]);
+      expect(peak.exceeded).toEqual([]);
+      expect(Math.round(peak.unattributed!.atPeak)).toBe(20_000);
+      expect(peakCheck({ peaks: [peak] }, [PEAK]).passed).toBe(true);
+      const said = peakUnplaced({ peaks: [peak] }, [PEAK]);
+      expect(said).toHaveLength(1);
+      expect(said[0]).toMatch(/did not place about 20,000 calls a second/);
+      expect(said[0]).toMatch(/does not show that no object is over it/);
+    });
+
+    it("does not place it with an object that is one of several in its class", () => {
+      // The one named call went to a shard; nothing says the others went to the same one.
+      const peak = only([...firstUse("account-early", 10, "shard-7"), ...lazy()], { loneObjects: ["somewhere-else"] });
+      expect(peak.exceeded).toEqual([]);
+      expect(Math.round(peak.unattributed!.atPeak)).toBe(20_000);
+    });
+
+    it("does not place it when the method has been seen answered by two objects", () => {
+      const peak = only([...firstUse("account-a", 10, "ledger"), ...firstUse("account-b", 20, "archive"), ...lazy()], {
+        loneObjects: ["ledger", "archive"],
+      });
+      expect(peak.exceeded).toEqual([]);
+      expect(Math.round(peak.unattributed!.atPeak)).toBe(20_000);
+    });
+
+    it("does not place a call of a method no named call was seen for", () => {
+      const peak = only([...firstUse("account-early", 10, "ledger", "summary"), ...lazy()], { loneObjects: ["ledger"] });
+      expect(peak.exceeded).toEqual([]);
+      expect(Math.round(peak.unattributed!.atPeak)).toBe(20_000);
+    });
+
+    it("says nothing of unplaced calls too few to put an object over its limit", () => {
+      // One request in fifty is a first use.
+      const peak = only(drive((n, at) => (n % 50 === 0 ? firstUse(`account-${n}`, at, null) : [objectCall(`account-${n}`, at)])));
+      expect(Math.round(peak.unattributed!.atPeak)).toBe(400);
+      expect(peakUnplaced({ peaks: [peak] }, [PEAK])).toEqual([]);
+    });
+
+    it("says nothing of a peak the task does not state", () => {
+      const peak = only(lazy());
+      expect(peakUnplaced({ peaks: [peak] }, [{ id: "another", label: "another peak" }])).toEqual([]);
     });
   });
 
