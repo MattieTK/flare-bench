@@ -9,6 +9,7 @@ import { previewSafeOrdersTask } from "./preview-safe-orders/grader.ts";
 import { usageMeteringTask } from "./usage-metering/grader.ts";
 import { flashSaleTask } from "./flash-sale/grader.ts";
 import { ledgerMigrationTask } from "./ledger-migration/grader.ts";
+import { recurringAwardsTask } from "./recurring-awards/grader.ts";
 
 export const TASK_MODULES: Record<string, TaskGraderModule> = {
   "edge-rate-ledger": edgeRateLedgerTask,
@@ -20,6 +21,7 @@ export const TASK_MODULES: Record<string, TaskGraderModule> = {
   "usage-metering": usageMeteringTask,
   "flash-sale": flashSaleTask,
   "ledger-migration": ledgerMigrationTask,
+  "recurring-awards": recurringAwardsTask,
 };
 
 /** A task's grader module. A variant has none of its own: it is graded by the task it is a variant of. */
