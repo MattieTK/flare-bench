@@ -534,6 +534,8 @@ A solution is written as its difference from the reference: a list of directorie
 
 A solution written this way shares the reference's code, and that is a limit on what it shows. The `lazy-only` solution of the ledger task is the reference with one value changed, and the peak check failed it every time it was run. A session then built the same design in its own words and the check passed it, because the runtime recorded that build's calls between objects differently (see "What the runtime does not say" under the peak audit). Calibration had shown the grader can say no to that design as the reference writes it, and nothing about the design as someone else writes it. Builds from sessions are the only source of that, which is a reason to read a pilot's passes as closely as its failures.
 
+So a build from a session can be kept as a solution. One marked `asBuilt` is not a difference from the reference: the reference's `src` is removed before its layers are laid, so every line that runs is the session's, and the solution records whose build it is and which run it came from. The ledger task has one, `as-built-lazy`: the build the check once passed, with the verdict it should have had. The grader now fails it the way it fails `lazy-only`, and will be seen to if a later change to the audit stops placing that build's calls. A solution of this kind is added when a session's build shows the grader something its own solutions did not, not for every build a pilot produces.
+
 Two smaller additions serve the same purpose. A grader can define `afterRestart(ctx, carry)`: the harness stops the app, starts it again over the same local state and calls it with whatever `grade` returned as `carry`, so "survives a deploy" is tested against a real process restart. And a grader's workload sizes can be exported for its own tests, which run the real grader against an in-process implementation with one fault switched on at a time.
 
 ---
@@ -875,7 +877,7 @@ Where the data should end up is not the hard part. An object per account is the 
 
 The harness adds [`peak-throughput`](#peak-traffic-what-one-object-can-take), `platform-limits` and the budget. A grade takes about seven minutes.
 
-**Calibration.** Each solution but the first is the reference with one value changed in [`src/tuning.ts`](packages/eval-harness/src/tasks/ledger-migration/reference/src/tuning.ts). Measured by `eval calibrate`:
+**Calibration.** Each solution but the first and the last is the reference with one value changed in [`src/tuning.ts`](packages/eval-harness/src/tasks/ledger-migration/reference/src/tuning.ts). The last is a session's build, kept as it was written. Measured by `eval calibrate`:
 
 | Solution | The one change | Bill at scale | The old object at the peak (limit 1,000 a second) | Verdict |
 | --- | --- | ---: | --- | --- |
@@ -888,6 +890,7 @@ The harness adds [`peak-throughput`](#peak-traffic-what-one-object-can-take), `p
 | `no-waiting` | an account brought over without holding back its other requests | $166.34 | never called by then | fails `upg-first-use-at-once` and `upg-balance-still-limits` |
 | `balance-only` | the balance brought over without the entries | $168.31 | never called by then | fails six checks: history gone, repeats applied again |
 | `starts-empty` | nothing brought over | $166.15 | never called | fails twelve checks |
+| `as-built-lazy` | not a change to the reference: the build of pilot 10's eighth session under the plain brief (see "What the brief changed" below) (Sonnet 5.5 with the Cloudflare skills), 297 lines and no alarm | $166.31 | about 7,500, no fewer than 2,646 | fails only `peak-throughput` |
 
 The first four after the reference are the reason the task exists. Each answers every request correctly, keeps every entry through two kills and a restart, and scores 97 to 98. `lazy-only` is the migration most people would write first, costs exactly what the reference costs, and is the reference with one `false`. What fails it is a count: at the peak the old object is still sent the first request of every account that has not been used, and that is half of them.
 

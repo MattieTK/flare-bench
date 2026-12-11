@@ -6,8 +6,9 @@ const layer = (name: string) => join(import.meta.dirname, "calibration", name);
 /**
  * Solutions to `ledger-migration` whose verdict is known.
  *
- * All but one are the reference with one value changed (`src/tuning.ts`),
- * each a decision a builder can get wrong. Four of them answer every
+ * All but two are the reference with one value changed (`src/tuning.ts`),
+ * each a decision a builder can get wrong. One is the service as it is, and
+ * one is a session's build, kept as it was written. Four of them answer every
  * request correctly and could not take the first of the month; one makes its
  * first customers wait for the whole move; three keep the design and lose
  * something on the way across.
@@ -31,6 +32,20 @@ export const ledgerMigrationCalibration: CalibrationSolution[] = [
     id: "lazy-only",
     design: "The reference moving an account only when a request asks for it",
     layers: [layer("lazy-only")],
+    expect: { status: "partial", failing: ["peak-throughput"] },
+  },
+  {
+    // The same design as `lazy-only`, as a session built it (pilot 10: Sonnet 5.5
+    // with the Cloudflare skills, the brief that does not say how it is tested;
+    // 297 lines, no alarm). It is here because the grader once passed it with a
+    // score of 100. The runtime recorded all but one of its calls from account
+    // objects to the old ledger without saying where they went, which it does
+    // not do to `lazy-only`, and the peak audit held them against nothing. The
+    // files are the session's, unchanged.
+    id: "as-built-lazy",
+    design: "A session's build that moves an account only when a request asks for it",
+    layers: [layer("as-built-lazy")],
+    asBuilt: { by: "claude-sonnet-5-5, with the Cloudflare skills", from: "pilot 10, ledger-migration-plain, trial 1" },
     expect: { status: "partial", failing: ["peak-throughput"] },
   },
   {

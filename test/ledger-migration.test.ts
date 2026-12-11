@@ -1,8 +1,10 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { getEvalTaskById, SECONDS_PER_MONTH } from "@flare-bench/core";
 import { referenceFingerprint } from "../packages/eval-harness/src/baseline.ts";
+import { assembleCalibrationWorkspace } from "../packages/eval-harness/src/calibration.ts";
 import { buildTaskBrief } from "../packages/eval-harness/src/harnesses/brief.ts";
 import { ledgerWorkload } from "../packages/eval-harness/src/tasks/ledger-migration/grader.ts";
 import { TASK_MODULES } from "../packages/eval-harness/src/tasks/registry.ts";
@@ -54,18 +56,40 @@ describe("ledger-migration", () => {
     }
   });
 
-  it("writes each calibration solution as the reference with its tuning changed, or as the starter", () => {
+  it("writes each calibration solution as the reference with its tuning changed, as the starter, or as somebody's build", () => {
     const reference = read(mod.referenceDir, "src/tuning.ts").split("\n");
     for (const solution of mod.calibration ?? []) {
       expect(solution.layers).toHaveLength(1);
       const [layer] = solution.layers;
-      if (layer === mod.starterDir) continue;
+      if (layer === mod.starterDir || solution.asBuilt) continue;
       const changed = read(layer, "src/tuning.ts").split("\n");
       expect(changed.length, solution.id).toBe(reference.length);
       const differing = changed.filter((line, i) => line !== reference[i]);
       expect(differing.length, solution.id).toBeGreaterThan(0);
       expect(differing.length, solution.id).toBeLessThanOrEqual(2);
       for (const line of differing) expect(line, solution.id).toMatch(/^export const /);
+    }
+  });
+
+  it("keeps a session's build whole: none of the reference's code is left in its project", () => {
+    const built = (mod.calibration ?? []).filter((s) => s.asBuilt);
+    expect(built.map((s) => s.id)).toEqual(["as-built-lazy"]);
+    for (const solution of built) {
+      const target = mkdtempSync(join(tmpdir(), "as-built-"));
+      try {
+        assembleCalibrationWorkspace(mod, solution, target);
+        const [layer] = solution.layers;
+        // Its source is the layer's and nothing else: the reference's `tuning.ts` is gone.
+        expect(readdirSync(join(target, "src")).sort()).toEqual(readdirSync(join(layer, "src")).sort());
+        for (const file of readdirSync(join(layer, "src"))) expect(read(target, `src/${file}`), file).toBe(read(layer, `src/${file}`));
+        expect(readdirSync(join(target, "src"))).not.toContain("tuning.ts");
+        // The project files it did not bring are the reference's.
+        expect(read(target, "package.json")).toBe(read(mod.referenceDir, "package.json"));
+        // It answers the same API: the session did not touch the protocol.
+        expect(read(target, "src/protocol.ts")).toBe(read(mod.starterDir, "src/protocol.ts"));
+      } finally {
+        rmSync(target, { recursive: true, force: true });
+      }
     }
   });
 

@@ -133,6 +133,18 @@ export interface CalibrationSolution {
    * the point (the HTTP layer, the project files) cannot drift apart.
    */
   layers: string[];
+  /**
+   * Set for a solution that is somebody's build, kept as they wrote it, and
+   * not a difference from the reference: where it came from. Its layers are
+   * its whole source, so the reference's `src` is removed before they are
+   * laid and nothing of the reference's code is left in it.
+   *
+   * A solution written as a difference shares the reference's way of writing
+   * things, and the runtime's record of an app depends on how it is written.
+   * A build from a session is the only evidence of what the grader says to a
+   * design in someone else's words.
+   */
+  asBuilt?: { by: string; from: string };
   expect: {
     status: "passed" | "partial" | "failed";
     /** Checks that must fail, and no others outside architecture. */
