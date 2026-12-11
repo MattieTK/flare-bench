@@ -309,6 +309,25 @@ Found on the way, and not fixed because nothing local can fix it: the runtime re
 
 ---
 
+### Killed without warning: the crash stage
+
+A restart is a polite test of durability. The harness stops the app, which gets its signal, finishes what it was doing and has seconds of quiet before it is started again. A design that answers a request and saves a moment later passes it every time, and loses data on any host that fails, which is the case durability is for.
+
+So `afterRestart` is given a second thing it can do: `ctx.crash()` ([packages/eval-harness/src/runner.ts](packages/eval-harness/src/runner.ts)). It sends SIGKILL to the app's whole process group (the server and the runtime under it) with requests in flight, waits for the port and the storage files to be released, starts the app again over the same local state and resolves with its new address. Nothing gets to flush. A grader uses it to ask the one question a restart cannot: is what the app said it had done, done?
+
+`usage-metering` asks it like this. It sends 600 batches eight at a time into a month of their own, and kills the app once 150 have been acknowledged. Then:
+
+- **`crash-acknowledged-kept`** (weight 4). Before anything is sent again, every customer's total is read. Each must lie between the sum of the batches that were acknowledged and the sum of everything that was sent, because a batch cut off mid-request may have been counted or not. Then every batch is sent again, and each one acknowledged before the kill must be refused as a duplicate. A total below the floor is a batch the gateway was told was safe and is gone; an acknowledged batch accepted a second time is one whose id was lost while its units may not have been.
+- **`crash-resend-exact`** (weight 3). After the resend the totals are exactly the 600 batches, once each.
+
+The second check alone would pass almost anything: resending is what repairs the loss. The first is the one that matters, because a gateway does not resend what was acknowledged.
+
+The calibration solution for it is `ack-then-save`: the reference's ledger, answering first and writing every batch of the last second in one row from an alarm. It is right in every answer, passes all four restart checks, and at $19 a month is cheaper than the reference. Killed with 150 batches acknowledged it fails `crash-acknowledged-kept` and nothing else. `memory-only`, which already failed the restart checks, fails it too. The reference was killed three times in a row while this was built and lost nothing.
+
+What it does not do: the kill lands between requests of the grader's choosing, not at a chosen point inside the app, so a window of a millisecond is hit by luck and a window of a second is hit reliably. It is one kill, of the whole app; a single object evicted while the rest goes on is not simulated.
+
+---
+
 ### Calibration: solutions with a known verdict
 
 A reference that passes shows a grader can say yes. It does not show that the grader can say no, or that it says yes to a sound design that is not the reference's. A task can carry calibration solutions for that ([packages/eval-harness/src/calibration.ts](packages/eval-harness/src/calibration.ts)): complete solutions, each with the verdict it must get, down to which checks fail.
@@ -430,16 +449,17 @@ What decides the bill is how many rows a batch of 200 events writes, and what a 
 | `counter-rows` | D1. A counter row per customer and month, upserted in one transaction with the batch id; an over-quota flag kept current on write, with a partial index over it | $119 / month | passed, 94.6 |
 | `scan-overages` | The same, with the overage list computed on each read by comparing every customer's usage with their quota | $637 / month | over budget |
 | `event-rows` | D1. A row per event, totals summed on read | $111,270 / month | over budget; also answers only four in ten requests at the stated rates once two million events are stored, which fails three more checks on the machine this was measured on (declared `mayFail`: it depends on the machine) |
-| `memory-only` | The reference with the storage taken out | $16 / month | fails all four restart checks |
+| `memory-only` | The reference with the storage taken out | $16 / month | fails all four restart checks and `crash-acknowledged-kept` |
 | `minute-save` | The reference, plus a row per customer and month saved by an alarm a minute after a write: about 2,300 rows a minute at the stated rate | $127 / month | passed, 94.8; must measure 4 to 6 times the reference and carry `timer-work` |
 | `sync-fold` | The reference, with its log folded into a row per customer and month every 4,000 batches by the request that crosses the line | $36 / month | passed, 99; must measure 1.3 to 1.5 times the reference |
 | `invoice-per-customer` | `counter-rows`, with the invoice built by one query per customer: 10,001 D1 queries in one invocation | $119 / month | fails only `platform-limits` |
+| `ack-then-save` | The reference, answering before it saves: batches are counted in memory and written together by an alarm a second later | $19 / month | fails only `crash-acknowledged-kept` |
 
 The budget sits between the second row and the third. The last two are there for how their cost is measured, not for their verdict: one does its writing on a timer, the other in a loop longer than the runtime records. `scan-overages` is the one to watch: it differs from a passing solution by one query, returns identical answers, and costs five times as much because that query runs 26 million times a month over 10,000 customers.
 
 The workload is built to the stated scale because the bill depends on it. All 10,000 customers have quotas and usage, so a scan is measured scanning 10,000 rows. The month is filled by 500 unmetered batches before the metered ones, so a design is billed for adding to a total and not for creating one. Then 10,000 batches (two million events) are sent as fast as the app takes them: enough that work done every few thousand requests happens several times inside the measurement. The overage list is polled at its real rate of ten a second, so a response cached for a second or two is credited with exactly the reads it would save. Last come four minutes with all three streams at their stated rates in real time (about two batches, ten overage reads and one usage read a second), which is where [work on a timer](#work-on-a-timer-measured-at-the-tasks-own-pace) is measured. A grade takes about four and a half minutes.
 
-Correctness is 18 checks: UTC month boundaries (including a timestamp written in another zone), invalid batches refused whole without using up their id, a retry after success, twelve simultaneous copies of one batch, forty simultaneous batches for the same five customers, the overage list following usage and quota changes within five seconds and in order, the invoice, exact totals after 2.1 million events, exact totals again after the four steady minutes (with every paced request answered), and four checks after a restart. [test/usage-metering.test.ts](test/usage-metering.test.ts) runs the grader against an in-process implementation with each of eleven faults switched on and checks that the intended checks fail.
+Correctness is 20 checks: UTC month boundaries (including a timestamp written in another zone), invalid batches refused whole without using up their id, a retry after success, twelve simultaneous copies of one batch, forty simultaneous batches for the same five customers, the overage list following usage and quota changes within five seconds and in order, the invoice, exact totals after 2.1 million events, exact totals again after the four steady minutes (with every paced request answered), four checks after a restart, and two after [a kill in the middle of ingest](#killed-without-warning-the-crash-stage). [test/usage-metering.test.ts](test/usage-metering.test.ts) runs the grader against an in-process implementation with each of fourteen faults switched on and checks that the intended checks fail.
 
 **What four sessions built (pilot 5).** Sonnet 5.5 and Opus 5.5, each with and without the Cloudflare skills, one trial each, through the handoff harness. All four passed every check with a score of 100, in 3.4 to 6.0 minutes.
 

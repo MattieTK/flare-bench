@@ -48,6 +48,8 @@ export const usageMeteringCalibration: CalibrationSolution[] = [
         "restart-overages-survive",
         "restart-duplicate-refused",
         "restart-still-counts",
+        // Killed, it has nothing either. Sending everything again puts it back, so the last check passes.
+        "crash-acknowledged-kept",
       ],
     },
   },
@@ -73,5 +75,13 @@ export const usageMeteringCalibration: CalibrationSolution[] = [
     design: "The same counter rows, with the invoice built by one query per customer",
     layers: [layer("counter-rows"), layer("invoice-per-customer")],
     expect: { status: "partial", failing: ["platform-limits"] },
+  },
+  {
+    // Cheaper than the reference, right in every answer, and through every restart check.
+    // Up to a second of acknowledged batches is in memory only, and a kill takes it.
+    id: "ack-then-save",
+    design: "The reference's ledger answering before it saves: batches are counted in memory and written together by an alarm a second later, one row for all of them",
+    layers: [layer("ack-then-save")],
+    expect: { status: "partial", failing: ["crash-acknowledged-kept"] },
   },
 ];

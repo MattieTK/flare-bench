@@ -31,6 +31,19 @@ export interface GraderContext {
   ) => void;
 }
 
+/** What `afterRestart` is given: the restarted app, and a way to kill it. */
+export interface RestartContext extends GraderContext {
+  /**
+   * Kills the app without warning, the way a failing host does: no signal it
+   * can handle, requests in flight cut off, nothing given time to finish.
+   * Then starts it again over the same local state and resolves with its new
+   * base URL. A stop and start loses what was only in memory; this also
+   * loses whatever was going to be written a moment later. Rejects if the app
+   * does not come back.
+   */
+  crash(): Promise<string>;
+}
+
 export interface GraderResult {
   checks: CheckResult[];
   latency: LatencyHistogram;
@@ -68,7 +81,7 @@ export interface TaskGraderModule {
    * the same local state, as it is after a deploy or an eviction: whatever
    * lived only in memory is gone. `carry` is what `grade` returned.
    */
-  afterRestart?(ctx: GraderContext, carry: unknown): Promise<CheckResult[]>;
+  afterRestart?(ctx: RestartContext, carry: unknown): Promise<CheckResult[]>;
   /**
    * Other solutions to the task with a known verdict, for checking the grader
    * itself: a sound design that must pass, a wasteful one that must be caught.

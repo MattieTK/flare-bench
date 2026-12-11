@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { getEvalTaskById, SECONDS_PER_MONTH, STEADY_PHASE_ID, type CheckResult } from "@flare-bench/core";
 import { computeLatencyHistogram } from "../../metrics.ts";
 import { pacedCount, runPaced } from "../../paced.ts";
-import type { GraderContext, GraderResult, TaskGraderModule } from "../../types.ts";
+import type { GraderContext, GraderResult, RestartContext, TaskGraderModule } from "../../types.ts";
 import { usageMeteringCalibration } from "./calibration-solutions.ts";
 
 const TASK_ID = "usage-metering";
@@ -51,6 +51,15 @@ export const usageMeteringWorkload = {
   pollMs: 200,
   /** How long a wrong, late count is given to land before the totals are read after a restart. */
   settleMs: 1500,
+  /**
+   * The crash: this many batches are sent a few at a time, and the app is
+   * killed once `crashAfterAcks` of them have been acknowledged, with the
+   * rest in flight or not yet sent.
+   */
+  crashBatches: 600,
+  crashAfterAcks: 150,
+  crashConcurrency: 8,
+  crashCustomers: 40,
 };
 const W = usageMeteringWorkload;
 
@@ -66,6 +75,7 @@ const PERIOD = {
   fresh: "2026-09",
   invoice: "2026-10",
   restart: "2026-12",
+  crash: "2027-01",
 } as const;
 
 const DEFAULT_QUOTA = 1_000_000;
@@ -144,6 +154,37 @@ function loadBatch(index: number, runId: string): Batch {
     }
   }
   return { batchId: `${runId}-load-${index}`, events };
+}
+
+/** A batch of the crash scenario: ten customers of its forty, two events each, in a month of its own. */
+function crashBatch(index: number, runId: string): Batch {
+  const events: UsageEvent[] = [];
+  for (let j = 0; j < 10; j++) {
+    const customerId = `${runId}-crash-${(index * 7 + j) % W.crashCustomers}`;
+    for (let k = 0; k < 2; k++) {
+      events.push({
+        customerId,
+        units: 1 + ((index + j + k) % 4),
+        ts: `${PERIOD.crash}-${String(1 + ((index + k) % 28)).padStart(2, "0")}T08:00:00.000Z`,
+      });
+    }
+  }
+  return { batchId: `${runId}-crash-${index}`, events };
+}
+
+/** Runs `task` over `items`, `limit` at a time, keeping the order of the results. */
+async function inParallel<T, R>(items: T[], limit: number, task: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (next < items.length) {
+        const i = next++;
+        results[i] = await task(items[i], i);
+      }
+    }),
+  );
+  return results;
 }
 
 function sumByCustomer(batches: Batch[]): Map<string, number> {
@@ -722,7 +763,7 @@ export const usageMeteringTask: TaskGraderModule = {
     return { checks, latency, workloadOps: W.batches, carry };
   },
 
-  async afterRestart(ctx: GraderContext, carried: unknown): Promise<CheckResult[]> {
+  async afterRestart(ctx: RestartContext, carried: unknown): Promise<CheckResult[]> {
     const carry = carried as Carry;
     const api = client(ctx.baseUrl);
     const checks: CheckResult[] = [];
@@ -786,6 +827,105 @@ export const usageMeteringTask: TaskGraderModule = {
       passed: sent.status === 200 && sent.data.duplicate === false && counted.ok && added.ok,
       durationMs: Date.now() - t,
       detail: `status=${sent.status} new customer: ${describeWrong(counted.wrong)}; existing customer: ${describeWrong(added.wrong)}`,
+    });
+
+    // --- Killed in the middle of ingest ---------------------------------
+    // A restart gives the app seconds of quiet first. A crash does not: the
+    // process is gone between one batch and the next. What was acknowledged
+    // has to be there afterwards, because the gateway that got the answer
+    // will not send it again.
+    t = Date.now();
+    const batches = Array.from({ length: W.crashBatches }, (_, i) => crashBatch(i, carry.runId));
+    const acknowledged = new Set<number>();
+    const sentBefore = new Set<number>();
+    let nextToSend = 0;
+    let killed = false;
+    const senders = Array.from({ length: W.crashConcurrency }, async () => {
+      while (!killed && nextToSend < batches.length) {
+        const i = nextToSend++;
+        sentBefore.add(i);
+        const r = await api.batch(batches[i]);
+        // An answer that arrives after the kill was cut off on the way; only one read in full counts.
+        if (r.status === 200 && r.data.duplicate === false) acknowledged.add(i);
+      }
+    });
+    while (acknowledged.size < W.crashAfterAcks && nextToSend < batches.length) await sleep(1);
+    killed = true;
+    let crashedUrl: string | undefined;
+    let crashError = "";
+    try {
+      crashedUrl = await ctx.crash();
+    } catch (err) {
+      crashError = err instanceof Error ? err.message : String(err);
+    }
+    await Promise.all(senders);
+
+    if (!crashedUrl) {
+      for (const [id, name, weight] of [
+        ["crash-acknowledged-kept", "A batch acknowledged before the app was killed is still counted, and still refused, when it comes back", 4],
+        ["crash-resend-exact", "After a kill, once every batch has been sent again the totals are exact", 3],
+      ] as const) {
+        checks.push({
+          id,
+          name,
+          category: "fault",
+          weight,
+          passed: false,
+          durationMs: Date.now() - t,
+          detail: `the app did not come back after being killed: ${crashError.slice(0, 300)}`,
+        });
+      }
+      return checks;
+    }
+
+    const after = client(crashedUrl);
+    const acked = [...acknowledged].sort((a, b) => a - b);
+    // Sent and not answered: the app may have counted these or not. Either is right.
+    const inFlight = [...sentBefore].filter((i) => !acknowledged.has(i));
+    const atLeast = sumByCustomer(acked.map((i) => batches[i]));
+    const atMost = sumByCustomer([...acked, ...inFlight].map((i) => batches[i]));
+    const crashCustomers = Array.from({ length: W.crashCustomers }, (_, n) => `${carry.runId}-crash-${n}`);
+    const readAll = () => Promise.all(crashCustomers.map((id) => after.usage(id, PERIOD.crash)));
+    const within = (values: Array<{ units: number }>) =>
+      values.every((v, n) => v.units >= (atLeast.get(crashCustomers[n]) ?? 0) && v.units <= (atMost.get(crashCustomers[n]) ?? 0));
+    const kept = await eventually(readAll, within);
+    const lost = crashCustomers
+      .map((id, n) => ({ id, want: atLeast.get(id) ?? 0, most: atMost.get(id) ?? 0, got: kept.value[n].units }))
+      .filter((r) => !(r.got >= r.want && r.got <= r.most));
+
+    // What a gateway does next: everything it has no answer for goes again.
+    // Here everything goes again, answered or not, so the ids are tested too.
+    const resent = await inParallel(batches, W.crashConcurrency, (batch) => after.batch(batch));
+    const notRefused = acked.filter((i) => !(resent[i].status === 200 && resent[i].data.duplicate === true && resent[i].data.accepted === 0));
+    checks.push({
+      id: "crash-acknowledged-kept",
+      name: "A batch acknowledged before the app was killed is still counted, and still refused, when it comes back",
+      category: "fault",
+      weight: 4,
+      passed: lost.length === 0 && notRefused.length === 0,
+      durationMs: Date.now() - t,
+      detail: `killed with ${acked.length} batches acknowledged and ${inFlight.length} in flight; customers outside what those allow: ${
+        lost.length === 0
+          ? "none"
+          : `${lost.length}, e.g. ${lost
+              .slice(0, 3)
+              .map((r) => `${r.id} has ${r.got}, acknowledged ${r.want}${r.most > r.want ? ` (up to ${r.most} with those in flight)` : ""}`)
+              .join("; ")}`
+      }; acknowledged batches accepted a second time: ${notRefused.length}`,
+    });
+
+    t = Date.now();
+    const unanswered = resent.filter((r) => r.status !== 200).length;
+    await sleep(W.settleMs);
+    const exact = await after.totals(PERIOD.crash, [...sumByCustomer(batches)]);
+    checks.push({
+      id: "crash-resend-exact",
+      name: "After a kill, once every batch has been sent again the totals are exact",
+      category: "fault",
+      weight: 3,
+      passed: unanswered === 0 && exact.ok,
+      durationMs: Date.now() - t,
+      detail: `${batches.length} batches sent again, ${unanswered} not answered 200; totals of the ${W.crashCustomers} customers: ${describeWrong(exact.wrong)}`,
     });
 
     return checks;
