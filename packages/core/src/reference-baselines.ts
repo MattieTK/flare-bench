@@ -103,11 +103,11 @@ export const REFERENCE_BASELINES: Record<string, ReferenceBaseline> = {
   },
   "ledger-migration": {
     "taskId": "ledger-migration",
-    "monthlyUsd": 166.3174,
+    "monthlyUsd": 166.3167,
     "phases": [
       {
         "phaseId": "post",
-        "usdPerMillionOps": 2.6262
+        "usdPerMillionOps": 2.6259
       },
       {
         "phaseId": "balance",
@@ -115,14 +115,14 @@ export const REFERENCE_BASELINES: Record<string, ReferenceBaseline> = {
       },
       {
         "phaseId": "history",
-        "usdPerMillionOps": 0.4956
+        "usdPerMillionOps": 0.4954
       }
     ],
     "runs": 3,
-    "spread": 0.0001,
-    "fingerprint": "dafc79a57aed7a2f",
+    "spread": 0.0003,
+    "fingerprint": "a72ff1b1255a0988",
     "rateCardRetrievedAt": "2026-12-09",
-    "measuredAt": "2026-12-09T18:29:54.352Z"
+    "measuredAt": "2026-12-10T00:18:02.732Z"
   },
   "preview-safe-orders": {
     "taskId": "preview-safe-orders",

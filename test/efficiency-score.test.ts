@@ -200,6 +200,16 @@ describe("frontier score with a measured cost comparison", () => {
     expect(matched.total - wastefulScore.total).toBeCloseTo(5.6, 1);
   });
 
+  it("leaves an advisory check out of the score, passed or failed", () => {
+    const measured = { id: "first-reads-prompt", name: "by the clock", category: "fault" as const, weight: 4, durationMs: 0, advisory: true };
+    const without = computeFrontierScore(task, checks, latency, resources, { costScore: 100 });
+    expect(computeFrontierScore(task, [...checks, { ...measured, passed: false }], latency, resources, { costScore: 100 })).toEqual(without);
+    expect(computeFrontierScore(task, [...checks, { ...measured, passed: true }], latency, resources, { costScore: 100 })).toEqual(without);
+    // The same check, required, is not left out.
+    const required = computeFrontierScore(task, [...checks, { ...measured, advisory: false, passed: false }], latency, resources, { costScore: 100 });
+    expect(required.total).toBeLessThan(without.total);
+  });
+
   it("falls back to the absolute target when the comparison is unscored", () => {
     const absolute = computeFrontierScore(task, checks, latency, resources);
     const unscored = computeFrontierScore(task, checks, latency, resources, {});

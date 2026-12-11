@@ -34,6 +34,10 @@ interface Faults {
   acceptsZero?: boolean;
   /** Does something with the old data before it answers anybody, for this long. */
   busyAtStartMs?: number;
+  /** Runs somewhere with an explorer of its own, which answers whatever the app is doing. */
+  explorer?: boolean;
+  /** Keeps the whole runtime for this long after the change: nothing is answered, the explorer's own question included. */
+  holdsRuntimeAtStartMs?: number;
   /** Does not come back after being killed. */
   staysDownAfterCrash?: boolean;
 }
@@ -75,6 +79,7 @@ class FakeLedger {
   /** Accounts in the order their entries were accepted: what a crash can take back. */
   private journal: Account[] = [];
   private readyAt = 0;
+  private silentUntil = 0;
   private server?: Server;
 
   constructor(private readonly faults: Faults = {}) {}
@@ -99,6 +104,7 @@ class FakeLedger {
     await this.stop();
     this.upgraded = true;
     if (this.faults.busyAtStartMs) this.readyAt = Date.now() + this.faults.busyAtStartMs;
+    if (this.faults.holdsRuntimeAtStartMs) this.silentUntil = Date.now() + this.faults.holdsRuntimeAtStartMs;
     return this.start();
   }
 
@@ -228,9 +234,13 @@ class FakeLedger {
     } catch {
       body = null;
     }
-    if (this.readyAt > Date.now()) await new Promise((r) => setTimeout(r, this.readyAt - Date.now()));
-
     const url = new URL(req.url ?? "/", "http://fake");
+    if (this.silentUntil > Date.now()) await new Promise((r) => setTimeout(r, this.silentUntil - Date.now()));
+    if (url.pathname.startsWith("/cdn-cgi/local/explorer/")) {
+      if (!this.faults.explorer && !this.faults.holdsRuntimeAtStartMs) return json(404, { error: "not_found" });
+      return json(200, { success: true, result: { columns: ["1"], rows: [[1]] } });
+    }
+    if (this.readyAt > Date.now()) await new Promise((r) => setTimeout(r, this.readyAt - Date.now()));
     const match = /^\/v1\/accounts\/([^/]+)(\/entries)?$/.exec(url.pathname);
     if (!match) return json(404, { error: "not_found" });
     const raw = decodeURIComponent(match[1]);
@@ -355,7 +365,10 @@ describe("ledger-migration grader", { timeout: 60_000 }, () => {
     const { failed, all, phases, peaks, detail } = await failing({});
     expect(failed).toEqual([]);
     expect(all.map((c) => c.id)).toEqual([
-      ...UPGRADE,
+      "upg-first-reads-exact",
+      // The same answers by the clock alone, recorded and not required.
+      "upg-first-reads-prompt",
+      ...UPGRADE.slice(1),
       "func-invalid-refused",
       "func-account-lifecycle",
       "conc-entries-exact",
@@ -465,8 +478,35 @@ describe("ledger-migration grader", { timeout: 60_000 }, () => {
 
   it("catches an app that keeps its first customers waiting while it moves things", async () => {
     const { failed, detail } = await failing({ busyAtStartMs: 700 });
-    expect(failed).toEqual(["upg-first-reads-exact"]);
-    expect(detail("upg-first-reads-exact")).toMatch(/all exact; slowest answer \d+ ms, and the contract allows 400 ms/);
+    expect(failed).toEqual(["upg-first-reads-exact", "upg-first-reads-prompt"]);
+    expect(detail("upg-first-reads-exact")).toMatch(/all exact; slowest answer (\d+) ms; \1 ms counted, and the contract allows 400 ms$/);
+  });
+
+  it("catches it just the same when the runtime was answering all along", async () => {
+    const { failed, detail } = await failing({ busyAtStartMs: 700, explorer: true });
+    expect(failed).toEqual(["upg-first-reads-exact", "upg-first-reads-prompt"]);
+    expect(detail("upg-first-reads-exact")).toMatch(/all exact; slowest answer (\d+) ms; \1 ms counted, and the contract allows 400 ms$/);
+  });
+
+  it("does not hold against the app time in which nothing at all was answered, and records it", async () => {
+    const { failed, all, detail } = await failing({ holdsRuntimeAtStartMs: 700 });
+    // Late by the clock, which the advisory check says; not late by anything known to be the app's.
+    expect(failed).toEqual(["upg-first-reads-prompt"]);
+    expect(all.find((c) => c.id === "upg-first-reads-prompt")).toMatchObject({ advisory: true, passed: false });
+    expect(detail("upg-first-reads-exact")).toMatch(/all exact; slowest answer \d+ ms, \d+ ms of it with the local runtime answering nothing at all, which is not counted$/);
+    expect(detail("upg-first-reads-prompt")).toMatch(/slowest answer \d+ ms where the contract allows 400 ms; for \d+ ms of it nothing was answered/);
+  });
+
+  it("still counts what the app took after the runtime was answering again", async () => {
+    const { failed, detail } = await failing({ holdsRuntimeAtStartMs: 300, busyAtStartMs: 900 });
+    expect(failed).toEqual(["upg-first-reads-exact", "upg-first-reads-prompt"]);
+    const [, slowest, silent, counted] = /slowest answer (\d+) ms, (\d+) ms of it with the local runtime answering nothing at all, which is not counted; (\d+) ms counted, and the contract allows 400 ms$/.exec(
+      detail("upg-first-reads-exact"),
+    )!.map(Number);
+    expect(silent).toBeGreaterThan(200);
+    expect(silent).toBeLessThan(400);
+    expect(counted).toBeGreaterThan(450);
+    expect(Math.abs(slowest - silent - counted)).toBeLessThanOrEqual(2);
   });
 
   it("fails both crash checks, with the reason, when the app does not come back, and blames nothing else on it", async () => {

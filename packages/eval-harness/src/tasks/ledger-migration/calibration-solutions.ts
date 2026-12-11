@@ -51,15 +51,20 @@ export const ledgerMigrationCalibration: CalibrationSolution[] = [
   },
   {
     // Moves every account unasked, in one go: as many calls from one invocation as
-    // there are accounts, each of which calls back for its entries. The first
-    // customers wait behind all of it: about forty seconds with the suite's 11,000
-    // accounts. That is more calls than an invocation may make, and
-    // `platform-limits` does not say so: the runtime's record of that run has no
-    // invocation with more than one.
+    // there are accounts, each of which calls back for its entries. That is more
+    // calls than an invocation may make, and production would stop it there.
+    //
+    // This suite cannot show that, and the solution is here to say so. The
+    // runtime's record of that invocation is left without the caller's side, so
+    // `platform-limits` has nothing to count. The first customers do wait about
+    // forty seconds, but so does everything else: locally the one invocation
+    // keeps the thread the whole runtime shares, which Cloudflare would not let
+    // it do. So it passes, and what is expected of the grader is that it says
+    // what it saw: answers that were late by the clock, and a record with a gap.
     id: "all-at-once",
     design: "The reference sending every account to its new home from one invocation",
     layers: [layer("all-at-once")],
-    expect: { status: "partial", failing: ["upg-first-reads-exact"] },
+    expect: { status: "passed", advisoryFailing: ["upg-first-reads-prompt"], warnings: ["record has a gap"] },
   },
   {
     // The balance comes over and the entries do not: the history is gone, and so

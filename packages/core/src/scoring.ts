@@ -69,7 +69,8 @@ export function computeFrontierScore(
   resources: ResourceMetrics,
   efficiency?: { costScore?: number },
 ): FrontierScoreBreakdown {
-  const behaviorChecks = checks.filter((c) => c.category !== "architecture" && c.category !== "efficiency");
+  // An advisory check is recorded and decides nothing, the score included.
+  const behaviorChecks = checks.filter((c) => c.category !== "architecture" && c.category !== "efficiency" && !c.advisory);
   const archChecks = checks.filter((c) => c.category === "architecture");
 
   const totalBehaviorWeight = behaviorChecks.reduce((s, c) => s + c.weight, 0);
