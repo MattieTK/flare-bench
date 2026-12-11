@@ -803,9 +803,9 @@ export function AgentLeaderboard({
                               {chk.name}
                             </span>
                             <span
-                              className={`pill ${chk.passed ? "pass" : "fail"}`}
+                              className={`pill ${chk.passed ? "pass" : chk.advisory ? "partial" : "fail"}`}
                             >
-                              {chk.passed ? "PASS" : "FAIL"}
+                              {chk.passed ? "PASS" : chk.advisory ? "NOT REQUIRED" : "FAIL"}
                             </span>
                           </div>
                           {chk.detail && (

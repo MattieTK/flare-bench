@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import {
+  baseTasks,
   EVAL_TASKS,
   FRAMEWORK_SPECS,
   buildMigrationTrendSeries,
@@ -110,7 +111,7 @@ app.post("/api/eval/runs", async (c) => {
   const taskIds =
     Array.isArray(body.taskIds) && body.taskIds.length > 0
       ? body.taskIds
-      : EVAL_TASKS.map((t) => t.id);
+      : baseTasks().map((t) => t.id);
   const provider = body.provider ?? "reference";
   const model = body.model ?? (provider === "reference" ? "cloudflare-reference-v1" : "unknown");
   const agentMode = body.agentMode ?? provider;

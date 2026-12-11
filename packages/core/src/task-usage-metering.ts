@@ -154,3 +154,28 @@ What is sent, and how much
 
 The API is specified below. The totals this service keeps are what customers are billed from.`,
 };
+
+/**
+ * The same task with the budget left out of the brief.
+ *
+ * `usage-metering` tells the agent what the app may cost, how the bill is
+ * measured and that a timer's work is billed by the clock. That answers "can
+ * it build to a budget?". This variant says none of it: the volumes are
+ * still in the brief, because a design cannot be chosen without them, and
+ * the cost section is gone. The app is graded by the same grader against the
+ * same reference, and its bill is compared with the same $200 and recorded
+ * without being required. The difference between the two is what telling a
+ * model the budget buys.
+ *
+ * The id says nothing about what is missing, because an agent sees it: it is
+ * in the path of the directory the agent works in.
+ */
+export const USAGE_METERING_PLAIN: EvalTaskSpec = {
+  ...USAGE_METERING,
+  id: "usage-metering-plain",
+  name: "Usage Metering at a Billion Events a Month (brief without the cost section)",
+  tagline:
+    "The usage-metering brief without its cost section: the same service, graded the same way, to see whether it is built economically when nobody asks.",
+  variantOf: USAGE_METERING.id,
+  budget: { ...USAGE_METERING.budget!, stated: false },
+};

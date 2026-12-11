@@ -1,3 +1,4 @@
+import { gradedTaskId } from "@flare-bench/core";
 import type { TaskGraderModule } from "../types.ts";
 import { edgeRateLedgerTask } from "./edge-rate-ledger/grader.ts";
 import { collabCrdtEngineTask } from "./collab-crdt-engine/grader.ts";
@@ -17,6 +18,7 @@ export const TASK_MODULES: Record<string, TaskGraderModule> = {
   "usage-metering": usageMeteringTask,
 };
 
+/** A task's grader module. A variant has none of its own: it is graded by the task it is a variant of. */
 export function getTaskModule(taskId: string): TaskGraderModule | undefined {
-  return TASK_MODULES[taskId];
+  return TASK_MODULES[taskId] ?? TASK_MODULES[gradedTaskId(taskId)];
 }

@@ -61,6 +61,10 @@ export async function measureReferenceBaseline(
   taskId: string,
   options: MeasureBaselineOptions = {},
 ): Promise<ReferenceBaseline> {
+  const base = getEvalTaskById(taskId)?.variantOf;
+  if (base) {
+    throw new Error(`${taskId} is a variant of ${base} and is scored against its baseline; rebaseline ${base}.`);
+  }
   const runs = Math.max(1, options.runs ?? 3);
   const reports: EfficiencyReport[] = [];
   for (let i = 0; i < runs; i++) {

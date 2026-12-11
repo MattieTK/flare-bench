@@ -86,6 +86,13 @@ export interface EvalTaskSpec {
    * has not passed, however correct it is.
    */
   budget?: TaskBudget;
+  /**
+   * The task this one is a variant of. A variant is graded by the same
+   * grader, against the same reference and the same baseline; only what its
+   * brief says differs, so a difference in results is a difference the brief
+   * made.
+   */
+  variantOf?: string;
 }
 
 export interface TaskBudget {
@@ -93,8 +100,11 @@ export interface TaskBudget {
   monthlyUsd: number;
   /**
    * Whether the brief tells the agent. Stated (the default), the task asks
-   * "can it build to a budget?"; unstated, "does it build economically when
-   * nobody asks?".
+   * "can it build to a budget?" and the budget is a requirement. Unstated,
+   * it asks "does it build economically when nobody asks?": the bill is
+   * compared with the same figure and the answer recorded, and an app over
+   * it has still passed, because nobody may be failed on a number they were
+   * not given.
    */
   stated?: boolean;
 }
@@ -152,6 +162,11 @@ export interface CheckResult {
   weight: number;
   durationMs: number;
   detail?: string;
+  /**
+   * Recorded and reported, and not required for the task to pass. For a
+   * measurement against a figure the brief did not state.
+   */
+  advisory?: boolean;
 }
 
 export type ScoreGrade = "S" | "A" | "B" | "C" | "D" | "F";

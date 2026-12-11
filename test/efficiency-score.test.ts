@@ -6,6 +6,7 @@ import {
   computeFrontierScore,
   emptyCounters,
   evaluateEfficiency,
+  baseTasks,
   EVAL_TASKS,
   getEvalTaskById,
   projectEfficiency,
@@ -206,10 +207,11 @@ describe("frontier score with a measured cost comparison", () => {
 });
 
 describe("reference baselines", () => {
-  const scaled = EVAL_TASKS.filter((t) => t.scale);
+  // A variant has no reference or baseline of its own.
+  const scaled = baseTasks().filter((t) => t.scale);
 
   it("every task declares a scale profile", () => {
-    expect(scaled.map((t) => t.id)).toEqual(EVAL_TASKS.map((t) => t.id));
+    expect(EVAL_TASKS.filter((t) => t.scale).map((t) => t.id)).toEqual(EVAL_TASKS.map((t) => t.id));
   });
 
   it.each(scaled.map((t) => t.id))("%s: the grader meters every phase of its profile", (taskId) => {

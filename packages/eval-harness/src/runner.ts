@@ -24,8 +24,10 @@ import {
   phaseMonthlyUsage,
   priceMonthlyUsage,
   primaryPhase,
-  EVAL_TASKS,
+  baseTasks,
   getEvalTaskById,
+  gradedTaskId,
+  isRequiredCheck,
   REFERENCE_BASELINES,
   runEvalWithRetries,
   type CheckResult,
@@ -735,7 +737,8 @@ export async function evaluateTask(
       efficiency = evaluateEfficiency(
         spec.scale,
         usage.phases,
-        options.ignoreBaseline ? undefined : REFERENCE_BASELINES[taskId],
+        // A variant is scored against the baseline of the task it is a variant of.
+        options.ignoreBaseline ? undefined : REFERENCE_BASELINES[gradedTaskId(taskId)],
         undefined,
         usage.background,
       );
@@ -766,7 +769,11 @@ export async function evaluateTask(
     }
     const budgetChecks = spec.budget ? [budgetCheck(spec.budget, efficiency)] : [];
     for (const c of budgetChecks) {
-      emit(c.passed ? "info" : "warn", "efficiency", `${c.passed ? "Within budget" : "Not within budget"}: ${c.detail}`);
+      emit(
+        c.passed ? "info" : "warn",
+        "efficiency",
+        `${c.passed ? "Within budget" : c.advisory ? "Over a budget the brief did not state (recorded, not required)" : "Not within budget"}: ${c.detail}`,
+      );
     }
     const limitChecks = usage?.limits ? [limitsCheck(usage.limits)] : [];
     for (const c of limitChecks) {
@@ -783,8 +790,8 @@ export async function evaluateTask(
 
     // Every check that is not architecture evidence must pass: the grader's,
     // the context probes', config assertions a task marks as required, and
-    // the budget.
-    const required = allChecks.filter((c) => c.category !== "architecture");
+    // the budget when the brief stated it.
+    const required = allChecks.filter(isRequiredCheck);
     const passedBehavior = required.filter((c) => c.passed).length;
     const status: EvalTaskResult["status"] =
       passedBehavior === required.length && score.total >= 70
@@ -895,7 +902,7 @@ export async function evaluateAllTasks(
   const taskIds =
     options.taskIds && options.taskIds.length > 0
       ? options.taskIds
-      : EVAL_TASKS.map((t) => t.id);
+      : baseTasks().map((t) => t.id);
 
   const retryFailedCount = Math.max(
     0,

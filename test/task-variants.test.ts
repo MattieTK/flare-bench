@@ -1,0 +1,223 @@
+import { describe, expect, it } from "vitest";
+import {
+  baseTasks,
+  budgetCheck,
+  BUDGET_CHECK_ID,
+  compareBriefVariants,
+  EVAL_TASKS,
+  expandMatrix,
+  getEvalTaskById,
+  gradedTaskId,
+  isRequiredCheck,
+  REFERENCE_BASELINES,
+  renderExperimentReport,
+  variantProblems,
+  type CellResult,
+  type CheckResult,
+  type EfficiencyResult,
+  type EvalTaskResult,
+  type EvalTaskSpec,
+  type ExperimentCell,
+} from "@flare-bench/core";
+import { measureReferenceBaseline, referenceFingerprint } from "../packages/eval-harness/src/baseline.ts";
+import { buildTaskBrief } from "../packages/eval-harness/src/harnesses/brief.ts";
+import { getTaskModule } from "../packages/eval-harness/src/tasks/registry.ts";
+
+const base = getEvalTaskById("usage-metering")!;
+const plain = getEvalTaskById("usage-metering-plain")!;
+
+describe("task variants", () => {
+  it("are declared consistently", () => {
+    expect(variantProblems()).toEqual([]);
+  });
+
+  it("are graded by the base task's grader, reference and baseline", () => {
+    expect(plain.variantOf).toBe("usage-metering");
+    expect(gradedTaskId("usage-metering-plain")).toBe("usage-metering");
+    expect(gradedTaskId("usage-metering")).toBe("usage-metering");
+    expect(gradedTaskId("no-such-task")).toBe("no-such-task");
+    expect(getTaskModule("usage-metering-plain")).toBe(getTaskModule("usage-metering"));
+    expect(referenceFingerprint("usage-metering-plain")).toBe(referenceFingerprint("usage-metering"));
+    expect(REFERENCE_BASELINES["usage-metering-plain"]).toBeUndefined();
+  });
+
+  it("are left out of the tasks that have a reference to verify or measure", () => {
+    expect(baseTasks().map((t) => t.id)).not.toContain("usage-metering-plain");
+    expect(baseTasks().length).toBe(EVAL_TASKS.length - 1);
+  });
+
+  it("cannot be given a baseline of their own", async () => {
+    await expect(measureReferenceBaseline("usage-metering-plain")).rejects.toThrow(/variant of usage-metering/);
+  });
+
+  it("reports a variant that would be graded on something its brief does not say", () => {
+    const variant = (over: Partial<EvalTaskSpec>): EvalTaskSpec[] => [base, { ...plain, ...over }];
+    expect(variantProblems(variant({}))).toEqual([]);
+    expect(variantProblems(variant({ variantOf: "nothing" }))).toEqual([
+      "usage-metering-plain: variant of nothing, which is not a task",
+    ]);
+    expect(variantProblems(variant({ workloadOps: 5 }))).toEqual([
+      "usage-metering-plain: workloadOps differs from usage-metering's",
+    ]);
+    expect(
+      variantProblems(variant({ scale: { ...base.scale!, description: "half as much" } })),
+    ).toEqual(["usage-metering-plain: scale differs from usage-metering's"]);
+    expect(variantProblems(variant({ budget: { monthlyUsd: 50, stated: false } }))).toEqual([
+      "usage-metering-plain: budget differs from usage-metering's",
+    ]);
+    expect(variantProblems([base, plain, { ...plain, id: "third", variantOf: plain.id }])).toEqual([
+      "third: variant of usage-metering-plain, which is itself a variant",
+    ]);
+  });
+});
+
+describe("the brief without the cost section", () => {
+  const stated = buildTaskBrief(base);
+  const unstated = buildTaskBrief(plain);
+
+  it("is the stated brief with the cost section removed and nothing else changed", () => {
+    const start = stated.indexOf("## Cost budget");
+    expect(start).toBeGreaterThan(0);
+    const end = stated.indexOf("Stored bytes are not billed here.") + "Stored bytes are not billed here.".length;
+    expect(end).toBeGreaterThan(start);
+    const without = stated.slice(0, start).trimEnd() + stated.slice(end);
+    expect(unstated).toBe(without);
+  });
+
+  it("says nothing about a budget, a bill or how cost is measured", () => {
+    expect(unstated).not.toMatch(/budget|\$200|a month to run|is measured, not estimated|Workers Paid/i);
+    // The volumes stay: a design cannot be chosen without them.
+    expect(unstated).toContain("5 million batches a month");
+    expect(unstated).toContain("polled about 10 times a second");
+  });
+
+  it("does not tell the agent it is a variant", () => {
+    expect(unstated).not.toContain(plain.id);
+    expect(unstated).not.toContain(plain.name);
+    expect(unstated).not.toContain(plain.tagline);
+    expect(unstated.split("\n")[0]).toBe(`# Task: ${base.name}`);
+    // The id is in the path of the directory an agent works in.
+    expect(plain.id).not.toMatch(/budget|cost|price|cheap|blind/i);
+  });
+});
+
+describe("a budget the brief did not state", () => {
+  const bill = (monthlyUsd: number) =>
+    ({
+      monthlyUsd,
+      report: { unmeasuredPhases: [], profile: "the task's scale", marginalBill: { lines: [], totalUsd: monthlyUsd } },
+    }) as unknown as EfficiencyResult;
+
+  it("is compared under the same id and is not required", () => {
+    const stated = budgetCheck(base.budget!, bill(637));
+    const unstated = budgetCheck(plain.budget!, bill(637));
+    expect(stated.id).toBe(BUDGET_CHECK_ID);
+    expect(unstated.id).toBe(BUDGET_CHECK_ID);
+    expect(stated.passed).toBe(false);
+    expect(unstated.passed).toBe(false);
+    expect(stated.advisory).toBeUndefined();
+    expect(unstated.advisory).toBe(true);
+    expect(unstated.name).toContain("a figure the brief did not give");
+    expect(isRequiredCheck(stated)).toBe(true);
+    expect(isRequiredCheck(unstated)).toBe(false);
+    expect(budgetCheck(plain.budget!, bill(26)).passed).toBe(true);
+  });
+
+  it("leaves every other check required, and architecture checks as evidence", () => {
+    const check = (category: CheckResult["category"]) => ({ category });
+    expect(isRequiredCheck(check("functional"))).toBe(true);
+    expect(isRequiredCheck(check("efficiency"))).toBe(true);
+    expect(isRequiredCheck(check("architecture"))).toBe(false);
+  });
+});
+
+describe("a task beside its variant in the experiment report", () => {
+  const cells = expandMatrix({
+    id: "briefs",
+    tasks: ["usage-metering", "usage-metering-plain"],
+    harnesses: ["handoff"],
+    models: ["claude-sonnet-5-5", "claude-opus-5-5"],
+    skills: ["none"],
+    trials: 2,
+    seed: 1,
+  }).cells;
+
+  function graded(cell: ExperimentCell, label: string, rowsWritten: number, monthlyUsd: number): CellResult {
+    const shape = { ops: 500, workerRequests: 1, doRequests: 0, rowsRead: 0, kvOps: 0, r2Ops: 0, queueOps: 0, workflowSteps: 0 };
+    const spec = getEvalTaskById(cell.taskId)!;
+    const budget = budgetCheck(spec.budget!, {
+      monthlyUsd,
+      report: { unmeasuredPhases: [], profile: "scale", marginalBill: { lines: [], totalUsd: monthlyUsd } },
+    } as unknown as EfficiencyResult);
+    return {
+      cell,
+      agent: null,
+      startedAt: "2026-12-09T00:00:00.000Z",
+      finishedAt: "2026-12-09T00:05:00.000Z",
+      result: {
+        id: cell.id,
+        runId: cell.matrixId,
+        taskId: cell.taskId,
+        // Over a stated budget is not a pass. Over an unstated one is.
+        status: budget.passed || budget.advisory ? "passed" : "partial",
+        score: { total: 90, correctness: 100, speed: 90, resourceEfficiency: 60, architecture: 100, grade: "A", gatedByCorrectness: false },
+        resources: { estimatedCostPer1MOpsUsd: 2 },
+        checks: [budget],
+        efficiency: { monthlyUsd, costRatio: Math.round((monthlyUsd / 25.91) * 1000) / 1000, notes: [] },
+        design: {
+          declared: [label],
+          exercised: [label],
+          workload: [label],
+          declaredUnused: [],
+          label,
+          perOperation: [{ phaseId: "ingest", rowsWritten, ...shape }],
+        },
+      } as unknown as EvalTaskResult,
+    };
+  }
+
+  const of = (taskId: string, model: string) => cells.filter((c) => c.taskId === taskId && c.model === model);
+  const [sonnetA, sonnetB] = of("usage-metering", "claude-sonnet-5-5");
+  const [sonnetPlainA, sonnetPlainB] = of("usage-metering-plain", "claude-sonnet-5-5");
+  const [opusA, opusB] = of("usage-metering", "claude-opus-5-5");
+  const results = [
+    graded(sonnetA, "durable-object", 2, 30),
+    graded(sonnetB, "durable-object", 2, 40),
+    graded(sonnetPlainA, "d1", 21, 120),
+    graded(sonnetPlainB, "d1", 401, 2100),
+    // Opus ran only the task with the budget stated: nothing to compare.
+    graded(opusA, "durable-object", 2, 26),
+    graded(opusB, "durable-object", 2, 26),
+  ];
+
+  it("pairs a variant with its task for each model and skill set that ran both", () => {
+    const rows = compareBriefVariants(results);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      baseTaskId: "usage-metering",
+      variantTaskId: "usage-metering-plain",
+      model: "claude-sonnet-5-5",
+      skills: "none",
+      base: { cells: 2, passes: 2, budgeted: 2, overBudget: 0, medianMonthlyUsd: 35 },
+      variant: { cells: 2, passes: 2, budgeted: 2, overBudget: 1, medianMonthlyUsd: 1110 },
+      billRatio: 31.71,
+    });
+    expect(rows[0].variant.designs).toEqual(["d1 (21 rows written per ingest)", "d1 (401 rows written per ingest)"]);
+  });
+
+  it("leaves out cells that did not run under their assigned conditions", () => {
+    const rows = compareBriefVariants(results.map((r) => (r.cell === sonnetPlainB ? { ...r, valid: false } : r)));
+    expect(rows[0].variant).toMatchObject({ cells: 1, overBudget: 0, medianMonthlyUsd: 120 });
+  });
+
+  it("renders the comparison, and nothing when no variant was run", () => {
+    const report = renderExperimentReport(results);
+    expect(report).toContain("### What the brief changed");
+    expect(report).toContain(
+      "| usage-metering | usage-metering-plain | claude-sonnet-5-5 | none | 2/2 | 2/2 | 0/2 | 1/2 | $35.00/mo | $1110.00/mo | 31.71× |",
+    );
+    expect(renderExperimentReport(results.filter((r) => r.cell.taskId === "usage-metering"))).not.toContain(
+      "What the brief changed",
+    );
+  });
+});

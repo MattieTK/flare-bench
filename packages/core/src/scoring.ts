@@ -53,6 +53,15 @@ export function scoreToGrade(score: number): ScoreGrade {
  * Includes an explicit anti-gaming gate: if functional/concurrency/fault correctness is < 50%,
  * speed and resource sub-scores are linearly attenuated so broken fast answers cannot win.
  */
+/**
+ * Whether a check must pass for the task to pass. Architecture checks are
+ * evidence about how the app was built, and an advisory check is a
+ * measurement against something the brief did not ask for.
+ */
+export function isRequiredCheck(check: Pick<CheckResult, "category" | "advisory">): boolean {
+  return check.category !== "architecture" && !check.advisory;
+}
+
 export function computeFrontierScore(
   spec: EvalTaskSpec,
   checks: CheckResult[],

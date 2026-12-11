@@ -1,7 +1,7 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { EvalTaskResult, LiveRunEvent } from "@flare-bench/core";
+import { isRequiredCheck, type EvalTaskResult, type LiveRunEvent } from "@flare-bench/core";
 import { evaluateTask } from "./runner.ts";
 import { getTaskModule, TASK_MODULES } from "./tasks/registry.ts";
 import type { CalibrationSolution, TaskGraderModule } from "./types.ts";
@@ -67,7 +67,7 @@ export function calibrationProblems(expect: CalibrationSolution["expect"], resul
 }
 
 function failingChecks(result: EvalTaskResult): string[] {
-  return result.checks.filter((c) => !c.passed && c.category !== "architecture").map((c) => c.id);
+  return result.checks.filter((c) => !c.passed && isRequiredCheck(c)).map((c) => c.id);
 }
 
 const DETAIL_LIMIT = 600;
@@ -75,7 +75,7 @@ const DETAIL_LIMIT = 600;
 function failingCheckDetails(result: EvalTaskResult): Record<string, string> {
   const details: Record<string, string> = {};
   for (const check of result.checks) {
-    if (check.passed || check.category === "architecture") continue;
+    if (check.passed || !isRequiredCheck(check)) continue;
     const detail = check.detail ?? "";
     details[check.id] = detail.length > DETAIL_LIMIT ? `${detail.slice(0, DETAIL_LIMIT)}…` : detail;
   }
