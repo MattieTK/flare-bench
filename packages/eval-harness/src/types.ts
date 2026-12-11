@@ -29,9 +29,33 @@ export interface GraderContext {
     message: string,
     data?: Record<string, unknown>,
   ) => void;
+  /**
+   * For a task with a predecessor: what its `load` returned, which is what
+   * the grader knows about the data the app was deployed over.
+   */
+  inherited?: unknown;
 }
 
-/** What `afterRestart` is given: the restarted app, and a way to kill it. */
+/** What a predecessor's `load` is given: the live app as it is today, served locally. */
+export type PredecessorContext = Pick<GraderContext, "baseUrl" | "projectDir" | "persistDir" | "spec" | "emit">;
+
+/**
+ * The app that is live before the candidate is deployed. A task that has
+ * one is a change to a running service: the predecessor is built and served
+ * first, `load` puts data in through its API, it is stopped, and the
+ * candidate is served over the local state it left, which is what a deploy
+ * does. Durable Object data is found again by the Worker's name and the
+ * class's name, so a candidate that changes either starts empty, locally as
+ * in production.
+ */
+export interface Predecessor {
+  /** The predecessor's project. Usually the task's starter too: the agent is given the live app's source. */
+  dir: string;
+  /** Loads the predecessor. What it resolves with reaches every later stage as `ctx.inherited`. */
+  load(ctx: PredecessorContext): Promise<unknown>;
+}
+
+/** What `afterUpgrade` and `afterRestart` are given: the app, and a way to kill it. */
 export interface RestartContext extends GraderContext {
   /**
    * Kills the app without warning, the way a failing host does: no signal it
@@ -82,6 +106,16 @@ export interface TaskGraderModule {
    * lived only in memory is gone. `carry` is what `grade` returned.
    */
   afterRestart?(ctx: RestartContext, carry: unknown): Promise<CheckResult[]>;
+  /** The app that is live today, for a task that changes a running service. */
+  predecessor?: Predecessor;
+  /**
+   * Checks the candidate the first time it is served over the predecessor's
+   * data, before `grade` and before anything is measured: that what was
+   * there is still there, that the first requests are answered, and, with
+   * `ctx.crash`, that being killed part-way through whatever it does to the
+   * old data loses none of it. Needs `predecessor`.
+   */
+  afterUpgrade?(ctx: RestartContext): Promise<CheckResult[]>;
   /**
    * Other solutions to the task with a known verdict, for checking the grader
    * itself: a sound design that must pass, a wasteful one that must be caught.

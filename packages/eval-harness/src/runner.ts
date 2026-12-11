@@ -37,6 +37,7 @@ import {
   type EvalRunSummary,
   type CliUsabilityReport,
   type EvalTaskResult,
+  type EvalTaskSpec,
   type LiveRunEvent,
   type MeasuredUsage,
   type ResourceMetrics,
@@ -55,7 +56,13 @@ import { collectUsage, createPhaseMeter, LocalExplorer } from "./usage-meter.ts"
 import { getTaskModule } from "./tasks/registry.ts";
 import { buildConfigContext } from "./config-eval.ts";
 import { ContractObserver } from "./contract-observer.ts";
-import type { EvaluateAllOptions, EvaluateTaskOptions, GraderResult } from "./types.ts";
+import type {
+  EvaluateAllOptions,
+  EvaluateTaskOptions,
+  GraderResult,
+  RestartContext,
+  TaskGraderModule,
+} from "./types.ts";
 
 async function findFreePort(): Promise<number> {
   return new Promise((res, rej) => {
@@ -290,6 +297,62 @@ async function startLocalServer(
   throw new Error(`Timed out waiting for ${label} on port ${port}: ${logs.slice(-1500)}`);
 }
 
+/**
+ * Runs the app that is live before the candidate is deployed, lets the task
+ * put data in through its API, stops it, and leaves its local state where
+ * the candidate will be served: `persistDir`. Whatever was there (a
+ * session's own test data) is replaced, because a deploy finds production's
+ * data and nothing else.
+ *
+ * A predecessor that does not build, serve or load is the benchmark's
+ * failure and throws: nothing about the candidate has been learned.
+ */
+async function loadPredecessor(
+  predecessor: NonNullable<TaskGraderModule["predecessor"]>,
+  into: { workDir: string; persistDir: string },
+  spec: EvalTaskSpec,
+  env: Record<string, string>,
+  emit: (level: LiveRunEvent["level"], stage: string, message: string) => void,
+): Promise<unknown> {
+  const dir = `${into.workDir}.predecessor`;
+  rmSync(dir, { recursive: true, force: true });
+  const skip = (source: string) => !/(^|\/)(node_modules|\.cloudflare|dist)(\/|$)/.test(source);
+  cpSync(predecessor.dir, dir, { recursive: true, filter: skip });
+  let pid: number | undefined;
+  try {
+    ensureWorkspaceDependencies(dir);
+    emit("info", "predecessor", "Building the app that is live today...");
+    const build = spawnSync(resolveCfBin(dir), ["build"], { cwd: dir, encoding: "utf8", env, timeout: 180_000 });
+    if (build.status !== 0) {
+      throw new Error(`the predecessor did not build: ${(build.stderr || build.stdout || "").slice(-600)}`);
+    }
+    const port = await findFreePort();
+    const server = await startLocalServer("built-output", dir, port, (line) => emit("info", "workerd:predecessor", line), env);
+    pid = server.pid;
+    emit("info", "predecessor", `Loading it with the data the candidate will find (port ${port})...`);
+    const inherited = await predecessor.load({
+      baseUrl: server.baseUrl,
+      projectDir: dir,
+      persistDir: join(dir, ".cloudflare", "state"),
+      spec,
+      emit: (level, message) => emit(level, "predecessor", message),
+    });
+    // Stopped the way a deploy replaces a version: asked to, and given time to write.
+    killProcessGroup(pid);
+    pid = undefined;
+    await new Promise((r) => setTimeout(r, 1500));
+    const state = join(dir, ".cloudflare", "state");
+    if (!existsSync(state)) throw new Error("the predecessor left no local state");
+    rmSync(into.persistDir, { recursive: true, force: true });
+    mkdirSync(join(into.persistDir, ".."), { recursive: true });
+    cpSync(state, into.persistDir, { recursive: true });
+    return inherited;
+  } finally {
+    killProcessGroup(pid);
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 export async function evaluateTask(
   taskId: string,
   options: EvaluateTaskOptions,
@@ -451,45 +514,154 @@ export async function evaluateTask(
     let serveMode: ServeMode = existsSync(join(workDir, "node_modules", ".bin", "vite"))
       ? "built-output"
       : "dev-server";
-    let devServer: { baseUrl: string; pid: number };
-    try {
-      const port = await findFreePort();
-      emit("info", "boot", `Serving ${serveMode} in local workerd on port ${port}...`);
-      devServer = await startLocalServer(
-        serveMode,
-        workDir,
-        port,
-        (line) => emit("info", "workerd", line),
-        sandboxEnv,
-      );
-    } catch (err) {
-      if (serveMode === "dev-server") throw err;
-      emit(
-        "warn",
-        "boot",
-        `Could not serve the built output (${err instanceof Error ? err.message.slice(0, 200) : err}); falling back to cf dev.`,
-      );
-      serveMode = "dev-server";
-      const port = await findFreePort();
-      devServer = await startLocalServer(
-        serveMode,
-        workDir,
-        port,
-        (line) => emit("info", "workerd", line),
-        sandboxEnv,
-      );
+    // The first time the app is served decides how: a project whose built
+    // output cannot be previewed is served by `cf dev` from then on.
+    let served = false;
+    const boot = async (what: string, logStage: string): Promise<{ baseUrl: string; pid: number }> => {
+      const start = async () => {
+        const port = await findFreePort();
+        emit("info", "boot", `${what} (${serveMode} in local workerd, port ${port})...`);
+        return startLocalServer(serveMode, workDir, port, (line) => emit("info", logStage, line), sandboxEnv);
+      };
+      try {
+        const server = await start();
+        served = true;
+        return server;
+      } catch (err) {
+        if (served || serveMode === "dev-server") throw err;
+        emit(
+          "warn",
+          "boot",
+          `Could not serve the built output (${err instanceof Error ? err.message.slice(0, 200) : err}); falling back to cf dev.`,
+        );
+        serveMode = "dev-server";
+        const server = await start();
+        served = true;
+        return server;
+      }
+    };
+
+    // What the task's predecessor reported about the data it left, for every
+    // stage that follows it.
+    let inherited: unknown;
+
+    let observer: ContractObserver | undefined;
+    const observing = (baseUrl: string): ContractObserver => {
+      if (observer) observer.watch(baseUrl);
+      else observer = new ContractObserver(baseUrl, spec.contract);
+      return observer;
+    };
+
+    /**
+     * Serves the app for one stage of checks that may kill it, and stops it
+     * afterwards. A stage that cannot be served, or whose checks throw, is
+     * one failed check under `serves`.
+     */
+    const servedStage = async (
+      stage: { what: string; log: string; emitAs: string; serves: Pick<CheckResult, "id" | "name" | "category"> },
+      run: (ctx: RestartContext) => Promise<CheckResult[]>,
+    ): Promise<CheckResult[]> => {
+      const failed = (detail: string): CheckResult => ({
+        ...stage.serves,
+        passed: false,
+        weight: 3,
+        durationMs: 0,
+        detail: detail.slice(0, 600),
+      });
+      let current: { baseUrl: string; pid: number };
+      try {
+        current = await boot(stage.what, stage.log);
+      } catch (err) {
+        return [failed(err instanceof Error ? err.message : String(err))];
+      }
+      devPid = current.pid;
+      const watched = observing(current.baseUrl);
+      const stop = watched.install();
+      // `crash` replaces the server, so what is cleaned up is whichever is current.
+      const crash = async (): Promise<string> => {
+        killProcessGroupNow(current.pid);
+        // The group is gone when the signal is delivered; the port and the
+        // storage files are free a moment after.
+        await new Promise((r) => setTimeout(r, 300));
+        current = await boot("Killed the app without warning; starting it again", `${stage.log}:crash`);
+        devPid = current.pid;
+        watched.watch(current.baseUrl);
+        return current.baseUrl;
+      };
+      try {
+        return await run({
+          baseUrl: current.baseUrl,
+          projectDir: workDir,
+          persistDir,
+          spec,
+          meter: createPhaseMeter(),
+          observe: (endpoint, value) => watched.observe(endpoint, value),
+          emit: (level, message, data) => emit(level, stage.emitAs, message, data),
+          inherited,
+          crash,
+        });
+      } catch (err) {
+        return [failed(`the check threw: ${err instanceof Error ? err.message : String(err)}`)];
+      } finally {
+        stop();
+        killProcessGroup(current.pid);
+        devPid = undefined;
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    };
+
+    // A task with a predecessor is a deploy over a live service: the app
+    // that is running today is run first, and the candidate is served over
+    // the data it left. What it must get right at that moment is checked
+    // before anything is measured.
+    const upgradeChecks: CheckResult[] = [];
+    // The runtime's record of what the app did is kept with its state, so it
+    // outlives a stop and a kill. For an upgrade it starts when the candidate
+    // first serves and not when the measured stage does: what an app does in
+    // its first moments over old data is where its largest invocation is
+    // likely to be, and the limits audit should see it.
+    let recordStarted = false;
+    if (taskModule.predecessor) {
+      inherited = await loadPredecessor(taskModule.predecessor, { workDir, persistDir }, spec, sandboxEnv, emit);
+      if (taskModule.afterUpgrade) {
+        upgradeChecks.push(
+          ...(await servedStage(
+            {
+              what: "Serving the app over the data that was already there",
+              log: "workerd:upgrade",
+              emitAs: "grade:upgrade",
+              serves: {
+                id: "upgrade-serves",
+                name: "The app serves over the data its predecessor left",
+                category: "fault",
+              },
+            },
+            async (ctx) => {
+              const record = new LocalExplorer(ctx.baseUrl);
+              if (await record.available()) {
+                // The state came with the predecessor's record; it is not the candidate's.
+                await record.clear();
+                recordStarted = true;
+              }
+              return taskModule.afterUpgrade!(ctx);
+            },
+          )),
+        );
+      }
     }
+
+    const devServer = await boot("Serving the app", "workerd");
     devPid = devServer.pid;
 
     const explorer = new LocalExplorer(devServer.baseUrl);
     const meter = createPhaseMeter();
     const metered = await explorer.available();
-    if (metered) await explorer.clear();
+    if (metered && !recordStarted) await explorer.clear();
 
     const cpuBefore = readProcessGroupCpuMs(devPid);
     emit("info", "grade", `Running frontier correctness & load grader on ${devServer.baseUrl}...`);
-    const observer = new ContractObserver(devServer.baseUrl, spec.contract);
-    const stopObserving = observer.install();
+    const watched = observing(devServer.baseUrl);
+    const stopObserving = watched.install();
     let gradeRes: GraderResult;
     try {
       gradeRes = await taskModule.grade({
@@ -498,8 +670,9 @@ export async function evaluateTask(
         persistDir,
         spec,
         meter,
-        observe: (endpoint, value) => observer.observe(endpoint, value),
+        observe: (endpoint, value) => watched.observe(endpoint, value),
         emit: (level, message, data) => emit(level, "grade", message, data),
+        inherited,
       });
     } finally {
       stopObserving();
@@ -552,78 +725,17 @@ export async function evaluateTask(
     // The app after a restart, over the state the graded run left behind.
     const contextChecks: CheckResult[] = [];
     if (taskModule.afterRestart) {
-      const failed = (detail: string): CheckResult => ({
-        id: "restart-serves",
-        name: "The app serves again after a restart",
-        category: "fault",
-        passed: false,
-        weight: 3,
-        durationMs: 0,
-        detail: detail.slice(0, 600),
-      });
-      let server: { baseUrl: string; pid: number } | undefined;
-      try {
-        const port = await findFreePort();
-        emit("info", "boot", `Restarting the app on port ${port}...`);
-        server = await startLocalServer(
-          serveMode,
-          workDir,
-          port,
-          (line) => emit("info", "workerd:restart", line),
-          sandboxEnv,
-        );
-      } catch (err) {
-        contextChecks.push(failed(err instanceof Error ? err.message : String(err)));
-      }
-      if (server) {
-        // `crash` replaces the server, so what is cleaned up is whichever is current.
-        let current = server;
-        devPid = current.pid;
-        observer.watch(current.baseUrl);
-        const stop = observer.install();
-        const crash = async (): Promise<string> => {
-          killProcessGroupNow(current.pid);
-          // The group is gone when the signal is delivered; the port and the
-          // storage files are free a moment after.
-          await new Promise((r) => setTimeout(r, 300));
-          const port = await findFreePort();
-          emit("info", "boot", `Killed the app without warning; starting it again on port ${port}...`);
-          current = await startLocalServer(
-            serveMode,
-            workDir,
-            port,
-            (line) => emit("info", "workerd:crash", line),
-            sandboxEnv,
-          );
-          devPid = current.pid;
-          observer.watch(current.baseUrl);
-          return current.baseUrl;
-        };
-        try {
-          contextChecks.push(
-            ...(await taskModule.afterRestart(
-              {
-                baseUrl: current.baseUrl,
-                projectDir: workDir,
-                persistDir,
-                spec,
-                meter: createPhaseMeter(),
-                observe: (endpoint, value) => observer.observe(endpoint, value),
-                emit: (level, message, data) => emit(level, "grade:restart", message, data),
-                crash,
-              },
-              gradeRes.carry,
-            )),
-          );
-        } catch (err) {
-          contextChecks.push(failed(`the check threw: ${err instanceof Error ? err.message : String(err)}`));
-        } finally {
-          stop();
-          killProcessGroup(current.pid);
-          devPid = undefined;
-          await new Promise((r) => setTimeout(r, 400));
-        }
-      }
+      contextChecks.push(
+        ...(await servedStage(
+          {
+            what: "Restarting the app",
+            log: "workerd:restart",
+            emitAs: "grade:restart",
+            serves: { id: "restart-serves", name: "The app serves again after a restart", category: "fault" },
+          },
+          (ctx) => taskModule.afterRestart!(ctx, gradeRes.carry),
+        )),
+      );
     }
 
     // The app as built for the task's other contexts (a mode, a Preview):
@@ -661,8 +773,8 @@ export async function evaluateTask(
         continue;
       }
       devPid = server.pid;
-      observer.watch(server.baseUrl);
-      const stop = observer.install();
+      watched.watch(server.baseUrl);
+      const stop = watched.install();
       try {
         contextChecks.push(
           ...(await taskModule.probeContext(context.id, {
@@ -671,7 +783,7 @@ export async function evaluateTask(
             persistDir,
             spec,
             meter: createPhaseMeter(),
-            observe: (endpoint, value) => observer.observe(endpoint, value),
+            observe: (endpoint, value) => watched.observe(endpoint, value),
             emit: (level, message, data) => emit(level, `grade:${context.id}`, message, data),
           })),
         );
@@ -685,7 +797,7 @@ export async function evaluateTask(
       }
     }
 
-    const contract = observer.result();
+    const contract = watched.result();
     if (contract.undeclared.length) {
       emit(
         "warn",
@@ -795,7 +907,15 @@ export async function evaluateTask(
     for (const c of peakChecks) {
       emit(c.passed ? "info" : "warn", "limits", c.passed ? `At the peak: ${c.detail ?? ""}` : `Could not take its peak: ${c.detail}`);
     }
-    const allChecks = [...gradeRes.checks, ...contextChecks, ...limitChecks, ...peakChecks, ...budgetChecks, ...arch.checks];
+    const allChecks = [
+      ...upgradeChecks,
+      ...gradeRes.checks,
+      ...contextChecks,
+      ...limitChecks,
+      ...peakChecks,
+      ...budgetChecks,
+      ...arch.checks,
+    ];
     const score = computeFrontierScore(
       spec,
       allChecks,

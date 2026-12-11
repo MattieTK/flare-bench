@@ -41,6 +41,16 @@ export function referenceFingerprint(taskId: string): string {
     hash.update("\0");
   }
   hash.update(readFileSync(join(mod.referenceDir, "..", "grader.ts")));
+  // The data a candidate is deployed over is part of the workload. Tasks
+  // without a predecessor hash exactly as they did before there were any.
+  if (mod.predecessor) {
+    for (const file of listFiles(mod.predecessor.dir)) {
+      hash.update(relative(mod.predecessor.dir, file));
+      hash.update("\0");
+      hash.update(readFileSync(file));
+      hash.update("\0");
+    }
+  }
   hash.update(JSON.stringify(spec.scale ?? null));
   hash.update(RATE_CARD_RETRIEVED_AT);
   return hash.digest("hex").slice(0, 16);
