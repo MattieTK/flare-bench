@@ -1,4 +1,6 @@
 export * from "./types.ts";
+export * from "./rate-card.ts";
+export * from "./usage.ts";
 export * from "./pricing.ts";
 export * from "./scoring.ts";
 export * from "./tasks.ts";
