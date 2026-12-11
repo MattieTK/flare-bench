@@ -4,3 +4,4 @@ export * from "./static-audit.ts";
 export * from "./agent-runner.ts";
 export * from "./runner.ts";
 export * from "./tasks/registry.ts";
+export * from "./cli-recorder/index.ts";

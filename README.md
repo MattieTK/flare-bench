@@ -50,6 +50,20 @@ Cells run trial-major with variant order shuffled per (trial, task) block, so an
 
 ---
 
+### CLI usability telemetry
+
+Every `cf` (and `wrangler`) invocation an agent makes is recorded by a Node preload ([packages/eval-harness/src/cli-recorder/recorder.cjs](packages/eval-harness/src/cli-recorder/recorder.cjs)) that works however the CLI is launched — `npx`, npm scripts, `node_modules/.bin`, a global install. It logs argv, exit code, duration and output tails, and forces an invalid API token so a session can never reach a real account.
+
+[packages/core/src/cli-usability.ts](packages/core/src/cli-usability.ts) turns a session's log into a `CliUsabilityReport` attached to each eval result (`result.cli`): invented commands and flags, retries before a command worked, commands that never worked, `wrangler` fallbacks, whether the agent used `cf cli search` / `cf docs search` before guessing, and time to first green `cf build`. `rankCommandFriction()` aggregates across sessions to show which commands trip up every agent — a usability backlog for the CLI itself.
+
+```bash
+pnpm exec tsx packages/cli/src/index.ts cli analyze --log cli.jsonl
+```
+
+Known limit: output from a child process that inherits stdio (e.g. Vite rejecting a flag forwarded by `cf dev`) is not captured, so those failures are classified by command rather than by message.
+
+---
+
 ## Direction 2 — Containerized `cf` CLI & Framework Generator Matrix
 
 Located in [packages/migration-bench/](packages/migration-bench/) and [packages/core/src/frameworks.ts](packages/core/src/frameworks.ts). Runs isolated inside the `flare-bench-runner` container against the latest upstream generator and latest `cf` CLI through a **7-stage pipeline**:
