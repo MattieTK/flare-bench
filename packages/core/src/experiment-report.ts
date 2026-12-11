@@ -21,6 +21,7 @@ import { describeDesign } from "./design.ts";
 import { describeEgress, type EgressRecord } from "./egress.ts";
 import { BUDGET_CHECK_ID } from "./efficiency-score.ts";
 import { PEAK_CHECK_ID } from "./peak-throughput.ts";
+import { renderRegradings, type Grading } from "./regrading.ts";
 import { isRequiredCheck } from "./scoring.ts";
 import { getEvalTaskById } from "./tasks.ts";
 import type { CheckResult, EvalTaskResult } from "./types.ts";
@@ -50,6 +51,14 @@ export interface CellResult {
    * list, the hosts the session reached and the hosts it was refused.
    */
   egress?: EgressRecord;
+  /** What graded the cell, and a hash of the source it graded: see `Grading`. */
+  grader?: string;
+  source?: string;
+  /**
+   * What earlier gradings of the same cell found, oldest first. Everything
+   * else in the result is the latest grading's.
+   */
+  earlier?: Grading[];
 }
 
 /** The cells a report may count: everything not marked invalid. */
@@ -849,6 +858,7 @@ export function renderExperimentReport(
       for (const w of r.result.usage!.warnings) lines.push(`- \`${r.cell.id}\` (${r.result.status}): ${w.replace(/\s+/g, " ").trim()}`);
     }
   }
+  lines.push(...renderRegradings(results));
   // What each confined session asked the network for. A refusal is not a fault of the session: it is what it reached for.
   const confined = results.filter((r) => r.egress?.policy.mode === "allowlist");
   if (confined.length > 0) {

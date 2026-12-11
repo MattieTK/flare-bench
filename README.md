@@ -75,11 +75,12 @@ One cell is one directory ([packages/eval-harness/src/cells.ts](packages/eval-ha
   workspace/     the project the agent worked in
   session/       transcript, stderr, the command line, the agent's private home
   cli.jsonl      every cf / wrangler invocation the agent made
-  result.json    the graded CellResult
+  result.json    the graded CellResult: the latest grading
+  gradings/      the results it replaced, when the cell has been graded more than once
 ```
 
 - **Staging** copies the task starter, gives the workspace its own copy of `node_modules` (a copy-on-write clone, so an agent that installs a package cannot change what the next cell sees) and wraps the workspace's `cf` so every invocation is recorded and cannot reach a Cloudflare account, whatever environment it is run from.
-- **Grading never touches the workspace.** It copies the project's source to a scratch directory, installs from its manifest, builds and serves that. The result does not depend on build output, local state or packages the agent left behind, and any cell can be graded again later (`matrix grade --cell-dir`). Apps are graded one at a time even when sessions run concurrently, because latency is part of the score.
+- **Grading never touches the workspace.** It copies the project's source to a scratch directory, installs from its manifest, builds and serves that. The result does not depend on build output, local state or packages the agent left behind, and any cell can be graded again later (`matrix regrade`, which keeps the grading it replaces: [graded again](#graded-again-which-verdicts-hold)). Apps are graded one at a time even when sessions run concurrently, because latency is part of the score.
 - **An agent that crashes, times out or builds nothing is a result.** Only infrastructure failures (harness not installed, staging failed) are errors; those cells are retried on the next `matrix run`.
 - **One session at a time on a shared host.** `--concurrency` above 1 runs sessions side by side on this machine, and they are not isolated from each other: in the first pilot two sessions took the same port and one ran `pkill -f workerd`, stopping every other cell's server. Telling agents to "use a port nobody else is likely to hold" did not help: in the second pilot three of four sessions picked 18793. So staging reserves a block of ten ports for each cell and the brief names them, and tells agents to stop only their own processes by id. The CLI still warns, and comparable results need one session at a time until cells run in containers.
 - **Invalid cells are kept but not counted.** If the session-start audit shows the cell did not run in its assigned skills arm, or the session never reached the model, the cell is graded, marked `valid: false` with reasons, and listed under "Excluded cells" in the report. "Never reached the model" is counted in model turns, and the harness's own messages are not turns: Claude Code writes an API error (a key that is not one, a provider that is down) as an assistant message under the model name `<synthetic>`, and reports `num_turns: 1` for it. Counted as written, a session stopped at "Invalid API key" was a valid cell of one turn that built nothing, and would have gone into its variant's pass rate as a failure of the model. The first run of the pinned CLI in a cell container showed this ([test/fixtures/claude-code-invalid-key.jsonl](test/fixtures/claude-code-invalid-key.jsonl) is its transcript); such a message is now left out of the count, and turns a session had before its provider failed still count.
@@ -385,7 +386,7 @@ What it does not do:
 - **It cannot tell a sweep that stops short of the limit from one that does not**, which is why that is a finding.
 - **It multiplies by more than a hundred.** 300 accounts stand for 40,000. A build whose cost for each thing falls as there are more of them, or rises, is billed as if it did neither.
 - **It adds about two and a half minutes to a grade.**
-- **One task declares a standing population.** The ledger's two million accounts and the metering task's customers are the same kind of thing, and neither is held at rest yet.
+- **One task declares a standing population.** The ledger's two million accounts are the same kind of thing and are not held at rest yet. The metering task's customers need no such stretch: its suite makes all 10,000 of them, so its steady traffic is already measured at the brief's size.
 
 ---
 
@@ -712,6 +713,49 @@ It errs on the app's side, and the error is known. A build that works through th
 Graded this way, all eight builds of the ledger's pilot pass the check. Five answer their first reads in 0.2 to 1.0 seconds. The three whose alarm runs for five or ten seconds answer in 5.2, 10.0 and 12.7 seconds by the clock, every millisecond of it silence, and fail the advisory check and nothing else.
 
 The calibration solution `all-at-once` is the same case at its limit: one invocation that sends all 11,372 accounts to their new homes, and a runtime that answers nothing for about forty seconds while it does. It used to fail the first reads, which made the suite look as if it caught that design. What would stop it in production is the limit of 10,000 subrequests in an invocation, which [this harness cannot see](#limits-production-enforces-and-a-laptop-does-not). So it is now declared to pass, with two things that must still be recorded: the advisory check failing, and the warning that the record has a gap. A known miss is in the calibration set as a miss.
+
+---
+
+### Graded again: which verdicts hold
+
+A cell can be graded any number of times, because grading works on a copy. Through two pilots that was done by hand, with a script that moved result files aside, and it found two different things. A grader that had changed gave six of twelve builds another verdict, which is what changing it was for. And one build, graded three times in a night by one grader, passed, failed and passed: its verdict was the second of the minute at which the rollback began ([the rollback stage](#taken-back-the-rollback-stage)). One `result.json` shows neither, and the script's file names were the only record of which grader had produced which file.
+
+So grading again is a command, and a result says what it is a result of ([packages/core/src/regrading.ts](packages/core/src/regrading.ts), [packages/eval-harness/src/cells.ts](packages/eval-harness/src/cells.ts)):
+
+```bash
+pnpm bench:matrix regrade --work <dir> --dry-run          # the cells the current grader has not graded, and how long they will take
+pnpm bench:matrix regrade --work <dir> --budget-min 110   # grade them, one at a time, beginning none that would not finish in time
+pnpm bench:matrix regrade --work <dir> --all --until 2    # every cell, until each has two gradings by the current grader
+```
+
+- **A result names its grader and its source.** `grader` is the hash a reference baseline is already tied to: the task's grader, its reference, the data a candidate is deployed over, the scale and the rate card. `source` is a hash of the project that was graded, by path and content, leaving out what grading leaves out (installed packages, build output, local state).
+- **Nothing is overwritten.** The result being replaced moves, whole, to `gradings/<n>.json`, and what it found (verdict, score, bill, grader, source) travels in the new result's `earlier`. `matrix collect` still yields one result for each cell, the latest, and everything else in a report counts that one.
+- **What the session did is not measured again.** How long it ran, what it said, what it cost and whether it ran under its assigned conditions come from the result already there. An excluded cell stays excluded.
+- **By default it grades what is stale**: cells whose latest grading was by another grader than this checkout's, or by none on record. Run a second time it has nothing to do. `--all` takes every graded cell, `--until <n>` those with fewer than n gradings by the current grader, and `--only passed|not-passed` and `--cell <text>` narrow either.
+- **`--budget-min`** is there because a grade of the rollback task takes nine minutes and whatever waits on the command does not wait for ever. No grading is begun that would not end inside the budget, going by how long that cell's last one took. What is left is reported, and the next run takes it up.
+- **A grading that throws leaves the cell as it was.** The command goes on to the next cell and exits 1.
+
+The report has a section for it when any cell has more than one grading. A verdict is the status and the required checks failed, and a cell's gradings compare in one of three ways:
+
+- **Held**: every grading gave the same verdict.
+- **Moved**: the verdict differs, and never between two gradings known to be like for like. The grader changed, or the source did, or an older result does not say.
+- **Not settled**: the same grader gave the same source two verdicts. Nothing changed between those gradings, so something the grader does not hold still is deciding, and the latest is no more to be believed than the one before it. When the grader that did so is an earlier one, and the grader that graded the cell last has said the same thing each time, the report says that instead: the grader was the fault, and it has been changed.
+
+Cells that held are counted. The others are listed, grading by grading, with the grader and source of each. Bills are compared only between like gradings: the widest difference across a cell's, over their median. A cell whose source differs between gradings is named, because its gradings are of more than one build.
+
+**Run on the two pilots of [the rollback task](#task-a-deploy-that-can-be-taken-back).** Their earlier gradings were adopted first: each result file kept by hand became a grading of its cell, with the grader of the commit it had been graded at. The source's hash could be recorded afterwards only because no file of any workspace had been modified since before its first grading. Twelve of pilot 13's twenty builds had been graded by the current grader that way, by hand, before the command existed. The command found the eight that had not, and graded them in 64 minutes.
+
+- *Pilot 13: 20 builds, 51 gradings by two graders, and 19 held.* The eleven that failed fail again, each on the checks it failed before and no others: six on `rf-cleared-alarm-on-time`, three on the budget, one on `conc-schedule-once` and one on the two checks of what today's build finds after a rollback. Eight that had passed twice pass a third time. The twentieth is the build whose verdict was the time of day: passed, failed, passed under the grader that began the rollback whenever the grade got there, and failed, failed under the one that begins it at a set second. The report has a line for that: not settled by an earlier grader, and the same each time from the grader that graded it last.
+- *Pilot 12: 12 builds, 36 gradings by three graders, 6 held and 6 moved.* Every move was at a change of grader: five when `rf-cleared-alarm-on-time` was added and one when its six occurrences were spread over the minute. Its builds have not been graded by the current grader. The next stage changes the grader again, and they will be graded once, by that.
+- *Bills repeat to cents.* Across every grading of a build, by whichever grader, the widest difference in pilot 12 is a cent and a half in $51.55. In pilot 13 eighteen builds are within nine cents, and the other two are builds far over the budget: $1.59 in $2,149 and 68 cents in $399.
+- *Nothing was found not to be settled by the grader that stands.* That is weaker than it sounds: only one build has two gradings by it. `--all --until 2` is the run that would say, at nine minutes a build.
+
+What it does not do:
+
+- **`grader` covers a task's grader and not the harness around it.** The runner, the meter and the cron clock are not in the hash. Two gradings by different commits of the harness count as like for like when the task's own files are the same.
+- **A cell that ran in a container is graded again on the host.** The result keeps the container's record, which describes the session, and the grading it carries was made outside.
+- **A changed workspace is seen and not refused.** The command grades whatever is there and the report says the source changed.
+- **It does not say which verdict is right.** A cell that is not settled has a grader to be fixed, as the rollback was; the command only makes it visible.
 
 ---
 
