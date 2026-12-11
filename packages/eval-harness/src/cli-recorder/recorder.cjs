@@ -57,6 +57,14 @@
     process.env.CLOUDFLARE_API_TOKEN = "flare-bench-offline";
     delete process.env.CLOUDFLARE_API_KEY;
     delete process.env.CLOUDFLARE_EMAIL;
+    delete process.env.CLOUDFLARE_ACCOUNT_ID;
+    // And nowhere to send it: API calls go to a closed loopback port, so a
+    // handoff session (which runs in the operator's own environment, with only
+    // this wrapper in between) cannot reach the operator's account either.
+    process.env.CLOUDFLARE_API_BASE_URL = "http://127.0.0.1:9/client/v4";
+    process.env.CF_SEND_TELEMETRY = "false";
+    process.env.WRANGLER_SEND_METRICS = "false";
+    process.env.DO_NOT_TRACK = "1";
   }
 
   const parent = process.env.FLARE_BENCH_CLI_PARENT || null;

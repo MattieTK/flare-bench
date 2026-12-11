@@ -214,6 +214,59 @@ export function installSkillsDirectory(
   return bundle.skillNames;
 }
 
+function frontmatterField(text: string, field: string): string | null {
+  if (!text.startsWith("---")) return null;
+  const end = text.indexOf("\n---", 3);
+  if (end < 0) return null;
+  const lines = text.slice(3, end).split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(new RegExp(`^${field}:\\s*(.*)$`));
+    if (!m) continue;
+    let value = m[1].trim();
+    // Folded or literal block scalars continue on indented lines.
+    if (value === "" || value === ">" || value === "|" || value === ">-" || value === "|-") {
+      const parts: string[] = [];
+      for (let j = i + 1; j < lines.length && /^\s+\S/.test(lines[j]); j++) {
+        parts.push(lines[j].trim());
+      }
+      value = parts.join(" ");
+    }
+    return value.replace(/^["']|["']$/g, "") || null;
+  }
+  return null;
+}
+
+/**
+ * The skills arm for harnesses with no skills mechanism of their own
+ * (`context-file` delivery): an index of each skill's name and description
+ * with the path of its SKILL.md, appended to the brief. It mirrors how native
+ * skills work — the agent sees one line per skill and reads the body only if
+ * it decides the skill applies — so the arm still measures guidance the agent
+ * chose to use, not guidance forced into its context.
+ */
+export function renderSkillsIndex(
+  installed: Array<{ bundle: ResolvedSkillBundle; dir: string }>,
+): string {
+  const lines: string[] = [
+    "## Available skills",
+    "",
+    "Skills are folders of instructions for specific kinds of work. Each has a SKILL.md you can read when the skill is relevant to what you are doing; its folder may hold further reference files it points to.",
+    "",
+  ];
+  for (const { bundle, dir } of installed) {
+    for (const name of bundle.skillNames) {
+      const file = join(dir, name, "SKILL.md");
+      const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+      const description = (frontmatterField(text, "description") ?? "").replace(/\s+/g, " ");
+      const title = frontmatterField(text, "name") ?? name;
+      lines.push(
+        `- ${bundle.source.skillPrefix}${title}: ${description.slice(0, 400)} (${file})`,
+      );
+    }
+  }
+  return lines.join("\n") + "\n";
+}
+
 /** Every known bundle's marker, used to detect leaks into the skills-off arm. */
 const ALL_PREFIXES = Object.values(SKILL_BUNDLES).map((b) => b.skillPrefix);
 const LEAK_PATTERNS = ["cloudflare", "wrangler", "workers-"];

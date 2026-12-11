@@ -54,6 +54,18 @@ export interface EvaluateTaskOptions {
   runId?: string;
   agent: AgentConfig;
   keepWorkspace?: boolean;
+  /**
+   * Grade `agent.workspaceOverrideDir` as it stands: an agent session already
+   * ran against it elsewhere (a harness adapter, or a handoff). Carries what
+   * that session left behind so the result includes it.
+   */
+  session?: {
+    /** CLI recorder log written during the session. */
+    cliLogFile?: string;
+    startedAt?: string;
+    turns?: number;
+    durationMs?: number;
+  };
   /** Project the bill but do not score it against the stored reference baseline (used while re-measuring one). */
   ignoreBaseline?: boolean;
   onEvent?: (ev: LiveRunEvent) => void;

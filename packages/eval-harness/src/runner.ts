@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import {
+  constants as fsConstants,
   cpSync,
   existsSync,
   mkdirSync,
@@ -72,7 +73,24 @@ function findRepoRoot(start = import.meta.dirname): string {
   }
 }
 
-function ensureWorkspaceDependencies(projectDir: string): void {
+export interface WorkspaceDepsOptions {
+  /**
+   * Give the workspace its own copy of node_modules instead of a link to the
+   * shared cache. Required whenever something may write there: an agent that
+   * installs a package, or the CLI recorder wrapper. Copies are copy-on-write
+   * clones where the filesystem supports them (APFS, Btrfs, XFS).
+   */
+  privateCopy?: boolean;
+}
+
+/**
+ * Makes `projectDir/node_modules` available from a cache keyed by the
+ * project's declared dependencies, installing into the cache on first use.
+ */
+export function ensureWorkspaceDependencies(
+  projectDir: string,
+  options: WorkspaceDepsOptions = {},
+): void {
   if (existsSync(join(projectDir, "node_modules", ".bin", "cf"))) return;
   const pkgPath = join(projectDir, "package.json");
   if (!existsSync(pkgPath)) return;
@@ -130,7 +148,16 @@ function ensureWorkspaceDependencies(projectDir: string): void {
     }
   }
 
-  symlinkSync(cachedNm, join(projectDir, "node_modules"), "dir");
+  const target = join(projectDir, "node_modules");
+  if (options.privateCopy) {
+    cpSync(cachedNm, target, {
+      recursive: true,
+      verbatimSymlinks: true,
+      mode: fsConstants.COPYFILE_FICLONE,
+    });
+  } else {
+    symlinkSync(cachedNm, target, "dir");
+  }
 }
 
 function killProcessGroup(pid: number | undefined): void {
@@ -298,7 +325,16 @@ export async function evaluateTask(
     emit("info", "install", "Resolving worker dependencies...");
     ensureWorkspaceDependencies(workDir);
 
-    if (options.agent.provider !== "reference") {
+    if (options.session) {
+      if (!options.agent.workspaceOverrideDir) {
+        throw new Error("A recorded session needs agent.workspaceOverrideDir: the workspace it ran in.");
+      }
+      agentTurns = options.session.turns ?? 0;
+      agentDurationMs = options.session.durationMs ?? 0;
+      if (options.session.cliLogFile && existsSync(options.session.cliLogFile)) {
+        cli = analyzeCliUsage(readCliLog(options.session.cliLogFile), options.session.startedAt);
+      }
+    } else if (options.agent.provider !== "reference") {
       mkdirSync(telemetryDir, { recursive: true });
       const sessionStartedAt = new Date().toISOString();
       try {
