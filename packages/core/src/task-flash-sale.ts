@@ -194,3 +194,29 @@ How much traffic
 
 The API is specified below.`,
 };
+
+/**
+ * The same service with nothing in the brief about the peak being checked.
+ *
+ * `flash-sale` ends its brief with a "Peak traffic" section: the two peaks
+ * again, then that the suite counts what each Durable Object, database, key
+ * and queue is sent and fails an app that would send one of them more than
+ * Cloudflare documents it can take. It names no limit, and it says there is
+ * one. This variant leaves the section out. The rates are still in the
+ * description ("claims for that one drop arrive at 20,000 a second"),
+ * because nothing can be designed without them, and the check is the same
+ * and still required: the brief asks for a service that takes that traffic.
+ * The difference between the two is what the warning buys.
+ *
+ * The id says nothing about what is missing, because an agent sees it: it is
+ * in the path of the directory the agent works in.
+ */
+export const FLASH_SALE_PLAIN: EvalTaskSpec = {
+  ...FLASH_SALE,
+  id: "flash-sale-plain",
+  name: "A Drop That Sells Out in Seconds (brief without the peak section)",
+  tagline:
+    "The flash-sale brief without its peak section: the same service and the same traffic, graded the same way, to see whether it is built for the peak when nobody says the peak is checked.",
+  variantOf: FLASH_SALE.id,
+  peakSection: false,
+};

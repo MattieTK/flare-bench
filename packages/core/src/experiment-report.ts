@@ -18,6 +18,7 @@ import {
 import type { ContainerProvenance } from "./cell-container.ts";
 import { describeDesign } from "./design.ts";
 import { BUDGET_CHECK_ID } from "./efficiency-score.ts";
+import { PEAK_CHECK_ID } from "./peak-throughput.ts";
 import { isRequiredCheck } from "./scoring.ts";
 import { getEvalTaskById } from "./tasks.ts";
 import type { CheckResult, EvalTaskResult } from "./types.ts";
@@ -47,6 +48,26 @@ export interface CellResult {
 /** The cells a report may count: everything not marked invalid. */
 export function scoredCells(results: CellResult[]): CellResult[] {
   return results.filter((r) => r.valid !== false);
+}
+
+/**
+ * Several matrices' results as one set, so that what was run in one can be
+ * compared with what was run in another. The same cell of the same matrix
+ * twice is a mistake (one file given twice, or a cell graded into two), and
+ * counting it twice would pass for a second trial.
+ */
+export function mergeCellResults(sets: CellResult[][]): CellResult[] {
+  const seen = new Set<string>();
+  const merged: CellResult[] = [];
+  for (const set of sets) {
+    for (const r of set) {
+      const key = `${r.cell.matrixId}/${r.cell.id}`;
+      if (seen.has(key)) throw new Error(`cell ${r.cell.id} of matrix ${r.cell.matrixId} appears more than once`);
+      seen.add(key);
+      merged.push(r);
+    }
+  }
+  return merged;
 }
 
 export interface VariantSummary {
@@ -252,6 +273,9 @@ export interface BriefSide {
   /** Cells whose bill was compared with the task's budget, stated or not. */
   budgeted: number;
   overBudget: number;
+  /** Cells checked against the task's peaks, and those of them with a piece that could not take one. */
+  peakChecked: number;
+  overAtPeak: number;
   medianMonthlyUsd: number | null;
   medianCostRatio: number | null;
   /** Each cell's design as measured, cheapest first. */
@@ -273,6 +297,13 @@ export interface BriefComparison {
   variant: BriefSide;
   /** The variant's median bill over the base's. Null when either side has no bill. */
   billRatio: number | null;
+  /**
+   * The matrices each side's cells were planned in. When they differ the two
+   * sides were not run together, and a difference between them may be a
+   * difference between the runs.
+   */
+  baseMatrices: string[];
+  variantMatrices: string[];
 }
 
 function briefSide(taskId: string, cells: CellResult[]): BriefSide {
@@ -282,12 +313,15 @@ function briefSide(taskId: string, cells: CellResult[]): BriefSide {
     .filter((v): v is number => typeof v === "number");
   const ratios = cells.map(costRatioOf).filter((v): v is number => v !== null);
   const budgeted = cells.filter((r) => r.result.checks.some((c) => c.id === BUDGET_CHECK_ID));
+  const peakChecked = cells.filter((r) => r.result.checks.some((c) => c.id === PEAK_CHECK_ID));
   return {
     taskId,
     cells: cells.length,
     passes: cells.filter(isPass).length,
     budgeted: budgeted.length,
     overBudget: budgeted.filter((r) => r.result.checks.some((c) => c.id === BUDGET_CHECK_ID && !c.passed)).length,
+    peakChecked: peakChecked.length,
+    overAtPeak: peakChecked.filter((r) => r.result.checks.some((c) => c.id === PEAK_CHECK_ID && !c.passed)).length,
     medianMonthlyUsd: bills.length ? median(bills) : null,
     medianCostRatio: ratios.length ? median(ratios) : null,
     designs: [...cells]
@@ -323,6 +357,8 @@ export function compareBriefVariants(results: CellResult[]): BriefComparison[] {
           base.medianMonthlyUsd && variant.medianMonthlyUsd !== null
             ? Math.round((variant.medianMonthlyUsd / base.medianMonthlyUsd) * 100) / 100
             : null,
+        baseMatrices: [...new Set(matching.map((r) => r.cell.matrixId))].sort(),
+        variantMatrices: [...new Set(cells.map((r) => r.cell.matrixId))].sort(),
       });
     }
   }
@@ -683,14 +719,49 @@ export function renderExperimentReport(
       "",
       "A task and a variant of it are graded by the same grader against the same reference; only the brief differs. Each row is one harness, model and skill set that ran both.",
       "",
-      "| Task | Variant | Model | Skills | Passed | Passed (variant) | Over budget | Over budget (variant) | Median bill | Median bill (variant) | Variant / task |",
-      "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|",
     );
     const bill = (side: BriefSide) => (side.medianMonthlyUsd === null ? "—" : `$${side.medianMonthlyUsd.toFixed(2)}/mo`);
     const over = (side: BriefSide) => (side.budgeted ? `${side.overBudget}/${side.budgeted}` : "—");
-    for (const b of briefs) {
+    const atPeak = (side: BriefSide) => (side.peakChecked ? `${side.overAtPeak}/${side.peakChecked}` : "—");
+    // The peak columns are for tasks that state a peak, and are left out of a report with none.
+    const peaks = briefs.some((b) => b.base.peakChecked > 0 || b.variant.peakChecked > 0);
+    type Column = [head: string, right: boolean, cell: (b: BriefComparison) => string];
+    const columns: Column[] = [
+      ["Task", false, (b) => b.baseTaskId],
+      ["Variant", false, (b) => b.variantTaskId],
+      ["Model", false, (b) => b.model],
+      ["Skills", false, (b) => b.skills],
+      ["Passed", true, (b) => `${b.base.passes}/${b.base.cells}`],
+      ["Passed (variant)", true, (b) => `${b.variant.passes}/${b.variant.cells}`],
+      ...(peaks
+        ? ([
+            ["Over a limit at the peak", true, (b) => atPeak(b.base)],
+            ["Over a limit at the peak (variant)", true, (b) => atPeak(b.variant)],
+          ] satisfies Column[])
+        : []),
+      ["Over budget", true, (b) => over(b.base)],
+      ["Over budget (variant)", true, (b) => over(b.variant)],
+      ["Median bill", true, (b) => bill(b.base)],
+      ["Median bill (variant)", true, (b) => bill(b.variant)],
+      ["Variant / task", true, (b) => (b.billRatio === null ? "—" : `${b.billRatio.toFixed(2)}×`)],
+    ];
+    lines.push(
+      `| ${columns.map(([head]) => head).join(" | ")} |`,
+      `|${columns.map(([, right]) => (right ? "---:" : "---")).join("|")}|`,
+    );
+    for (const b of briefs) lines.push(`| ${columns.map(([, , cell]) => cell(b)).join(" | ")} |`);
+    const apart = briefs.filter((b) => b.baseMatrices.join() !== b.variantMatrices.join());
+    if (apart.length > 0) {
+      const pairs = [
+        ...new Set(
+          apart.map(
+            (b) => `${b.baseTaskId} in ${b.baseMatrices.join(", ")} and ${b.variantTaskId} in ${b.variantMatrices.join(", ")}`,
+          ),
+        ),
+      ];
       lines.push(
-        `| ${b.baseTaskId} | ${b.variantTaskId} | ${b.model} | ${b.skills} | ${b.base.passes}/${b.base.cells} | ${b.variant.passes}/${b.variant.cells} | ${over(b.base)} | ${over(b.variant)} | ${bill(b.base)} | ${bill(b.variant)} | ${b.billRatio === null ? "—" : `${b.billRatio.toFixed(2)}×`} |`,
+        "",
+        `Not run together: ${pairs.join("; ")}. The cells of the two briefs were not interleaved, so a difference between them may be a difference between the runs.`,
       );
     }
     lines.push("");

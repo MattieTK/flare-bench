@@ -87,6 +87,16 @@ export interface EvalTaskSpec {
    */
   budget?: TaskBudget;
   /**
+   * Whether the brief has the "Peak traffic" section, which lists
+   * `scale.peaks` and says that they are checked and how. It has by default.
+   * Without it the check is the same and still required, so the task's own
+   * description has to give the rates: an app that cannot take traffic its
+   * brief describes has not done what was asked, whether or not the brief
+   * said anyone would look. What the section adds is the warning, and a
+   * task without it asks whether a design is built for the peak unwarned.
+   */
+  peakSection?: boolean;
+  /**
    * The task this one is a variant of. A variant is graded by the same
    * grader, against the same reference and the same baseline; only what its
    * brief says differs, so a difference in results is a difference the brief
