@@ -46,6 +46,8 @@ pnpm bench:matrix plan --tasks all --harnesses claude-code --models opus,sonnet 
 pnpm bench:matrix report --in results.json --compare skills:none:cloudflare --compare model:claude-sonnet-5-5:claude-opus-5-5
 ```
 
+Passing and passing affordably are reported separately. "Pass within 1.5× bill" counts cells that pass every check **and** whose projected monthly bill is at most 1.5 times the reference solution's, over the cells whose bill was compared; "Bill vs reference" is the median multiple among passes. The composite score moves little with cost (a bill 2.5 times the reference costs about three points), so this is the column that answers "can it build the app cost-efficiently". In the second pilot all four sessions passed every check and none was within budget.
+
 Cells run trial-major with variant order shuffled per (trial, task) block, so an interrupted run stays balanced. Reports give every pass rate a Wilson interval, pass@1 / pass@k per task, agent cost per passing app, and paired comparisons with a bootstrap interval and exact sign test ([packages/core/src/experiment-report.ts](packages/core/src/experiment-report.ts)).
 
 #### Running cells
@@ -71,7 +73,7 @@ One cell is one directory ([packages/eval-harness/src/cells.ts](packages/eval-ha
 - **Staging** copies the task starter, gives the workspace its own copy of `node_modules` (a copy-on-write clone, so an agent that installs a package cannot change what the next cell sees) and wraps the workspace's `cf` so every invocation is recorded and cannot reach a Cloudflare account, whatever environment it is run from.
 - **Grading never touches the workspace.** It copies the project's source to a scratch directory, installs from its manifest, builds and serves that. The result does not depend on build output, local state or packages the agent left behind, and any cell can be graded again later (`matrix grade --cell-dir`). Apps are graded one at a time even when sessions run concurrently, because latency is part of the score.
 - **An agent that crashes, times out or builds nothing is a result.** Only infrastructure failures (harness not installed, staging failed) are errors; those cells are retried on the next `matrix run`.
-- **One session at a time on a shared host.** `--concurrency` above 1 runs sessions side by side on this machine, and they are not isolated from each other: in the first pilot two sessions took the same port and one ran `pkill -f workerd`, stopping every other cell's server. The brief now tells agents to pick an unusual port and to stop only their own processes by id, and the CLI warns, but comparable results need one session at a time until cells run in containers.
+- **One session at a time on a shared host.** `--concurrency` above 1 runs sessions side by side on this machine, and they are not isolated from each other: in the first pilot two sessions took the same port and one ran `pkill -f workerd`, stopping every other cell's server. Telling agents to "use a port nobody else is likely to hold" did not help: in the second pilot three of four sessions picked 18793. So staging reserves a block of ten ports for each cell and the brief names them, and tells agents to stop only their own processes by id. The CLI still warns, and comparable results need one session at a time until cells run in containers.
 - **Invalid cells are kept but not counted.** If the session-start audit shows the cell did not run in its assigned skills arm, or the session never reached the model, the cell is graded, marked `valid: false` with reasons, and listed under "Excluded cells" in the report.
 
 #### Handoff: agents the benchmark does not launch
@@ -130,7 +132,7 @@ pnpm exec tsx packages/cli/src/index.ts cli analyze --log cli.jsonl
 
 Known limit: output from a child process that inherits stdio (e.g. Vite rejecting a flag forwarded by `cf dev`) is not captured, so those failures are classified by command rather than by message.
 
-A command ended by a signal (exit 129, 130, 137 or 143) counts as terminated, not failed: that is how an agent stops a dev server, and the first pilot showed every session being charged an "unrecovered `cf dev`" for doing so.
+A command ended by a signal (exit 129, 130, 137 or 143) counts as terminated, not failed: that is how an agent stops a dev server, and the first pilot showed every session being charged an "unrecovered `cf dev`" for doing so. A command that ran for at least three seconds before being stopped also counts as having worked, so a `cf dev` that failed once on a busy port and then served on the next try has recovered.
 
 ---
 

@@ -181,6 +181,18 @@ function classifyFailure(
  */
 export const SIGNAL_EXIT_CODES: ReadonlySet<number> = new Set([129, 130, 137, 143]);
 
+/** How long a command must have run before being stopped to count as having worked. */
+export const SERVED_MIN_MS = 3000;
+
+/**
+ * A long-running command that ran for a while and was then stopped did its
+ * job: `cf dev` that failed once on a busy port, started on the next try and
+ * was killed at the end has recovered, although it never exits 0.
+ */
+function servedUntilStopped(inv: ClassifiedInvocation): boolean {
+  return inv.outcome === "terminated" && inv.durationMs !== null && inv.durationMs >= SERVED_MIN_MS;
+}
+
 export function classifyInvocation(inv: CliInvocation): ClassifiedInvocation {
   const command = normalizeCommand(inv.argv);
   const intent = intentOf(inv.tool, inv.argv, command);
@@ -310,7 +322,7 @@ export function analyzeCliUsage(
     row.calls += 1;
     if (inv.outcome === "failed") {
       row.failures += 1;
-    } else if (inv.outcome === "ok" && !row.done) {
+    } else if ((inv.outcome === "ok" || servedUntilStopped(inv)) && !row.done) {
       row.done = true;
       row.attemptsBeforeSuccess = row.failures;
     }

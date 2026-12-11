@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   cpSync,
   existsSync,
@@ -23,7 +24,7 @@ import {
   type LiveRunEvent,
 } from "@flare-bench/core";
 import { installRecorderWrapper, recorderEnv } from "./cli-recorder/index.ts";
-import { buildTaskBrief } from "./harnesses/brief.ts";
+import { buildTaskBrief, type PortRange } from "./harnesses/brief.ts";
 import { runHarnessSession, type HarnessSessionResult } from "./harnesses/session.ts";
 import {
   installSkillsDirectory,
@@ -106,6 +107,8 @@ export interface StagedCell {
   /** True when the workspace's own `cf` records invocations without help from the environment. */
   cliRecorded: boolean;
   skillBundles: Array<{ id: string; ref: string | null; verified: boolean }>;
+  /** Local ports the brief reserves for this session. Absent on cells staged before ports were assigned. */
+  ports?: PortRange;
 }
 
 interface CellFile {
@@ -113,6 +116,38 @@ interface CellFile {
   stagedAt: string;
   cliRecorded: boolean;
   skillBundles: StagedCell["skillBundles"];
+  ports?: PortRange;
+}
+
+const PORT_BLOCK = 10;
+const PORT_BASE = 20_000;
+const PORT_BLOCKS = 2_500;
+
+/**
+ * Picks a block of ports for a cell: a position derived from the cell's id,
+ * moved past any block another cell under the same work root already holds.
+ * Cells under different work roots can still land on the same block; with a
+ * few sessions at once that is a one-in-hundreds chance, not a certainty.
+ */
+export function reservePorts(workRoot: string, cellId: string): PortRange {
+  const taken = new Set<number>();
+  if (existsSync(workRoot)) {
+    for (const entry of readdirSync(workRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === cellId) continue;
+      try {
+        const file = JSON.parse(readFileSync(join(workRoot, entry.name, "cell.json"), "utf8")) as CellFile;
+        if (file.ports) taken.add(file.ports.from);
+      } catch {
+        // not a staged cell
+      }
+    }
+  }
+  const hash = createHash("sha256").update(`${workRoot}\u0000${cellId}`).digest().readUInt32BE(0);
+  for (let i = 0; i < PORT_BLOCKS; i++) {
+    const from = PORT_BASE + ((hash + i) % PORT_BLOCKS) * PORT_BLOCK;
+    if (!taken.has(from)) return { from, to: from + PORT_BLOCK - 1 };
+  }
+  throw new Error(`No free port block under ${workRoot}`);
 }
 
 function emitter(cell: ExperimentCell, onEvent?: (ev: LiveRunEvent) => void) {
@@ -161,7 +196,8 @@ export function stageCell(cell: ExperimentCell, options: CellRunOptions): Staged
   // adapter. One without gets them as files beside the workspace and an index
   // in the brief.
   const bundles = resolveSkillsVariant(cell.skills, options.skillsOptions);
-  let brief = buildTaskBrief(spec);
+  const ports = reservePorts(options.workRoot, cell.id);
+  let brief = buildTaskBrief(spec, { ports });
   if (bundles.length > 0 && harness.skillsDelivery === "context-file") {
     const installed = bundles.map((bundle) => {
       const dir = join(paths.skills, bundle.source.id);
@@ -179,12 +215,14 @@ export function stageCell(cell: ExperimentCell, options: CellRunOptions): Staged
     stagedAt: new Date().toISOString(),
     cliRecorded,
     skillBundles: bundles.map((b) => ({ id: b.source.id, ref: b.ref, verified: b.verified })),
+    ports,
   };
   const file: CellFile = {
     cell,
     stagedAt: staged.stagedAt,
     cliRecorded,
     skillBundles: staged.skillBundles,
+    ports,
   };
   writeFileSync(paths.cellFile, JSON.stringify(file, null, 2));
   return staged;
@@ -202,6 +240,7 @@ export function loadStagedCell(cellDir: string): StagedCell {
     stagedAt: file.stagedAt,
     cliRecorded: file.cliRecorded,
     skillBundles: file.skillBundles,
+    ports: file.ports,
   };
 }
 

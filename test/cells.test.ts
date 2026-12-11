@@ -27,6 +27,7 @@ import {
   gradeCell,
   gradeHandoffCell,
   loadStagedCell,
+  reservePorts,
   renderSkillsIndex,
   resolveSkillBundle,
   runCell,
@@ -115,6 +116,35 @@ function options(name: string, over: Partial<CellRunOptions> = {}) {
   };
   return { opts, calls };
 }
+
+describe("reserved ports", () => {
+  it("gives each cell under a work root its own block and tells the agent", () => {
+    const { opts } = options("ports");
+    const staged = cells(["handoff"], ["none", "cloudflare"], 3).map((c) => stageCell(c, opts));
+    const blocks = staged.map((s) => s.ports!);
+    expect(new Set(blocks.map((b) => b.from)).size).toBe(staged.length);
+    for (const [i, s] of staged.entries()) {
+      const b = blocks[i];
+      expect(b.to - b.from).toBe(9);
+      expect(b.from).toBeGreaterThanOrEqual(20_000);
+      expect(b.to).toBeLessThan(45_000);
+      expect(s.brief).toContain(`Ports ${b.from} to ${b.to} are reserved for this session`);
+      expect(loadStagedCell(s.paths.root).ports).toEqual(b);
+    }
+  });
+
+  it("is stable for a cell and moves past a block another cell holds", () => {
+    const root = mkdtempSync(join(tmpRoot, "reserve-"));
+    const first = reservePorts(root, "cell-a");
+    expect(reservePorts(root, "cell-a")).toEqual(first);
+    // Another cell already holds the block cell-a would get.
+    mkdirSync(join(root, "cell-b"));
+    writeFileSync(join(root, "cell-b", "cell.json"), JSON.stringify({ ports: first }));
+    const moved = reservePorts(root, "cell-a");
+    expect(moved.from).toBe(first.from + 10 > 44_990 ? 20_000 : first.from + 10);
+    expect(reservePorts(join(root, "missing"), "cell-a").from).toBeGreaterThanOrEqual(20_000);
+  });
+});
 
 describe("staging a cell", () => {
   it("creates a workspace with private dependencies, a recorded cf and the brief", () => {
