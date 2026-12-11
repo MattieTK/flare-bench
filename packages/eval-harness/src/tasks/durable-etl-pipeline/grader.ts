@@ -55,6 +55,8 @@ export const durableEtlPipelineTask: TaskGraderModule = {
       JSON.stringify({ eventId: `${batch1}-3`, tenant: "globex", ts: "2026-12-02T09:00:00Z", category: "compute", amount: 100 }),
     ].join("\n");
 
+    // Metered phase: one batch through the whole pipeline, to completion.
+    const endIngest = ctx.meter.begin("ingest");
     const ing1Res = await fetch(`${baseUrl}/v1/ingest?batchId=${batch1}`, {
       method: "POST",
       headers: { "content-type": "application/x-ndjson" },
@@ -66,6 +68,7 @@ export const durableEtlPipelineTask: TaskGraderModule = {
       deduped?: boolean;
     };
     const b1State = await waitForBatchComplete(baseUrl, batch1);
+    endIngest(1);
 
     checks.push({
       id: "func-stream-quarantine",

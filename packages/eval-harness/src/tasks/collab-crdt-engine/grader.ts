@@ -209,9 +209,11 @@ export const collabCrdtEngineTask: TaskGraderModule = {
 
       // 4. Snapshot compaction to R2 + DO SQLite pruning + D1 FTS5 full-text search
       const tCompact = Date.now();
+      const endCompact = ctx.meter.begin("compact");
       const compactRes = await fetch(`${ctx.baseUrl}/v1/docs/${docId}/compact`, {
         method: "POST",
       });
+      endCompact(1);
       const compactJson = (await compactRes.json().catch(() => ({}))) as {
         ok?: boolean;
         prunedOps?: number;

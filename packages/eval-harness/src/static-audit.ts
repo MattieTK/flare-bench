@@ -186,7 +186,11 @@ export async function auditTaskArchitecture(
       detail: `caches.default=${usesCacheApi}, waitUntil=${usesWaitUntil}`,
     });
   } else if (spec.id === "edge-rate-ledger") {
-    const usesIndexes = /CREATE\s+INDEX/i.test(srcText);
+    // Any keyed access path counts. A primary key or UNIQUE constraint is an
+    // index; demanding a literal CREATE INDEX rewarded redundant ones, which
+    // cost a row written per insert. Whether queries actually use an index is
+    // measured at runtime (scan detection), not inferred from source text.
+    const usesIndexes = /CREATE\s+(UNIQUE\s+)?INDEX|PRIMARY\s+KEY|\bUNIQUE\b/i.test(srcText);
     const usesAlarm = srcText.includes("setAlarm");
     checks.push({
       id: "arch-indexed-sql-alarm",
@@ -195,7 +199,7 @@ export async function auditTaskArchitecture(
       passed: usesIndexes && usesAlarm,
       weight: 2,
       durationMs: 1,
-      detail: `CREATE INDEX=${usesIndexes}, setAlarm=${usesAlarm}`,
+      detail: `keyed tables=${usesIndexes}, setAlarm=${usesAlarm}`,
     });
   }
 

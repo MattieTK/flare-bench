@@ -54,6 +54,8 @@ export interface EvaluateTaskOptions {
   runId?: string;
   agent: AgentConfig;
   keepWorkspace?: boolean;
+  /** Project the bill but do not score it against the stored reference baseline (used while re-measuring one). */
+  ignoreBaseline?: boolean;
   onEvent?: (ev: LiveRunEvent) => void;
 }
 

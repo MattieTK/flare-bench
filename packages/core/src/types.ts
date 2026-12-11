@@ -1,4 +1,6 @@
 import type { CliUsabilityReport } from "./cli-usability.ts";
+import type { EfficiencyResult } from "./efficiency-score.ts";
+import type { ScaleProfile } from "./usage.ts";
 import type { MeasuredUsage } from "./usage-spans.ts";
 
 export type CloudflarePrimitive =
@@ -62,6 +64,12 @@ export interface EvalTaskSpec {
     concurrency: number;
     faultTolerance: number;
   };
+  /**
+   * The production scale the task is designed for. Phase ids match the phases
+   * the task's grader meters; projecting measured usage onto it gives the bill
+   * a candidate is scored on.
+   */
+  scale?: ScaleProfile;
 }
 
 export interface LatencyHistogram {
@@ -141,6 +149,8 @@ export interface EvalTaskResult {
   cli?: CliUsabilityReport;
   /** Binding usage measured from runtime spans while the grader ran. */
   usage?: MeasuredUsage;
+  /** Projected bill at the task's scale, and how it compares with the reference solution's. */
+  efficiency?: EfficiencyResult;
   evalDurationMs: number;
   attempts?: number;
   retried?: boolean;
