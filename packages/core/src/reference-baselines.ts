@@ -141,11 +141,11 @@ export const REFERENCE_BASELINES: Record<string, ReferenceBaseline> = {
   },
   "recurring-awards": {
     "taskId": "recurring-awards",
-    "monthlyUsd": 56.848,
+    "monthlyUsd": 56.8485,
     "phases": [
       {
         "phaseId": "post",
-        "usdPerMillionOps": 2.819
+        "usdPerMillionOps": 2.8193
       },
       {
         "phaseId": "balance",
@@ -153,15 +153,15 @@ export const REFERENCE_BASELINES: Record<string, ReferenceBaseline> = {
       },
       {
         "phaseId": "schedule",
-        "usdPerMillionOps": 4.4743
+        "usdPerMillionOps": 4.4755
       },
       {
         "phaseId": "feed",
-        "usdPerMillionOps": 0.5442
+        "usdPerMillionOps": 0.5427
       },
       {
         "phaseId": "background",
-        "usdPerMillionOps": 11.4806
+        "usdPerMillionOps": 11.4799
       },
       {
         "phaseId": "standing",
@@ -170,9 +170,9 @@ export const REFERENCE_BASELINES: Record<string, ReferenceBaseline> = {
     ],
     "runs": 3,
     "spread": 0.0002,
-    "fingerprint": "01b415fc5b7deb55",
+    "fingerprint": "70b8d7fbddcd2172",
     "rateCardRetrievedAt": "2026-12-09",
-    "measuredAt": "2026-12-10T13:27:05.640Z"
+    "measuredAt": "2026-12-10T19:41:53.167Z"
   },
   "sandboxed-plugin-mesh": {
     "taskId": "sandboxed-plugin-mesh",

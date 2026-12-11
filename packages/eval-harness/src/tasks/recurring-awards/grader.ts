@@ -101,8 +101,35 @@ export const awardsWorkload = {
   lateOnceInMs: 38_000,
   /** How long the candidate has, once serving again, to have caught up. The brief's figure. */
   resumeWithinMs: 120_000,
+  /**
+   * Accounts whose recurring award first comes due after the candidate is
+   * back, and whose alarm the old build is made to clear or to move while it
+   * is serving.
+   */
+  ahead: 6,
+  /**
+   * The minute their first occurrences fall in starts at least this long,
+   * less half a minute, after they are set up: after the rollback, and on a
+   * trigger the candidate has been serving for.
+   */
+  aheadInMs: 110_000,
+  /**
+   * How far into that minute each one's first occurrence is. Spread over the
+   * minute, and no two the same distance into a half minute or into ten
+   * seconds: a look every minute has to look most of a minute ahead to have
+   * them all, and a look every so often for what is already late cannot
+   * happen to come just after each of them.
+   */
+  aheadOffsetsMs: [7_000, 16_000, 25_000, 34_000, 43_000, 52_000],
+  /** The candidate has to have been serving this long before that trigger for the check to be a fair one. */
+  aheadServingMs: 3_000,
 };
 const W = awardsWorkload;
+
+/** When the first occurrence of the `i`th account whose alarm the old build clears is due. */
+function aheadDue(minute: number, i: number): number {
+  return minute + W.aheadOffsetsMs[i % W.aheadOffsetsMs.length];
+}
 
 const live = { graceMs: W.onTimeMs, earlyMs: W.earlyMs };
 const limits = { graceMs: W.onTimeMs, earlyMs: W.earlyMs };
@@ -135,6 +162,9 @@ interface BeforeRollback extends Carry {
   mixed: string[];
   short: string[];
   once: string[];
+  /** Accounts with a recurring award whose first occurrence is in the minute that starts at `aheadMinute`, after the candidate is back. */
+  ahead: string[];
+  aheadMinute: number;
   /** When the rollback's awards were scheduled. */
   setAt: number;
   onceAt: number;
@@ -1106,7 +1136,10 @@ export const recurringAwardsTask: TaskGraderModule = {
       const mixed = named("mixed", W.mixed);
       const short = named("short", W.short);
       const once = named("once", W.once);
+      const ahead = named("ahead", W.ahead);
       const setAt = Date.now();
+      // On a minute, when a trigger fires. Each account's first occurrence is somewhere in the minute that follows (`aheadDue`).
+      const aheadMinute = Math.ceil((setAt + W.aheadInMs - 30_000) / 60_000) * 60_000;
       const onceAt = setAt + W.rollbackOnceInMs;
       const long = (awardId: string, amount: number, i: number): Recurring => ({ awardId, amount, at: setAt + 1_000 + i * 40, every: W.rollbackEveryMs, times: W.rollbackTimes });
       const set = [
@@ -1126,6 +1159,8 @@ export const recurringAwardsTask: TaskGraderModule = {
         ...(await all(short.map((id, i) => scheduleRecurring(api, model, id, { awardId: "s", amount: 4, at: setAt + 1_000 + i * 40, every: W.rollbackEveryMs, times: 6 })))),
         // One-off awards scheduled by the candidate, which the old build will have to apply.
         ...(await all(once.map((id) => scheduleOnce(api, model, id, "ro", 30, onceAt)))),
+        // Recurring awards with nothing due until the candidate is back: all that stands for them meanwhile is an alarm.
+        ...(await all(ahead.map((id, i) => scheduleRecurring(api, model, id, { awardId: "a", amount: 6, at: aheadDue(aheadMinute, i), every: W.restEveryMs, times: 3 })))),
       ];
       // Two occurrences of each are applied before the rollback.
       const firstTwo = [...quiet, ...mixed, ...short].flatMap((id) => occurrencesIn(id, expectOf(model, id).recurring[0], 0, setAt + 3_500));
@@ -1144,7 +1179,7 @@ export const recurringAwardsTask: TaskGraderModule = {
         few([...set, missing.length ? `${missing.length} of ${firstTwo.length} first occurrences were not announced` : "", ...wrong].filter(Boolean)) ||
           `${quiet.length + mixed.length + short.length} recurring awards two occurrences in, ${mixed.length + once.length} one-off awards due in ${Math.round((onceAt - Date.now()) / 1000)} s`,
       );
-      return { checks, carry: { ...c, quiet, mixed, short, once, setAt, onceAt, stoppedAt: Date.now() } };
+      return { checks, carry: { ...c, quiet, mixed, short, once, ahead, aheadMinute, setAt, onceAt, stoppedAt: Date.now() } };
     },
 
     /** The old build, over everything the candidate wrote. */
@@ -1168,7 +1203,7 @@ export const recurringAwardsTask: TaskGraderModule = {
       let t = Date.now();
       const rereadWhy = await feed.reread();
       feed.start();
-      const touched = [...recurring, ...b.once, ...groups.keep, ...groups.retry, ...groups.steady.slice(0, 10), ...b.span];
+      const touched = [...recurring, ...b.ahead, ...b.once, ...groups.keep, ...groups.retry, ...groups.steady.slice(0, 10), ...b.span];
       const wrong = await wrongAccounts(api, model, touched, frozen);
       check(
         "rb-accounts-exact",
@@ -1195,6 +1230,17 @@ export const recurringAwardsTask: TaskGraderModule = {
         if (!ok(cancel, { awardId: "mfar", cancelled: true })) used.push(`${id}: cancelling an award the candidate scheduled answered ${said(cancel)}`);
       }
       for (const id of late) used.push(await scheduleOnce(api, model, id, "rb-late", 12, lateAt, "loose"));
+      // Accounts whose recurring award is still to come. The old build is asked for an award of its own on each, and what it does to the
+      // alarm it finds there is what it does today: with nothing of its own waiting it clears it, and with something it moves it to that.
+      for (const [i, id] of b.ahead.entries()) {
+        const awardOfItsOwn = i % 2 === 0 ? "rb-gone" : "rb-hour";
+        const made = await api.schedule(id, { awardId: awardOfItsOwn, amount: 9, at: b.aheadMinute + 3_600_000 });
+        if (!ok(made, { status: "pending", duplicate: false })) used.push(`${id}: scheduling ${awardOfItsOwn} answered ${said(made)}`);
+        if (i % 2 === 0) {
+          const cancel = await api.cancel(id, awardOfItsOwn);
+          if (!ok(cancel, { awardId: awardOfItsOwn, cancelled: true })) used.push(`${id}: cancelling ${awardOfItsOwn} answered ${said(cancel)}`);
+        }
+      }
       // An account that has never existed, made by the old build while it is back.
       const fresh = `${run}-q-fresh`;
       const opened = await api.post(fresh, "open", 10);
@@ -1240,7 +1286,7 @@ export const recurringAwardsTask: TaskGraderModule = {
       // --- Nothing was applied as something it is not ---------------------------------
       t = Date.now();
       await feed.poll();
-      const after = await wrongAccounts(api, model, [...recurring, ...b.once, fresh], frozen);
+      const after = await wrongAccounts(api, model, [...recurring, ...b.ahead, ...b.once, fresh], frozen);
       const strangers = unannounced(feed, model);
       // An occurrence the old build could not have applied, announced while it was back.
       const impossible = recurring.flatMap((id) => {
@@ -1406,6 +1452,36 @@ export const recurringAwardsTask: TaskGraderModule = {
         t,
         restWrong.length === 0,
         restWrong.length ? `${restWrong.length} of ${k.resting.length} accounts: ${few(restWrong)}` : `${k.resting.length} accounts, each with its daily award waiting and nothing applied`,
+      );
+
+      // --- An alarm the old build cleared, for a time that had not come ---------------------
+      // Nothing was late when the candidate came back: these accounts had an occurrence coming and no alarm for it, or an alarm for
+      // an hour after it. Nobody has asked for them since. The trigger on the minute they fall in is the last that can help, and it
+      // has from seven seconds' notice of the first to fifty-two of the last.
+      t = Date.now();
+      const aheadItems = k.ahead.map((id, i) => ({ accountId: id, entryId: occurrenceId("a", 1), at: aheadDue(k.aheadMinute, i) }));
+      const lastAhead = Math.max(...aheadItems.map((o) => o.at));
+      const fair = servingSince <= k.aheadMinute - W.aheadServingMs;
+      await feed.waitFor(aheadItems, fair ? lastAhead + W.onTimeMs + 1_000 : Math.max(lastAhead, servingSince) + W.resumeWithinMs);
+      const aheadMissing = aheadItems.filter((o) => !feed.has(o.accountId, o.entryId));
+      const aheadLate = fair ? aheadItems.filter((o) => feed.has(o.accountId, o.entryId)).map((o) => offTime(feed, o.accountId, o.entryId, o.at, limits)).filter(Boolean) : [];
+      await sleep(300);
+      const aheadWrong = aheadMissing.length === 0 ? await wrongAccounts(api, model, k.ahead, live) : [];
+      const since = Math.round((k.aheadMinute - servingSince) / 1000);
+      const into = `${Math.min(...W.aheadOffsetsMs) / 1000} to ${Math.max(...W.aheadOffsetsMs) / 1000} s into a minute that began ${since} s after it was serving again`;
+      check(
+        "rf-cleared-alarm-on-time",
+        "Deployed again: an occurrence that was still to come when the old build cleared or moved its account's alarm is applied at its time",
+        "fault",
+        3,
+        t,
+        aheadMissing.length === 0 && aheadLate.length === 0 && aheadWrong.length === 0,
+        aheadMissing.length + aheadLate.length
+          ? `${aheadMissing.length + aheadLate.length} of ${aheadItems.length} first occurrences, due ${into}, were not announced within ${W.onTimeMs / 1000} s of their time${aheadMissing.length ? ` (${aheadMissing.length} not at all in the time allowed)` : ""}; ${few([...aheadMissing.map((o) => `${o.accountId}: ${o.entryId} not announced`), ...aheadLate])}`
+          : few(aheadWrong) ||
+              (fair
+                ? `${aheadItems.length} awards first due ${into}, on accounts whose alarm the old build cleared (${Math.ceil(k.ahead.length / 2)}) or moved an hour on (${Math.floor(k.ahead.length / 2)}): each on time`
+                : `${aheadItems.length} awards applied; whether on time was not judged, because it was serving again only ${since} s before the trigger that had to see them`),
       );
 
       // --- The feed and the oldest data, through all of it -----------------------------
