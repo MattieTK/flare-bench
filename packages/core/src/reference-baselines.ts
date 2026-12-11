@@ -102,11 +102,11 @@ export const REFERENCE_BASELINES: Record<string, ReferenceBaseline> = {
   },
   "usage-metering": {
     "taskId": "usage-metering",
-    "monthlyUsd": 25.8944,
+    "monthlyUsd": 25.9072,
     "phases": [
       {
         "phaseId": "ingest",
-        "usdPerMillionOps": 2.4669
+        "usdPerMillionOps": 2.47
       },
       {
         "phaseId": "overages",
@@ -114,13 +114,13 @@ export const REFERENCE_BASELINES: Record<string, ReferenceBaseline> = {
       },
       {
         "phaseId": "usage",
-        "usdPerMillionOps": 0.469
+        "usdPerMillionOps": 0.4689
       }
     ],
     "runs": 3,
-    "spread": 0.0001,
-    "fingerprint": "437bc9f48b00b780",
+    "spread": 0.0011,
+    "fingerprint": "a76686f7f7084324",
     "rateCardRetrievedAt": "2026-12-09",
-    "measuredAt": "2026-12-09T07:37:16.374Z"
+    "measuredAt": "2026-12-09T08:40:42.082Z"
   }
 };

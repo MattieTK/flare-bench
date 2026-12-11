@@ -31,6 +31,20 @@ export interface DesignFingerprint {
   label: string;
   /** What one operation of each workload phase did. */
   perOperation: PhaseShape[];
+  /** What scheduled handlers did under steady traffic, when the task measures it. */
+  timer?: TimerShape;
+}
+
+/** Work done on a timer: how often it ran at the task's real rates and what a run did. */
+export interface TimerShape {
+  /** Scheduled runs during the steady traffic. */
+  runs: number;
+  /** Median seconds between runs; null with fewer than two. */
+  everySeconds: number | null;
+  /** Rows written by one run, over the runs the bill counts. */
+  rowsWrittenPerRun: number;
+  /** An alarm was left set for later than the measurement lasted. */
+  pending: boolean;
 }
 
 /** Billable units per operation of one phase, rounded to two places. */
@@ -131,7 +145,11 @@ export function fingerprintDesign(config: BuiltConfig | null, usage: MeasuredUsa
   if (!usage) return null;
   const declared = declaredProducts(config);
   const exercised = exercisedProducts(usage.total, usage.unpriced);
-  const workload = sortedUnique(usage.phases.flatMap((p) => exercisedProducts(p.counters)));
+  // What a timer does under steady traffic is as much the design as what a request does.
+  const workload = sortedUnique([
+    ...usage.phases.flatMap((p) => exercisedProducts(p.counters)),
+    ...(usage.background ? exercisedProducts(usage.background.counters) : []),
+  ]);
   // A consumer or a cron is how a product is used, not a product that can be touched.
   const touchable = (p: string) => p !== "cron" && p !== "service-binding" && p !== "assets";
   return {
@@ -141,20 +159,46 @@ export function fingerprintDesign(config: BuiltConfig | null, usage: MeasuredUsa
     declaredUnused: declared.filter((p) => touchable(p) && !exercised.includes(p)),
     label: workload.length ? workload.join(" + ") : WORKER_ONLY,
     perOperation: usage.phases.map((p) => phaseShape(p.phaseId, p.ops, p.counters)),
+    ...(usage.background ? { timer: timerShape(usage.background) } : {}),
   };
+}
+
+function timerShape(background: NonNullable<MeasuredUsage["background"]>): TimerShape {
+  const counted = background.basis === "cadence" ? background.runs - 1 : background.runs;
+  const written = background.counters.d1RowsWritten + background.counters.doRowsWritten;
+  return {
+    runs: background.runs,
+    everySeconds: background.intervalSeconds,
+    rowsWrittenPerRun: counted > 0 ? Math.round((written / counted) * 100) / 100 : 0,
+    pending: background.alarmPending,
+  };
+}
+
+/** "every 60 s a timer writes 2,150 rows", or what is known when that is not. */
+export function describeTimer(timer: TimerShape): string | null {
+  if (timer.runs >= 2 && timer.everySeconds !== null) {
+    return `a timer about every ${timer.everySeconds} s writes ${timer.rowsWrittenPerRun} rows`;
+  }
+  if (timer.runs === 1) return `a timer ran once and wrote ${timer.rowsWrittenPerRun} rows`;
+  if (timer.pending) return "a timer is set and never ran";
+  return null;
 }
 
 /** One line for a terminal or a table cell: the label and what the hot phase did per operation. */
 export function describeDesign(design: DesignFingerprint, hotPhaseId?: string): string {
   const shape = design.perOperation.find((p) => p.phaseId === hotPhaseId) ?? design.perOperation[0];
-  if (!shape) return design.label;
   const parts: string[] = [];
-  if (shape.rowsWritten > 0) parts.push(`${shape.rowsWritten} rows written`);
-  if (shape.doRequests > 0) parts.push(`${shape.doRequests} object requests`);
-  if (shape.kvOps > 0) parts.push(`${shape.kvOps} KV ops`);
-  if (shape.r2Ops > 0) parts.push(`${shape.r2Ops} R2 ops`);
-  if (shape.queueOps > 0) parts.push(`${shape.queueOps} queue ops`);
-  if (shape.workflowSteps > 0) parts.push(`${shape.workflowSteps} workflow steps`);
-  if (shape.rowsRead >= 50) parts.push(`${shape.rowsRead} rows read`);
-  return parts.length ? `${design.label} (${parts.join(", ")} per ${shape.phaseId})` : design.label;
+  if (shape) {
+    if (shape.rowsWritten > 0) parts.push(`${shape.rowsWritten} rows written`);
+    if (shape.doRequests > 0) parts.push(`${shape.doRequests} object requests`);
+    if (shape.kvOps > 0) parts.push(`${shape.kvOps} KV ops`);
+    if (shape.r2Ops > 0) parts.push(`${shape.r2Ops} R2 ops`);
+    if (shape.queueOps > 0) parts.push(`${shape.queueOps} queue ops`);
+    if (shape.workflowSteps > 0) parts.push(`${shape.workflowSteps} workflow steps`);
+    if (shape.rowsRead >= 50) parts.push(`${shape.rowsRead} rows read`);
+  }
+  const timer = design.timer ? describeTimer(design.timer) : null;
+  const perOp = shape && parts.length ? `${parts.join(", ")} per ${shape.phaseId}` : "";
+  const detail = [perOp, timer].filter(Boolean).join("; ");
+  return detail ? `${design.label} (${detail})` : design.label;
 }

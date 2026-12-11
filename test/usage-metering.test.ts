@@ -11,7 +11,9 @@ import {
   getEvalTaskById,
   REFERENCE_BASELINES,
   renderTaskPrompt,
+  STEADY_PHASE_ID,
   validateContract,
+  type BackgroundMeasurement,
   type CheckResult,
   type EvalTaskResult,
   type PhaseMeasurement,
@@ -250,7 +252,10 @@ describe("usage-metering grader", () => {
     // The same grader, on a workload small and quick enough to run many times.
     Object.assign(usageMeteringWorkload, {
       customers: 400,
+      fillBatches: 20,
       batches: 20,
+      steadySeconds: 0.25,
+      steadySpeedup: 100,
       overageReads: 6,
       overageIntervalMs: 5,
       usageReads: 30,
@@ -263,12 +268,13 @@ describe("usage-metering grader", () => {
     Object.assign(usageMeteringWorkload, real);
   });
 
-  it("passes a correct implementation on every check, and meters the three phases of the scale profile", async () => {
+  it("passes a correct implementation on every check, and meters the three phases of the scale profile and the steady traffic", async () => {
     const { failed, all, phases } = await failing({});
     expect(failed).toEqual([]);
-    expect(all.length).toBeGreaterThanOrEqual(16);
+    expect(all.length).toBeGreaterThanOrEqual(17);
+    expect(all.map((c) => c.id)).toContain("func-steady-traffic-exact");
     expect(new Set(all.map((c) => c.id)).size).toBe(all.length);
-    expect(phases).toEqual(spec.scale!.phases.map((p) => p.id));
+    expect(phases).toEqual([...spec.scale!.phases.map((p) => p.id), STEADY_PHASE_ID]);
   });
 
   it("catches a month taken from the text of the timestamp", async () => {
@@ -445,8 +451,22 @@ describe("budget check", () => {
         return { phaseId: p.id, ops: 100, counters };
       });
 
+  /** Steady traffic was sent and nothing ran on a timer. */
+  const quiet: BackgroundMeasurement = {
+    steadySeconds: 240,
+    runs: 0,
+    basis: "none",
+    seconds: 0,
+    counters: emptyCounters(),
+    intervalSeconds: null,
+    runsElsewhere: 0,
+    alarmPending: false,
+  };
+  const bill = (phases: PhaseMeasurement[], background: BackgroundMeasurement | null = quiet) =>
+    evaluateEfficiency(scale, phases, undefined, undefined, background ?? undefined);
+
   it("passes a bill inside the budget and says what it is made of", () => {
-    const check = budgetCheck({ monthlyUsd: 200 }, evaluateEfficiency(scale, measured({ workerRequests: 1, doRequests: 1 })));
+    const check = budgetCheck({ monthlyUsd: 200 }, bill(measured({ workerRequests: 1, doRequests: 1 })));
     expect(check).toMatchObject({ id: BUDGET_CHECK_ID, category: "efficiency", passed: true });
     // 34M requests: $10.20 of Worker requests and $5.10 of Durable Object requests.
     expect(check.detail).toMatch(/^\$15\.30 a month at 1 billion usage events/);
@@ -455,7 +475,7 @@ describe("budget check", () => {
 
   it("fails a bill over the budget", () => {
     // 21 rows a batch is fine; 200 rows a batch is a billion rows a month.
-    const rows = (n: number) => evaluateEfficiency(scale, [
+    const rows = (n: number) => bill([
       ...measured({ workerRequests: 1 }, ["ingest"]),
       ...measured({ workerRequests: 1, d1RowsWritten: n }, ["overages", "usage"]),
     ]);
@@ -467,9 +487,70 @@ describe("budget check", () => {
 
   it("fails when there is no bill, or a bill with a phase missing, rather than passing by default", () => {
     expect(budgetCheck({ monthlyUsd: 200 }, undefined)).toMatchObject({ passed: false });
-    const partial = budgetCheck({ monthlyUsd: 200 }, evaluateEfficiency(scale, measured({ workerRequests: 1 }, ["overages"])));
+    const partial = budgetCheck({ monthlyUsd: 200 }, bill(measured({ workerRequests: 1 }, ["overages"])));
     expect(partial.passed).toBe(false);
     expect(partial.detail).toContain("overages");
+  });
+
+  it("fails a bill that never saw the app under steady traffic", () => {
+    // Every phase measured, and still no way to know what its timers cost.
+    const unpaced = budgetCheck({ monthlyUsd: 200 }, bill(measured({ workerRequests: 1 }), null));
+    expect(unpaced.passed).toBe(false);
+    expect(unpaced.detail).toContain(STEADY_PHASE_ID);
+  });
+
+  it("bills work on a timer by the clock, at what it did under steady traffic", () => {
+    const requests = measured({ workerRequests: 1, doRequests: 1, doRowsWritten: 2 });
+    const base = bill(requests).monthlyUsd;
+    // Four runs a minute apart. The three after the first wrote 2,100 rows each:
+    // 6,300 rows per 180 s is 90.72M rows a month, $90.72, and 3 more Durable
+    // Object requests per 180 s is 43,200 a month.
+    const counters = emptyCounters();
+    counters.doRowsWritten = 6300;
+    counters.doRequests = 3;
+    const minutely: BackgroundMeasurement = {
+      ...quiet,
+      runs: 4,
+      basis: "cadence",
+      seconds: 180,
+      counters,
+      intervalSeconds: 60,
+      alarmPending: true,
+    };
+    const result = bill(requests, minutely);
+    expect(result.monthlyUsd - base).toBeCloseTo(90.72 + 0.00648, 2);
+    const line = result.report.phases.find((p) => p.phaseId === "background")!;
+    expect(line).toMatchObject({ ops: 3, opsPerMonth: 43_200 });
+    expect(line.monthlyUsd).toBeCloseTo(90.73, 1);
+    const finding = result.report.findings.find((f) => f.id === "timer-work")!;
+    expect(finding.title).toMatch(/^Work on a timer is \d+% of the bill$/);
+    expect(finding.evidence).toContain("about every 60 s");
+    expect(finding.evidence).toContain("2,100 rows a run");
+    expect(budgetCheck({ monthlyUsd: 200 }, result).passed).toBe(true);
+    // The same writes every two seconds would not fit.
+    const frantic = bill(requests, { ...minutely, seconds: 6, intervalSeconds: 2 });
+    expect(budgetCheck({ monthlyUsd: 200 }, frantic).passed).toBe(false);
+  });
+
+  it("says so when a timer's cost could not be established", () => {
+    const requests = measured({ workerRequests: 1 });
+    const ids = (b: BackgroundMeasurement) => bill(requests, b).report.findings.map((f) => f.id);
+    expect(ids(quiet)).toEqual([]);
+    expect(ids({ ...quiet, alarmPending: true })).toEqual(["timer-not-seen"]);
+    expect(ids({ ...quiet, runsElsewhere: 2 })).toEqual(["timer-not-seen"]);
+    const once = emptyCounters();
+    once.doRowsWritten = 10_000;
+    const single = bill(requests, { ...quiet, runs: 1, basis: "single-run", seconds: 240, counters: once });
+    expect(single.report.findings.map((f) => f.id)).toEqual(["timer-ran-once"]);
+    // 10,000 rows per 240 s is 108M rows a month.
+    expect(single.monthlyUsd - bill(requests).monthlyUsd).toBeCloseTo(108, 0);
+  });
+
+  it("tells the agent that timers are measured at the stated rates", () => {
+    const brief = renderTaskPrompt(spec);
+    expect(brief).toContain("Work the app does on a timer");
+    expect(brief).toContain("in real time");
+    expect(brief).not.toContain("is counted against that request");
   });
 
   it("is required to pass but is not part of the correctness score", () => {
