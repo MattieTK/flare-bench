@@ -5,3 +5,4 @@ export * from "./agent-runner.ts";
 export * from "./runner.ts";
 export * from "./tasks/registry.ts";
 export * from "./cli-recorder/index.ts";
+export * from "./harnesses/index.ts";

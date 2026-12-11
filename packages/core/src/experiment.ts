@@ -203,7 +203,7 @@ export const HARNESS_SPECS: HarnessSpec[] = [
     vendors: ["openai"],
     skillsDelivery: "native",
     telemetry: "transcript",
-    status: "planned",
+    status: "experimental",
     description: "OpenAI's Codex CLI in non-interactive exec mode.",
   },
   {
