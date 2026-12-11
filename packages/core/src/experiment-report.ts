@@ -17,6 +17,7 @@ import {
 } from "./stats.ts";
 import type { ContainerProvenance } from "./cell-container.ts";
 import { describeDesign } from "./design.ts";
+import { describeEgress, type EgressRecord } from "./egress.ts";
 import { BUDGET_CHECK_ID } from "./efficiency-score.ts";
 import { PEAK_CHECK_ID } from "./peak-throughput.ts";
 import { isRequiredCheck } from "./scoring.ts";
@@ -43,6 +44,11 @@ export interface CellResult {
   artifactsDir?: string;
   /** Present when the cell ran in its own container. */
   container?: ContainerProvenance;
+  /**
+   * Present when the session's network was confined to an allowlist: the
+   * list, the hosts the session reached and the hosts it was refused.
+   */
+  egress?: EgressRecord;
 }
 
 /** The cells a report may count: everything not marked invalid. */
@@ -813,6 +819,23 @@ export function renderExperimentReport(
     );
     for (const r of [...warned].sort((a, b) => a.cell.id.localeCompare(b.cell.id))) {
       for (const w of r.result.usage!.warnings) lines.push(`- \`${r.cell.id}\` (${r.result.status}): ${w.replace(/\s+/g, " ").trim()}`);
+    }
+  }
+  // What each confined session asked the network for. A refusal is not a fault of the session: it is what it reached for.
+  const confined = results.filter((r) => r.egress?.policy.mode === "allowlist");
+  if (confined.length > 0) {
+    const open = results.filter((r) => r.agent && !r.egress).length;
+    lines.push(
+      "",
+      "### What sessions asked the network for",
+      "",
+      `${confined.length} of ${results.length} cells ran with the session's network confined to an allowlist and the harness's own web tools turned off.${
+        open > 0 ? ` ${open} ran with the network open, and what those reached is not known; the two kinds are not the same condition.` : ""
+      }`,
+      "",
+    );
+    for (const r of [...confined].sort((a, b) => a.cell.id.localeCompare(b.cell.id))) {
+      lines.push(`- \`${r.cell.id}\`: ${describeEgress(r.egress!)}`);
     }
   }
   const invalid = results.filter((r) => r.valid === false);

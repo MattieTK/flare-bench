@@ -29,6 +29,13 @@ export interface HarnessCommandRequest {
    * isolation relies on the harness's own flags.
    */
   isolation: "home" | "flags";
+  /**
+   * `off` turns off the harness's own ways onto the web (search, fetch).
+   * Some of them run on the model provider's side, over the same connection
+   * as the model itself, so no limit on the session's network can stop them:
+   * only the harness can. Set when the run confines egress to an allowlist.
+   */
+  webTools?: "on" | "off";
 }
 
 export interface SkillInstall {
@@ -57,6 +64,14 @@ export interface HarnessAdapter {
   authEnv: string[];
   /** `{ TARGET: SOURCE }`: set TARGET from SOURCE when only SOURCE is present. */
   authAliases?: Record<string, string>;
+  /**
+   * Where the harness reaches its model: the host it talks to by default, and
+   * the variable that points it somewhere else (a gateway). These are what an
+   * egress allowlist must let through for a session to run at all.
+   */
+  endpoints: Array<{ host: string; overrideEnv?: string }>;
+  /** Names its web tools go by in a transcript, to check that none ran when they were off. */
+  webToolNames: string[];
   /** Isolation modes the adapter can guarantee a clean skills-off arm under. */
   isolationModes: Array<"home" | "flags">;
   buildCommand(req: HarnessCommandRequest): HarnessCommand;
@@ -84,6 +99,8 @@ export const claudeCodeAdapter: HarnessAdapter = {
     "ANTHROPIC_BASE_URL",
   ],
   isolationModes: ["home", "flags"],
+  endpoints: [{ host: "api.anthropic.com", overrideEnv: "ANTHROPIC_BASE_URL" }],
+  webToolNames: ["WebSearch", "WebFetch"],
   buildCommand(req) {
     const args = [
       "-p",
@@ -107,6 +124,11 @@ export const claudeCodeAdapter: HarnessAdapter = {
     }
     for (const bundle of req.bundles) {
       args.push("--plugin-dir", bundle.dir);
+    }
+    if (req.webTools === "off") {
+      // WebSearch runs on the provider's side; WebFetch would only be refused
+      // by the proxy, one failed call at a time.
+      args.push("--disallowedTools", "WebSearch,WebFetch");
     }
     const env: Record<string, string> = {
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
@@ -137,6 +159,8 @@ export const codexAdapter: HarnessAdapter = {
   authEnv: ["CODEX_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL"],
   authAliases: { CODEX_API_KEY: "OPENAI_API_KEY" },
   isolationModes: ["home"],
+  endpoints: [{ host: "api.openai.com", overrideEnv: "OPENAI_BASE_URL" }],
+  webToolNames: ["web_search"],
   buildCommand(req) {
     const args = [
       "exec",
@@ -146,6 +170,9 @@ export const codexAdapter: HarnessAdapter = {
       "--ignore-user-config",
       "--ignore-rules",
       "--dangerously-bypass-approvals-and-sandbox",
+      // Codex searches the web through the Responses API, on the provider's
+      // side. The setting takes `disabled`, `cached`, `indexed` or `live`.
+      ...(req.webTools === "off" ? ["-c", 'web_search="disabled"'] : []),
       "-m",
       req.model,
       req.prompt,

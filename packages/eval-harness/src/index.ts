@@ -14,6 +14,8 @@ export * from "./cells.ts";
 export * from "./config-eval.ts";
 export * from "./contract-observer.ts";
 export * from "./cell-container.ts";
+export * from "./egress-proxy.ts";
+export * from "./egress-check.ts";
 export * from "./paced.ts";
 export * from "./sqlite-witness.ts";
 export * from "./cli-help-check.ts";
