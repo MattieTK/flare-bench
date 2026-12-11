@@ -44,7 +44,8 @@ import { hostSandboxEnv } from "./sandbox.ts";
 import { auditTaskArchitecture } from "./static-audit.ts";
 import { collectUsage, createPhaseMeter, LocalExplorer } from "./usage-meter.ts";
 import { getTaskModule } from "./tasks/registry.ts";
-import type { EvaluateAllOptions, EvaluateTaskOptions } from "./types.ts";
+import { ContractObserver } from "./contract-observer.ts";
+import type { EvaluateAllOptions, EvaluateTaskOptions, GraderResult } from "./types.ts";
 
 async function findFreePort(): Promise<number> {
   return new Promise((res, rej) => {
@@ -456,14 +457,33 @@ export async function evaluateTask(
 
     const cpuBefore = readProcessGroupCpuMs(devPid);
     emit("info", "grade", `Running frontier correctness & load grader on ${devServer.baseUrl}...`);
-    const gradeRes = await taskModule.grade({
-      baseUrl: devServer.baseUrl,
-      projectDir: workDir,
-      persistDir,
-      spec,
-      meter,
-      emit: (level, message, data) => emit(level, "grade", message, data),
-    });
+    const observer = new ContractObserver(devServer.baseUrl, spec.contract);
+    const stopObserving = observer.install();
+    let gradeRes: GraderResult;
+    try {
+      gradeRes = await taskModule.grade({
+        baseUrl: devServer.baseUrl,
+        projectDir: workDir,
+        persistDir,
+        spec,
+        meter,
+        observe: (endpoint, value) => observer.observe(endpoint, value),
+        emit: (level, message, data) => emit(level, "grade", message, data),
+      });
+    } finally {
+      stopObserving();
+    }
+    const contract = observer.result();
+    if (contract.undeclared.length) {
+      emit(
+        "warn",
+        "contract",
+        `The grader read ${contract.undeclared.length} response field(s) the task's contract does not declare: ${contract.undeclared.join("; ")}`,
+      );
+    }
+    if (contract.neverReturned.length) {
+      emit("info", "contract", `Declared but never returned: ${contract.neverReturned.join("; ")}`);
+    }
     const cpuAfter = readProcessGroupCpuMs(devPid);
     const deltaCpuMs = Math.max(0, cpuAfter - cpuBefore);
 
@@ -602,6 +622,7 @@ export async function evaluateTask(
       cli,
       usage,
       efficiency,
+      contract,
       evalDurationMs: Date.now() - startMs,
       createdAt: new Date().toISOString(),
     };

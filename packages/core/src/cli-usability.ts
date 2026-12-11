@@ -174,10 +174,17 @@ function classifyFailure(
   return "other";
 }
 
+/**
+ * Exit codes a shell reports for a process ended by a signal (128 + signal
+ * number): SIGHUP, SIGINT, SIGKILL, SIGTERM. A dev server stopped this way was
+ * stopped by whoever started it; that is how they are meant to end.
+ */
+export const SIGNAL_EXIT_CODES: ReadonlySet<number> = new Set([129, 130, 137, 143]);
+
 export function classifyInvocation(inv: CliInvocation): ClassifiedInvocation {
   const command = normalizeCommand(inv.argv);
   const intent = intentOf(inv.tool, inv.argv, command);
-  if (inv.exitCode === null) {
+  if (inv.exitCode === null || SIGNAL_EXIT_CODES.has(inv.exitCode)) {
     return { ...inv, command, intent, outcome: "terminated", failureClass: null };
   }
   if (inv.exitCode === 0) {

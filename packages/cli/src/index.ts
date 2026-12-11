@@ -24,6 +24,7 @@ import {
   type HandoffReport,
   type HarnessId,
   type LiveRunEvent,
+  referenceProblems,
 } from "@flare-bench/core";
 import {
   armExpectationFor,
@@ -179,6 +180,15 @@ async function main(): Promise<void> {
     }
 
     console.log(JSON.stringify(summary, null, 2));
+    if (sub === "verify-reference") {
+      // A reference that fails, or a grader that reads something its task's
+      // contract never declared, is a defect in the benchmark itself.
+      const results = summary.results ?? [];
+      const problems = referenceProblems(results);
+      for (const problem of problems) console.error(`verify-reference: ${problem}`);
+      if (problems.length) process.exitCode = 1;
+      else console.error(`verify-reference: ${results.length} reference(s) pass and every grader read is declared`);
+    }
     return;
   }
 
@@ -357,9 +367,17 @@ async function main(): Promise<void> {
       return;
     }
 
+    const concurrency = Number.parseInt(values.concurrency ?? "1", 10) || 1;
+    if (concurrency > 1) {
+      // Seen in the first pilot: two sessions took the same port, and one ran
+      // `pkill -f workerd`, stopping every other cell's server.
+      console.error(
+        `warning: ${concurrency} cells at once share this host. Sessions can take each other's ports and stop each other's processes, which makes a cell fail for reasons that are not its own. Use --concurrency 1 for results you intend to compare.`,
+      );
+    }
     const summary = await runMatrix(cells, {
       ...options,
-      concurrency: Number.parseInt(values.concurrency ?? "1", 10) || 1,
+      concurrency,
       ...(values.limit ? { limit: Number.parseInt(values.limit, 10) } : {}),
       onCell: (o) => {
         if (o.kind === "graded") {

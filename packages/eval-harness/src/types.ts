@@ -18,6 +18,12 @@ export interface GraderContext {
    * correctness probes outside.
    */
   meter: PhaseMeter;
+  /**
+   * Marks a value the grader got without `fetch` (a parsed WebSocket message)
+   * as a response on a contract endpoint, so reads of it are recorded like
+   * reads of a fetched body. Returns the value to use in its place.
+   */
+  observe: <T>(endpoint: string, value: T) => T;
   emit: (
     level: "info" | "warn" | "error" | "success",
     message: string,
