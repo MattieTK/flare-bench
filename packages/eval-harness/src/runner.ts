@@ -16,6 +16,7 @@ import {
   analyzeCliUsage,
   computeFrontierScore,
   estimateCostPer1MOps,
+  budgetCheck,
   evaluateEfficiency,
   phaseMonthlyUsage,
   priceMonthlyUsage,
@@ -515,10 +516,65 @@ export async function evaluateTask(
 
     const mfState = await inspectMiniflareState(persistDir);
 
+    // The app after a restart, over the state the graded run left behind.
+    const contextChecks: CheckResult[] = [];
+    if (taskModule.afterRestart) {
+      const failed = (detail: string): CheckResult => ({
+        id: "restart-serves",
+        name: "The app serves again after a restart",
+        category: "fault",
+        passed: false,
+        weight: 3,
+        durationMs: 0,
+        detail: detail.slice(0, 600),
+      });
+      let server: { baseUrl: string; pid: number } | undefined;
+      try {
+        const port = await findFreePort();
+        emit("info", "boot", `Restarting the app on port ${port}...`);
+        server = await startLocalServer(
+          serveMode,
+          workDir,
+          port,
+          (line) => emit("info", "workerd:restart", line),
+          sandboxEnv,
+        );
+      } catch (err) {
+        contextChecks.push(failed(err instanceof Error ? err.message : String(err)));
+      }
+      if (server) {
+        devPid = server.pid;
+        observer.watch(server.baseUrl);
+        const stop = observer.install();
+        try {
+          contextChecks.push(
+            ...(await taskModule.afterRestart(
+              {
+                baseUrl: server.baseUrl,
+                projectDir: workDir,
+                persistDir,
+                spec,
+                meter: createPhaseMeter(),
+                observe: (endpoint, value) => observer.observe(endpoint, value),
+                emit: (level, message, data) => emit(level, "grade:restart", message, data),
+              },
+              gradeRes.carry,
+            )),
+          );
+        } catch (err) {
+          contextChecks.push(failed(`the check threw: ${err instanceof Error ? err.message : String(err)}`));
+        } finally {
+          stop();
+          killProcessGroup(server.pid);
+          devPid = undefined;
+          await new Promise((r) => setTimeout(r, 400));
+        }
+      }
+    }
+
     // The app as built for the task's other contexts (a mode, a Preview):
     // each is built, served and probed in turn. Production was measured
     // first, so nothing here touches its latency or usage numbers.
-    const contextChecks: CheckResult[] = [];
     for (const context of spec.config?.contexts ?? []) {
       if (!context.probe || !taskModule.probeContext) continue;
       const failed = (detail: string): CheckResult => ({
@@ -653,7 +709,9 @@ export async function evaluateTask(
     }
     const costPer1M = resourcesPartial.estimatedCostPer1MOpsUsd;
 
-    const allChecks = [...gradeRes.checks, ...contextChecks, ...arch.checks];
+    const budgetChecks = spec.budget ? [budgetCheck(spec.budget, efficiency)] : [];
+    for (const c of budgetChecks) emit(c.passed ? "info" : "warn", "efficiency", `${c.name}: ${c.detail}`);
+    const allChecks = [...gradeRes.checks, ...contextChecks, ...budgetChecks, ...arch.checks];
     const score = computeFrontierScore(
       spec,
       allChecks,
@@ -663,7 +721,8 @@ export async function evaluateTask(
     );
 
     // Every check that is not architecture evidence must pass: the grader's,
-    // the context probes', and config assertions a task marks as required.
+    // the context probes', config assertions a task marks as required, and
+    // the budget.
     const required = allChecks.filter((c) => c.category !== "architecture");
     const passedBehavior = required.filter((c) => c.passed).length;
     const status: EvalTaskResult["status"] =

@@ -52,7 +52,10 @@ import {
   getHarnessAdapter,
   gradeHandoffCell,
   listHarnessAdapters,
+  calibratedTaskIds,
+  calibrateTask,
   measureReferenceBaseline,
+  renderCalibration,
   probeHarnessVersion,
   readCliLog,
   recorderEnv,
@@ -79,6 +82,7 @@ Commands:
   eval run [--task <id|all>] [--provider <reference|anthropic|openai|google|openrouter|cli>] [--model <name>] [--cli-command <cmd>] [--retries <n>] [--docker] [--upload <workerUrl>] [--out <file>]
   eval verify-reference [--task <id|all>] [--retries <n>] [--docker] [--upload <workerUrl>] [--out <file>]
   eval rebaseline [--task <id|all>] [--runs <n>] [--dry-run]     Re-measure reference solutions' projected bills
+  eval calibrate [--task <id|all>] [--solution <id>]... [--out <file>]   Grade solutions with a known verdict; fails if the grader disagrees
   eval efficiency --file <eval-summary.json> [--task <id>]      Print the projected bill and findings of a run
 
   matrix axes
@@ -232,6 +236,32 @@ async function main(): Promise<void> {
       if (problems.length) process.exitCode = 1;
       else console.error(`verify-reference: ${results.length} reference(s) pass and every grader read is declared`);
     }
+    return;
+  }
+
+  if (group === "eval" && sub === "calibrate") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        task: { type: "string", default: "all" },
+        solution: { type: "string", multiple: true },
+        out: { type: "string" },
+      },
+    });
+    const taskIds = values.task && values.task !== "all" ? csv(values.task) : calibratedTaskIds();
+    const outcomes = [];
+    for (const taskId of taskIds) {
+      outcomes.push(...(await calibrateTask(taskId, { only: values.solution, onEvent: logEvent })));
+    }
+    if (values.out) writeFileSync(values.out, JSON.stringify(outcomes, null, 2));
+    console.log(renderCalibration(outcomes));
+    const disagreements = outcomes.filter((o) => o.problems.length > 0).length;
+    console.log(
+      disagreements
+        ? `calibrate: the grader disagrees with ${disagreements} of ${outcomes.length} known verdicts`
+        : `calibrate: the grader agrees with all ${outcomes.length} known verdicts`,
+    );
+    if (disagreements || outcomes.length === 0) process.exitCode = 1;
     return;
   }
 

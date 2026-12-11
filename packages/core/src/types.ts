@@ -79,6 +79,23 @@ export interface EvalTaskSpec {
    * a candidate is scored on.
    */
   scale?: ScaleProfile;
+  /**
+   * What the app may cost at `scale`. Unlike the cost score, which grades a
+   * bill against the reference's, this is a requirement: an app over budget
+   * has not passed, however correct it is.
+   */
+  budget?: TaskBudget;
+}
+
+export interface TaskBudget {
+  /** The marginal monthly bill at the task's scale that the app must not exceed. */
+  monthlyUsd: number;
+  /**
+   * Whether the brief tells the agent. Stated (the default), the task asks
+   * "can it build to a budget?"; unstated, "does it build economically when
+   * nobody asks?".
+   */
+  stated?: boolean;
 }
 
 export interface LatencyHistogram {
@@ -124,7 +141,12 @@ export interface ResourceMetrics {
 export interface CheckResult {
   id: string;
   name: string;
-  category: "functional" | "concurrency" | "fault" | "architecture";
+  /**
+   * `efficiency` is a requirement on the measured bill. It must pass for the
+   * task to pass, and it is kept out of the correctness score: an app that
+   * does the right thing expensively is correct and over budget, not wrong.
+   */
+  category: "functional" | "concurrency" | "fault" | "architecture" | "efficiency";
   passed: boolean;
   weight: number;
   durationMs: number;

@@ -1,3 +1,4 @@
+import { renderBudget } from "./efficiency-score.ts";
 import type { EvalTaskResult, EvalTaskSpec } from "./types.ts";
 
 /**
@@ -175,9 +176,15 @@ export function renderContract(contract: ApiContract): string {
 }
 
 /** A task's full prompt: its description followed by its response contract. */
-export function renderTaskPrompt(spec: Pick<EvalTaskSpec, "prompt" | "contract">): string {
-  const prompt = spec.prompt.trim();
-  return spec.contract ? `${prompt}\n\n${renderContract(spec.contract)}` : prompt;
+export function renderTaskPrompt(
+  spec: Pick<EvalTaskSpec, "prompt" | "contract" | "budget" | "scale">,
+): string {
+  const parts = [spec.prompt.trim()];
+  if (spec.contract) parts.push(renderContract(spec.contract));
+  if (spec.budget && spec.scale && spec.budget.stated !== false) {
+    parts.push(renderBudget(spec.budget, spec.scale));
+  }
+  return parts.join("\n\n");
 }
 
 /** Problems with how a contract is written, for a unit test to fail on. */

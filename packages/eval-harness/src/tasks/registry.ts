@@ -5,6 +5,7 @@ import { durableEtlPipelineTask } from "./durable-etl-pipeline/grader.ts";
 import { edgeCacheShieldTask } from "./edge-cache-shield/grader.ts";
 import { sandboxedPluginMeshTask } from "./sandboxed-plugin-mesh/grader.ts";
 import { previewSafeOrdersTask } from "./preview-safe-orders/grader.ts";
+import { usageMeteringTask } from "./usage-metering/grader.ts";
 
 export const TASK_MODULES: Record<string, TaskGraderModule> = {
   "edge-rate-ledger": edgeRateLedgerTask,
@@ -13,6 +14,7 @@ export const TASK_MODULES: Record<string, TaskGraderModule> = {
   "edge-cache-shield": edgeCacheShieldTask,
   "sandboxed-plugin-mesh": sandboxedPluginMeshTask,
   "preview-safe-orders": previewSafeOrdersTask,
+  "usage-metering": usageMeteringTask,
 };
 
 export function getTaskModule(taskId: string): TaskGraderModule | undefined {

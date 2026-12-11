@@ -47,6 +47,8 @@ export interface GraderResult {
   estimatedD1RowsRead?: number;
   estimatedD1RowsWritten?: number;
   notes?: string[];
+  /** Handed to `afterRestart`: what the grader needs to recognise its own data again. */
+  carry?: unknown;
 }
 
 export interface TaskGraderModule {
@@ -61,6 +63,34 @@ export interface TaskGraderModule {
    * ids that cannot collide with it.
    */
   probeContext?(contextId: string, ctx: GraderContext): Promise<CheckResult[]>;
+  /**
+   * Checks the app after its server has been stopped and started again over
+   * the same local state, as it is after a deploy or an eviction: whatever
+   * lived only in memory is gone. `carry` is what `grade` returned.
+   */
+  afterRestart?(ctx: GraderContext, carry: unknown): Promise<CheckResult[]>;
+  /**
+   * Other solutions to the task with a known verdict, for checking the grader
+   * itself: a sound design that must pass, a wasteful one that must be caught.
+   */
+  calibration?: CalibrationSolution[];
+}
+
+export interface CalibrationSolution {
+  id: string;
+  /** What the design is, in a sentence. */
+  design: string;
+  /**
+   * Directories laid over a copy of the reference, in order. A solution is
+   * written as its difference from the reference, so the parts that are not
+   * the point (the HTTP layer, the project files) cannot drift apart.
+   */
+  layers: string[];
+  expect: {
+    status: "passed" | "partial" | "failed";
+    /** Checks that must fail, and no others outside architecture. */
+    failing?: string[];
+  };
 }
 
 export interface EvaluateTaskOptions {

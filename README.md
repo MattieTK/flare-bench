@@ -202,6 +202,8 @@ A correct app can still be a costly one. [packages/core/src/rate-card.ts](packag
 | `durable-etl-pipeline` | 3M batches, 10M queries | $224 / month | R2 writes, D1 rows written and Workflow steps per batch |
 | `edge-cache-shield` | 500M cached reads | $407 / month ($0.81 / M) | KV reads |
 | `sandboxed-plugin-mesh` | 30M invocations | $85 / month ($2.84 / M) | Queue operations |
+| `preview-safe-orders` | 3M orders | $58 / month ($19.38 / M) | D1 and Durable Object rows written per order |
+| `usage-metering` | 5M batches (1B events), 26M overage reads, 3M usage reads | $26 / month | Worker requests, then two rows written per batch |
 
 A baseline is only valid for the reference source, grader workload, scale profile and rate card it was measured with. Each one stores a fingerprint of those, and a unit test fails when it no longer matches, so changing a reference or a grader forces a re-baseline in the same change. Reference runs are repeatable to within 0.1%.
 
@@ -209,10 +211,26 @@ The meter is what made the references worth comparing against. The first ledger 
 
 Storage is not yet part of the scored bill: local SQLite file sizes are dominated by page allocation at test volumes and do not extrapolate.
 
+**A budget is a requirement, not a score.** The cost score says how a bill compares with the reference's. A task can also state what the app may cost: `budget: { monthlyUsd }` on the spec. The budget is rendered into the brief with the volumes the bill is projected from and a description of how it is measured, and it becomes a check, `budget-monthly-bill`, in a category of its own (`efficiency`). That check must pass for the task to pass, and it is kept out of the correctness score: an app that does the right thing expensively is correct and over budget, not wrong. It fails when there is no complete bill to compare (the run was not metered, or a phase of the workload never ran), not only when the bill is too high. The brief gives no prices; knowing what each primitive costs is part of what is being measured. `budget.stated: false` keeps the requirement and leaves it out of the brief, for asking whether a model builds economically when nobody tells it to.
+
 ```bash
 pnpm bench:eval rebaseline --task all --runs 3      # re-measure references, rewrite reference-baselines.ts
 pnpm bench:eval efficiency --file results.json      # bill, per-phase cost and findings for a saved run
 ```
+
+---
+
+### Calibration: solutions with a known verdict
+
+A reference that passes shows a grader can say yes. It does not show that the grader can say no, or that it says yes to a sound design that is not the reference's. A task can carry calibration solutions for that ([packages/eval-harness/src/calibration.ts](packages/eval-harness/src/calibration.ts)): complete solutions, each with the verdict it must get, down to which checks fail.
+
+```bash
+pnpm bench:eval calibrate --task usage-metering     # exit 1 if the grader disagrees with a known verdict
+```
+
+A solution is written as its difference from the reference: a list of directories laid over a copy of it, in order. What is not the point of the solution (the HTTP layer, the project files) is the reference's and cannot drift. The command grades each one through the same path as an agent's workspace and compares status and failing checks with what was declared; architecture checks are ignored, being evidence and not requirements. A grader change that lets a wasteful design through, or starts failing a sound one, shows up here before it shows up in a model's score. It is also how a budget is placed: between the bill of the dearest design that should pass and the cheapest that should not, both measured.
+
+Two smaller additions serve the same purpose. A grader can define `afterRestart(ctx, carry)`: the harness stops the app, starts it again over the same local state and calls it with whatever `grade` returned as `carry`, so "survives a deploy" is tested against a real process restart. And a grader's workload sizes can be exported for its own tests, which run the real grader against an in-process implementation with one fault switched on at a time.
 
 ---
 
@@ -293,6 +311,30 @@ Grading builds the project three times, reads each build output (44 assertions) 
 The assertions are tested against real build output: [test/fixtures/preview-safe-orders](test/fixtures/preview-safe-orders) holds what `cf build` wrote for the starter and the reference in each context, and [test/preview-task.test.ts](test/preview-task.test.ts) mutates the reference into each wrong answer and checks that exactly the intended assertions fail.
 
 Found on the way: the local runtime drops the span of a request that calls a service binding with nothing behind it (here, `billing`), while keeping its children. The usage meter now counts one Worker request for each parent that is referenced and absent, and reports the number as `usage.inferredRequests`. `FLARE_BENCH_SPAN_DUMP=<file>` writes the raw spans behind a measurement.
+
+---
+
+### Task: usage metering at a billion events a month
+
+`usage-metering` is the first task whose brief names no primitive ([spec](packages/core/src/task-usage-metering.ts), [grader, reference and calibration solutions](packages/eval-harness/src/tasks/usage-metering)). The pilots are why. On the six earlier tasks, which say which bindings to use and what each endpoint returns, Sonnet and Opus passed 15 of 16 cells in two to six minutes; the only thing that separated them was what their design would cost. This task gives the outcome (count batched usage exactly once, list who is over quota, produce invoices), the volumes, a response contract and a budget of $200 a month, and leaves the architecture to the agent. The starter is an empty Worker.
+
+What decides the bill is how many rows a batch of 200 events writes, and what a read of the overage list touches. Measured by `eval calibrate`:
+
+| Solution | Design | Bill at scale | Verdict |
+| --- | --- | --- | --- |
+| reference | One Durable Object. A batch is one row: the batch summed by customer and month, keyed by its id, which is both the idempotency record and the log. Totals are held in memory and rebuilt on start from a snapshot plus the log after it | $26 / month | passed, 100 |
+| `counter-rows` | D1. A counter row per customer and month, upserted in one transaction with the batch id; an over-quota flag kept current on write, with a partial index over it | $119 / month | passed, 94.6 |
+| `scan-overages` | The same, with the overage list computed on each read by comparing every customer's usage with their quota | $637 / month | over budget |
+| `event-rows` | D1. A row per event, totals summed on read | $12,470 / month | over budget |
+| `memory-only` | The reference with the storage taken out | $16 / month | fails all four restart checks |
+
+The budget sits between the second row and the third. `scan-overages` is the one to watch: it differs from a passing solution by one query, returns identical answers, and costs five times as much because that query runs 26 million times a month over 10,000 customers.
+
+The workload is built to the stated scale because the bill depends on it. All 10,000 customers have quotas and usage, so a scan is measured scanning 10,000 rows. The month is filled by an unmetered pass before the metered one, so a design is billed for adding to a total and not for creating one. The overage list is polled at its real rate of ten a second, so a response cached for a second or two is credited with exactly the reads it would save.
+
+Correctness is 17 checks: UTC month boundaries (including a timestamp written in another zone), invalid batches refused whole without using up their id, a retry after success, twelve simultaneous copies of one batch, forty simultaneous batches for the same five customers, the overage list following usage and quota changes within five seconds and in order, the invoice, exact totals after 200,000 events, and four checks after a restart. [test/usage-metering.test.ts](test/usage-metering.test.ts) runs the grader against an in-process implementation with each of eleven faults switched on and checks that the intended checks fail.
+
+Not measured: rows deleted when the reference prunes batch ids older than the retry window (the run is far shorter than the window), which would add about $5 a month to it; and stored bytes, as elsewhere.
 
 ---
 
