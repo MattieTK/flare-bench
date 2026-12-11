@@ -15,6 +15,7 @@ import {
   analyzeCliUsage,
   computeFrontierScore,
   estimateCostPer1MOps,
+  primaryPhase,
   EVAL_TASKS,
   getEvalTaskById,
   runEvalWithRetries,
@@ -22,6 +23,7 @@ import {
   type CliUsabilityReport,
   type EvalTaskResult,
   type LiveRunEvent,
+  type MeasuredUsage,
   type ResourceMetrics,
 } from "@flare-bench/core";
 import { runAgentOnWorkspace } from "./agent-runner.ts";
@@ -34,6 +36,7 @@ import {
 } from "./metrics.ts";
 import { hostSandboxEnv } from "./sandbox.ts";
 import { auditTaskArchitecture } from "./static-audit.ts";
+import { collectUsage, createPhaseMeter, LocalExplorer } from "./usage-meter.ts";
 import { getTaskModule } from "./tasks/registry.ts";
 import type { EvaluateAllOptions, EvaluateTaskOptions } from "./types.ts";
 
@@ -141,24 +144,38 @@ function killProcessGroup(pid: number | undefined): void {
   }, 800);
 }
 
-async function startCfDevServer(
+/**
+ * How the app under test is served for grading.
+ * - `built-output`: `vite preview` runs the Build Output that `cf build`
+ *   produced — the code that would deploy — in workerd.
+ * - `dev-server`: `cf dev`, the fallback when the project cannot be previewed.
+ */
+export type ServeMode = "built-output" | "dev-server";
+
+async function startLocalServer(
+  mode: ServeMode,
   projectDir: string,
   port: number,
   onLog: (line: string) => void,
   env: Record<string, string> = hostSandboxEnv(),
 ): Promise<{ baseUrl: string; pid: number }> {
-  const cfBin = resolveCfBin(projectDir);
+  const label = mode === "built-output" ? "vite preview" : "cf dev";
+  const [bin, args] =
+    mode === "built-output"
+      ? [
+          join(projectDir, "node_modules", ".bin", "vite"),
+          ["preview", "--port", String(port), "--host", "127.0.0.1", "--strictPort"],
+        ]
+      : [resolveCfBin(projectDir), ["dev", "--port", String(port), "--host", "127.0.0.1"]];
 
-  const child = spawn(
-    cfBin,
-    ["dev", "--port", String(port), "--host", "127.0.0.1"],
-    {
-      cwd: projectDir,
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-      env,
-    },
-  );
+  // Loopback only: this serves code the benchmark did not write, for a few
+  // seconds, to the grader alone.
+  const child = spawn(bin, args, {
+    cwd: projectDir,
+    detached: true,
+    stdio: ["ignore", "pipe", "pipe"],
+    env,
+  });
 
   let detectedUrl: string | null = null;
   let logs = "";
@@ -189,7 +206,7 @@ async function startCfDevServer(
 
   while (Date.now() < deadline) {
     if (exitedEarly) {
-      throw new Error(`cf dev exited early (${exitCode}): ${logs.slice(-1500)}`);
+      throw new Error(`${label} exited early (${exitCode}): ${logs.slice(-1500)}`);
     }
     const candidate = detectedUrl ?? `http://127.0.0.1:${port}`;
     try {
@@ -206,7 +223,7 @@ async function startCfDevServer(
   }
 
   killProcessGroup(child.pid);
-  throw new Error(`Timed out waiting for cf dev on port ${port}: ${logs.slice(-1500)}`);
+  throw new Error(`Timed out waiting for ${label} on port ${port}: ${logs.slice(-1500)}`);
 }
 
 export async function evaluateTask(
@@ -356,15 +373,45 @@ export async function evaluateTask(
       };
     }
 
-    const port = await findFreePort();
-    emit("info", "boot", `Starting local workerd via cf dev on port ${port}...`);
-    const devServer = await startCfDevServer(
-      workDir,
-      port,
-      (line) => emit("info", "workerd", line),
-      sandboxEnv,
-    );
+    // Grade the built output when possible: it is what would deploy, and its
+    // runtime spans carry no dev-server noise.
+    let serveMode: ServeMode = existsSync(join(workDir, "node_modules", ".bin", "vite"))
+      ? "built-output"
+      : "dev-server";
+    let devServer: { baseUrl: string; pid: number };
+    try {
+      const port = await findFreePort();
+      emit("info", "boot", `Serving ${serveMode} in local workerd on port ${port}...`);
+      devServer = await startLocalServer(
+        serveMode,
+        workDir,
+        port,
+        (line) => emit("info", "workerd", line),
+        sandboxEnv,
+      );
+    } catch (err) {
+      if (serveMode === "dev-server") throw err;
+      emit(
+        "warn",
+        "boot",
+        `Could not serve the built output (${err instanceof Error ? err.message.slice(0, 200) : err}); falling back to cf dev.`,
+      );
+      serveMode = "dev-server";
+      const port = await findFreePort();
+      devServer = await startLocalServer(
+        serveMode,
+        workDir,
+        port,
+        (line) => emit("info", "workerd", line),
+        sandboxEnv,
+      );
+    }
     devPid = devServer.pid;
+
+    const explorer = new LocalExplorer(devServer.baseUrl);
+    const meter = createPhaseMeter();
+    const metered = await explorer.available();
+    if (metered) await explorer.clear();
 
     const cpuBefore = readProcessGroupCpuMs(devPid);
     emit("info", "grade", `Running frontier correctness & load grader on ${devServer.baseUrl}...`);
@@ -373,17 +420,45 @@ export async function evaluateTask(
       projectDir: workDir,
       persistDir,
       spec,
+      meter,
       emit: (level, message, data) => emit(level, "grade", message, data),
     });
     const cpuAfter = readProcessGroupCpuMs(devPid);
     const deltaCpuMs = Math.max(0, cpuAfter - cpuBefore);
+
+    let usage: MeasuredUsage | undefined;
+    if (metered) {
+      try {
+        usage = await collectUsage(explorer, meter.windows);
+        if (serveMode === "dev-server") {
+          usage.warnings.push(
+            "Served by the dev server, not built output: counts may include dev-runner overhead.",
+          );
+        }
+      } catch (err) {
+        emit(
+          "warn",
+          "meter",
+          `Usage metering failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    } else {
+      emit("warn", "meter", "The local runtime exposes no observability store; usage falls back to grader estimates.");
+    }
 
     killProcessGroup(devPid);
     devPid = undefined;
     await new Promise((r) => setTimeout(r, 500));
 
     const mfState = await inspectMiniflareState(persistDir);
-    const workloadOps = Math.max(1, gradeRes.workloadOps || spec.workloadOps);
+    // Per-operation resources come from the measured load phase when there is
+    // one; grader estimates are only the fallback for an unmetered runtime.
+    const primary = usage ? primaryPhase(usage) : null;
+    const measured = primary?.counters ?? (usage && usage.phases.length === 0 ? usage.total : null);
+    const workloadOps = Math.max(
+      1,
+      primary?.ops || gradeRes.workloadOps || spec.workloadOps,
+    );
     const cpuMsPerReq =
       deltaCpuMs > 0
         ? Math.round((deltaCpuMs / Math.max(1, gradeRes.latency.count)) * 1000) / 1000
@@ -396,21 +471,21 @@ export async function evaluateTask(
       startupCpuMs: arch.startupCpuMs,
       startupWallMs: arch.startupWallMs,
       cpuMsPerReq,
-      d1Queries: gradeRes.estimatedD1Queries ?? 0,
-      d1RowsRead: gradeRes.estimatedD1RowsRead ?? 0,
-      d1RowsWritten: gradeRes.estimatedD1RowsWritten ?? 0,
+      d1Queries: measured?.d1Queries ?? gradeRes.estimatedD1Queries ?? 0,
+      d1RowsRead: measured?.d1RowsRead ?? gradeRes.estimatedD1RowsRead ?? 0,
+      d1RowsWritten: measured?.d1RowsWritten ?? gradeRes.estimatedD1RowsWritten ?? 0,
       d1DbBytes: mfState.d1DbBytes,
-      doRequests: gradeRes.estimatedDoRequests ?? workloadOps,
-      doSqliteRowsRead: mfState.doSqliteRows,
-      doSqliteRowsWritten: mfState.doSqliteRows,
+      doRequests: measured?.doRequests ?? gradeRes.estimatedDoRequests ?? workloadOps,
+      doSqliteRowsRead: measured?.doRowsRead ?? mfState.doSqliteRows,
+      doSqliteRowsWritten: measured?.doRowsWritten ?? mfState.doSqliteRows,
       doSqliteDbBytes: mfState.doSqliteDbBytes,
-      kvReads: gradeRes.estimatedKvReads ?? mfState.kvKeyCount,
-      kvWrites: gradeRes.estimatedKvWrites ?? mfState.kvKeyCount,
-      r2ClassAOps: gradeRes.estimatedR2ClassAOps ?? mfState.r2ObjectCount,
-      r2ClassBOps: gradeRes.estimatedR2ClassBOps ?? mfState.r2ObjectCount,
+      kvReads: measured?.kvReads ?? gradeRes.estimatedKvReads ?? mfState.kvKeyCount,
+      kvWrites: measured?.kvWrites ?? gradeRes.estimatedKvWrites ?? mfState.kvKeyCount,
+      r2ClassAOps: measured?.r2ClassA ?? gradeRes.estimatedR2ClassAOps ?? mfState.r2ObjectCount,
+      r2ClassBOps: measured?.r2ClassB ?? gradeRes.estimatedR2ClassBOps ?? mfState.r2ObjectCount,
       r2StoredBytes: mfState.r2StoredBytes,
-      queueMessages: gradeRes.estimatedQueueMessages ?? 0,
-      workflowSteps: gradeRes.estimatedWorkflowSteps ?? 0,
+      queueMessages: measured?.queueMessages ?? gradeRes.estimatedQueueMessages ?? 0,
+      workflowSteps: measured?.workflowSteps ?? gradeRes.estimatedWorkflowSteps ?? 0,
       originHits: gradeRes.originHits ?? 0,
       workloadOps,
       estimatedCostPer1MOpsUsd: 0,
@@ -454,6 +529,7 @@ export async function evaluateTask(
       agentTurns,
       agentDurationMs,
       cli,
+      usage,
       evalDurationMs: Date.now() - startMs,
       createdAt: new Date().toISOString(),
     };

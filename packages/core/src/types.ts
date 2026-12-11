@@ -1,4 +1,5 @@
 import type { CliUsabilityReport } from "./cli-usability.ts";
+import type { MeasuredUsage } from "./usage-spans.ts";
 
 export type CloudflarePrimitive =
   | "worker"
@@ -138,6 +139,8 @@ export interface EvalTaskResult {
   agentDurationMs?: number;
   /** How the agent used the `cf` CLI during its session; absent for reference runs. */
   cli?: CliUsabilityReport;
+  /** Binding usage measured from runtime spans while the grader ran. */
+  usage?: MeasuredUsage;
   evalDurationMs: number;
   attempts?: number;
   retried?: boolean;

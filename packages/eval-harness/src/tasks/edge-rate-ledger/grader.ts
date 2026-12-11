@@ -170,6 +170,8 @@ export const edgeRateLedgerTask: TaskGraderModule = {
     const concurrency = 20;
     const samples: number[] = [];
     let errors = 0;
+    // Metered phase: the hot path, including the settlement its usage causes.
+    const endConsume = ctx.meter.begin("consume");
     const tLoadStart = performance.now();
 
     let nextIdx = 0;
@@ -189,6 +191,7 @@ export const edgeRateLedgerTask: TaskGraderModule = {
     await Promise.all(workers);
     const loadDurationMs = performance.now() - tLoadStart;
     await jsonPost(`${baseUrl}/v1/flush`, { tenantId: loadTenant });
+    endConsume(totalOps);
 
     const latency = computeLatencyHistogram(samples, errors, loadDurationMs);
     ctx.emit(

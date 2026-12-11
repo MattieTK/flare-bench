@@ -13,3 +13,4 @@ export * from "./experiment-report.ts";
 export * from "./cli-usability.ts";
 export * from "./transcripts.ts";
 export * from "./sandbox-env.ts";
+export * from "./usage-spans.ts";

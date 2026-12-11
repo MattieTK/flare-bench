@@ -94,6 +94,18 @@ Known limit: output from a child process that inherits stdio (e.g. Vite rejectin
 
 ---
 
+### Measured usage: metering from runtime spans
+
+Resource usage is measured, not estimated. The app under test is served from its **built output** (`vite preview` runs what `cf build` produced, in workerd), and the local runtime records a span for every binding operation — each D1 statement with rows read and written, each Durable Object request and SQL statement, each KV, R2 and Queue call. After grading, the harness reads those spans through the Local Explorer API and maps them to billable units ([packages/core/src/usage-spans.ts](packages/core/src/usage-spans.ts), [packages/eval-harness/src/usage-meter.ts](packages/eval-harness/src/usage-meter.ts)). No change to the project is needed and the app cannot under-report by omission.
+
+Graders bracket their workload with `ctx.meter.begin("consume")` … `end(ops)`; spans are attributed to the phase they began in, and everything else (setup, correctness probes) is kept apart. Each result carries `usage`: per-phase `UsageCounters`, the statements responsible for the most rows, operations with no published price (Cache API, outbound fetch), and warnings when the measurement may be incomplete.
+
+What the mapping encodes: Service Binding and RPC hops are free; a Durable Object request is one subrequest or alarm; duration is per-object wall time with a request in flight; Workflows engine bookkeeping is excluded from Durable Object usage and billed as steps (read from the explorer's workflow API); a queue message is three operations. Not observable locally, and left at zero: CPU time, Dynamic Worker loads, AI neurons, non-hibernating WebSocket messages, queue redeliveries.
+
+The spans come from the runtime the app runs on and the explorer API is reachable from the Worker, so a project could tamper with them. They are evidence for efficiency scoring, not a security boundary.
+
+---
+
 ### Efficiency: projected monthly bill
 
 A correct app can still be a costly one. [packages/core/src/rate-card.ts](packages/core/src/rate-card.ts) holds the Workers Paid rate card — every rate cites the Cloudflare pricing page it was read from on `RATE_CARD_RETRIEVED_AT` — and `priceMonthlyUsage()` prices a month of usage either as invoiced (allowances and round-up rules applied) or as marginal cost (the basis for comparing two designs).

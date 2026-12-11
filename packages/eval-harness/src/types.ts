@@ -5,12 +5,19 @@ import type {
   LatencyHistogram,
   LiveRunEvent,
 } from "@flare-bench/core";
+import type { PhaseMeter } from "./usage-meter.ts";
 
 export interface GraderContext {
   baseUrl: string;
   projectDir: string;
   persistDir: string;
   spec: EvalTaskSpec;
+  /**
+   * Brackets workload phases so usage can be attributed to them. Wrap each
+   * class of operation the task's scale profile names; leave setup and
+   * correctness probes outside.
+   */
+  meter: PhaseMeter;
   emit: (
     level: "info" | "warn" | "error" | "success",
     message: string,

@@ -1,0 +1,306 @@
+import {
+  attributeSpansToPhases,
+  emptyCounters,
+  usageFromSpans,
+  type MeasuredUsage,
+  type ObservedSpan,
+  type PhaseMeasurement,
+  type PhaseWindow,
+  type UsageCounters,
+} from "@flare-bench/core";
+
+/**
+ * Client for the Local Explorer API that the Cloudflare Vite plugin serves
+ * beside every locally running Worker (`/cdn-cgi/local/explorer/api`). The
+ * harness uses it to read the runtime's own record of what the app did.
+ */
+export class LocalExplorer {
+  readonly apiBase: string;
+
+  constructor(baseUrl: string) {
+    this.apiBase = `${baseUrl.replace(/\/$/, "")}/cdn-cgi/local/explorer/api`;
+  }
+
+  private async call<T>(path: string, init?: RequestInit): Promise<T> {
+    const res = await fetch(`${this.apiBase}${path}`, {
+      ...init,
+      headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
+      signal: AbortSignal.timeout(15_000),
+    });
+    const body = (await res.json().catch(() => null)) as {
+      success?: boolean;
+      result?: T;
+      errors?: unknown[];
+    } | null;
+    if (!res.ok || !body || body.success === false) {
+      throw new Error(
+        `Local explorer ${path} failed (${res.status}): ${JSON.stringify(body?.errors ?? body).slice(0, 300)}`,
+      );
+    }
+    return body.result as T;
+  }
+
+  /** True when the runtime exposes the observability store. */
+  async available(): Promise<boolean> {
+    try {
+      await this.query("SELECT 1 AS ok");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async clear(): Promise<void> {
+    await this.call("/local/observability/clear", { method: "POST" });
+  }
+
+  /** Read-only SQL over the `spans` and `logs` tables (10,000 rows per call). */
+  async query(sql: string): Promise<Record<string, unknown>[]> {
+    const result = await this.call<{ columns: string[]; rows: unknown[][] }>(
+      "/local/observability/query",
+      { method: "POST", body: JSON.stringify({ sql }) },
+    );
+    return result.rows.map((row) =>
+      Object.fromEntries(result.columns.map((c, i) => [c, row[i]])),
+    );
+  }
+
+  /** Every recorded span, paged under the store's per-query row cap. */
+  async spans(pageSize = 5000): Promise<ObservedSpan[]> {
+    const out: ObservedSpan[] = [];
+    for (let offset = 0; ; offset += pageSize) {
+      const rows = await this.query(
+        `SELECT trace_id, span_id, parent_id, service, name, kind, start_ms, duration_ms, outcome, json(attributes) AS attributes
+         FROM spans ORDER BY start_ms, span_id LIMIT ${pageSize} OFFSET ${offset}`,
+      );
+      for (const r of rows) {
+        let attributes: Record<string, unknown> | null = null;
+        if (typeof r.attributes === "string") {
+          try {
+            attributes = JSON.parse(r.attributes) as Record<string, unknown>;
+          } catch {
+            attributes = null;
+          }
+        }
+        out.push({
+          traceId: String(r.trace_id),
+          spanId: String(r.span_id),
+          parentId: r.parent_id == null ? null : String(r.parent_id),
+          service: String(r.service ?? ""),
+          name: String(r.name ?? ""),
+          kind: String(r.kind ?? ""),
+          startMs: Number(r.start_ms ?? 0),
+          durationMs: Number(r.duration_ms ?? 0),
+          outcome: String(r.outcome ?? ""),
+          attributes,
+        });
+      }
+      if (rows.length < pageSize) return out;
+    }
+  }
+
+  async spanCount(): Promise<number> {
+    const rows = await this.query("SELECT count(*) AS n FROM spans");
+    return Number(rows[0]?.n ?? 0);
+  }
+
+  /** Waits until spans stop arriving: the runtime writes them in batches. */
+  async settle(maxMs = 6000, quietMs = 400): Promise<number> {
+    const deadline = Date.now() + maxMs;
+    let last = await this.spanCount();
+    let lastChange = Date.now();
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 150));
+      const now = await this.spanCount();
+      if (now !== last) {
+        last = now;
+        lastChange = Date.now();
+      } else if (Date.now() - lastChange >= quietMs) {
+        break;
+      }
+    }
+    return last;
+  }
+
+  /** Console output per time window: bytes that Workers Logs would ingest. */
+  async logBytesBetween(startMs: number, endMs: number): Promise<number> {
+    const rows = await this.query(
+      `SELECT coalesce(sum(length(message)), 0) AS bytes FROM logs WHERE ts_ms >= ${Math.floor(startMs)} AND ts_ms < ${Math.ceil(endMs)}`,
+    );
+    return Number(rows[0]?.bytes ?? 0);
+  }
+
+  /** Workflow bindings and the instances each has run. */
+  async workflows(): Promise<WorkflowRuns[]> {
+    const list = await this.call<Array<{ name: string }>>("/workflows").catch(() => []);
+    const out: WorkflowRuns[] = [];
+    for (const wf of list) {
+      const instances = await this.call<Array<{ id: string; created_on: string }>>(
+        `/workflows/${encodeURIComponent(wf.name)}/instances?per_page=100`,
+      ).catch(() => []);
+      const runs: WorkflowRuns["instances"] = [];
+      for (const inst of instances) {
+        const detail = await this.call<{
+          step_count?: number;
+          steps?: Array<{ attempts?: unknown[] }>;
+        }>(
+          `/workflows/${encodeURIComponent(wf.name)}/instances/${encodeURIComponent(inst.id)}`,
+        ).catch(() => null);
+        runs.push({
+          id: inst.id,
+          createdMs: Date.parse(inst.created_on),
+          steps: detail?.step_count ?? detail?.steps?.length ?? 0,
+        });
+      }
+      out.push({ name: wf.name, instances: runs });
+    }
+    return out;
+  }
+}
+
+export interface WorkflowRuns {
+  name: string;
+  instances: Array<{ id: string; createdMs: number; steps: number }>;
+}
+
+/**
+ * What a grader uses to bracket its workload. Each phase is a named class of
+ * operation (the task's `ScaleProfile` says how often it happens in a month);
+ * everything outside a phase — setup, correctness probes — is metered but kept
+ * apart so it does not distort per-operation cost.
+ */
+export interface PhaseMeter {
+  phase<T>(phaseId: string, ops: number, run: () => Promise<T>): Promise<T>;
+  /** Opens a phase now; call the returned function with the operation count to close it. */
+  begin(phaseId: string): (ops: number) => void;
+  /** Completed phases, in the order they finished. */
+  readonly windows: PhaseWindow[];
+}
+
+export function createPhaseMeter(): PhaseMeter {
+  const windows: PhaseWindow[] = [];
+  return {
+    windows,
+    begin(phaseId) {
+      const startMs = Date.now();
+      let closed = false;
+      return (ops) => {
+        if (closed) return;
+        closed = true;
+        windows.push({ phaseId, ops, startMs, endMs: Date.now() + 1 });
+      };
+    },
+    async phase(phaseId, ops, run) {
+      const startMs = Date.now();
+      try {
+        return await run();
+      } finally {
+        // +1 so a trace that starts in the same millisecond the phase ends
+        // still falls inside the half-open window.
+        windows.push({ phaseId, ops, startMs, endMs: Date.now() + 1 });
+      }
+    },
+  };
+}
+
+function addCounters(a: UsageCounters, b: UsageCounters): UsageCounters {
+  const out = emptyCounters();
+  for (const key of Object.keys(out) as (keyof UsageCounters)[]) {
+    out[key] = a[key] + b[key];
+  }
+  // Shares and object counts are not additive; keep the larger.
+  out.doBusiestShare = Math.max(a.doBusiestShare, b.doBusiestShare);
+  out.doObjects = Math.max(a.doObjects, b.doObjects);
+  return out;
+}
+
+/**
+ * Reads the runtime's spans and turns them into per-phase usage.
+ *
+ * The numbers describe the code under test and are produced by the runtime
+ * that code runs on, so a project that wanted to could tamper with them (the
+ * explorer API is reachable from the Worker over loopback). They are evidence
+ * for efficiency scoring, not a security boundary; the warnings flag the
+ * detectable cases (missing requests, an emptied store).
+ */
+export async function collectUsage(
+  explorer: LocalExplorer,
+  windows: PhaseWindow[],
+): Promise<MeasuredUsage> {
+  const warnings: string[] = [];
+  await explorer.settle();
+  const spans = await explorer.spans();
+  const workflows = await explorer.workflows();
+  const workflowServices = workflows.map((w) => w.name);
+  const options = { workflowServices, ancestry: spans };
+
+  const { phases, unattributed } = attributeSpansToPhases(spans, windows);
+  const whole = usageFromSpans(spans, options);
+
+  const workflowUsage = (startMs: number, endMs: number) => {
+    let instances = 0;
+    let steps = 0;
+    for (const wf of workflows) {
+      for (const inst of wf.instances) {
+        if (inst.createdMs >= startMs && inst.createdMs < endMs) {
+          instances++;
+          steps += inst.steps;
+        }
+      }
+    }
+    return { instances, steps };
+  };
+
+  const measurements: PhaseMeasurement[] = [];
+  let phaseTotal = emptyCounters();
+  for (const { window, spans: phaseSpans } of phases) {
+    const usage = usageFromSpans(phaseSpans, options);
+    const wf = workflowUsage(window.startMs, window.endMs);
+    usage.counters.workflowInstances = wf.instances;
+    usage.counters.workflowSteps = wf.steps;
+    usage.counters.logBytes = await explorer.logBytesBetween(window.startMs, window.endMs);
+    measurements.push({ phaseId: window.phaseId, ops: window.ops, counters: usage.counters });
+    phaseTotal = addCounters(phaseTotal, usage.counters);
+
+    // Every operation the grader drove reaches the app as a Worker request or
+    // a WebSocket message. Fewer of those than operations means the store
+    // lost spans or was emptied.
+    const arrivals = usage.counters.workerRequests + usage.counters.doWsMessages;
+    if (window.ops > 0 && arrivals < window.ops * 0.98) {
+      warnings.push(
+        `Phase "${window.phaseId}": ${arrivals} requests/messages recorded for ${window.ops} operations; spans are missing.`,
+      );
+    }
+  }
+
+  const allWf = workflowUsage(0, Number.MAX_SAFE_INTEGER);
+  whole.counters.workflowInstances = allWf.instances;
+  whole.counters.workflowSteps = allWf.steps;
+  whole.counters.logBytes = await explorer.logBytesBetween(0, Number.MAX_SAFE_INTEGER);
+
+  const outside = usageFromSpans(unattributed, options).counters;
+  outside.workflowInstances = Math.max(0, allWf.instances - phaseTotal.workflowInstances);
+  outside.workflowSteps = Math.max(0, allWf.steps - phaseTotal.workflowSteps);
+  outside.logBytes = Math.max(0, whole.counters.logBytes - phaseTotal.logBytes);
+
+  if (spans.length === 0) {
+    warnings.push("The runtime recorded no spans; usage could not be measured.");
+  }
+  const unmapped = Object.entries(whole.unmapped);
+  if (unmapped.length > 0) {
+    warnings.push(
+      `Unrecognised span types (not priced): ${unmapped.map(([k, n]) => `${k}×${n}`).join(", ")}`,
+    );
+  }
+
+  return {
+    source: "runtime-spans",
+    phases: measurements,
+    unattributed: outside,
+    total: whole.counters,
+    topQueries: whole.topQueries,
+    unpriced: whole.unpriced,
+    spans: spans.length,
+    warnings,
+  };
+}

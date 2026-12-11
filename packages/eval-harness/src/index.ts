@@ -7,3 +7,4 @@ export * from "./tasks/registry.ts";
 export * from "./cli-recorder/index.ts";
 export * from "./harnesses/index.ts";
 export * from "./sandbox.ts";
+export * from "./usage-meter.ts";
