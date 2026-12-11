@@ -633,6 +633,35 @@ const signed = (v: number | null, digits = 1) =>
 const minutes = (ms: number | null) =>
   ms === null ? "—" : `${(ms / 60000).toFixed(1)}m`;
 
+/**
+ * What each session said when it handed its work back, cell by cell, with
+ * how the cell was graded beside it. Empty when no cell has a summary. The
+ * text is the session's and is quoted, not interpreted: a session that says
+ * it tested something may not have.
+ */
+export function renderSessionSummaries(results: CellResult[]): string {
+  const told = results.filter((r) => r.agent?.summary);
+  if (told.length === 0) return "";
+  const lines = [
+    "### What each session said",
+    "",
+    "Each session's closing message, as written. Nothing here is graded or checked.",
+  ];
+  for (const r of [...told].sort((a, b) => a.cell.id.localeCompare(b.cell.id))) {
+    const failed = r.result.checks.filter((c) => !c.passed && !c.advisory).map((c) => `\`${c.id}\``);
+    const verdict = failed.length ? `${r.result.status}, failing ${failed.join(", ")}` : r.result.status;
+    lines.push(
+      "",
+      `#### ${r.cell.taskId} · ${r.cell.model} · ${r.cell.skills} · trial ${r.cell.trial}`,
+      "",
+      `Graded: ${verdict}.`,
+      "",
+      ...r.agent!.summary!.split("\n").map((l) => (l.trim() ? `> ${l}` : ">")),
+    );
+  }
+  return `${lines.join("\n")}\n`;
+}
+
 /** Markdown report: variant leaderboard plus one section per requested comparison. */
 /** Text that can sit in a table cell. */
 const cell = (text: string): string => text.replace(/\|/g, "\\|").replace(/\s+/g, " ").trim();

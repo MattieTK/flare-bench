@@ -94,6 +94,8 @@ pnpm bench:matrix grade --cell-dir <dir> --wall-ms 412000 --turns 37 --total-tok
 
 In the skills arm, a harness with no skills mechanism gets the pinned skills as files beside the workspace and an index in the brief — one line per skill with its description and the path of its SKILL.md — which mirrors how native skills are disclosed: the agent reads a skill only if it decides it applies. Handoff telemetry is marked `self-reported`, and a token total that is not split by class is recorded but never priced. CLI usage is still measured, by the workspace's wrapped `cf`.
 
+A driver can also hand over what the session said when it finished (`--summary-file <file>`, or `summary` in `handoff.json`). It is kept with the cell as the session wrote it, and `matrix report --summaries` prints each one beside how its cell was graded. Nothing is graded from it, and a session that says it tested something may not have. It is kept because it is the only record of a reason: the source of a build shows that it moves accounts only when they are asked for, and only the session's own words say that it left the background move out to keep a timer off the bill.
+
 ---
 
 ### Harness adapters and the skills arm
