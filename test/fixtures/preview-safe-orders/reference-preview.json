@@ -1,0 +1,64 @@
+{
+  "rootConfig": {
+    "producer": {
+      "name": "@cloudflare/vite-plugin",
+      "version": "2.0.0-rc.10"
+    },
+    "buildContext": {
+      "isPreview": true,
+      "mode": "production"
+    }
+  },
+  "workers": [
+    {
+      "dir": "default",
+      "config": {
+        "name": "orders",
+        "compatibilityDate": "2026-12-03",
+        "compatibilityFlags": [
+          "nodejs_compat"
+        ],
+        "triggers": [],
+        "observability": {
+          "enabled": true
+        },
+        "env": {
+          "BILLING": {
+            "type": "worker",
+            "worker": "billing-staging"
+          },
+          "ORDERS_DB": {
+            "type": "d1",
+            "name": "orders-preview",
+            "id": "22222222-2222-4222-8222-222222222222"
+          },
+          "SETTINGS_KV": {
+            "type": "kv",
+            "id": "22222222222222222222222222222222"
+          },
+          "RECEIPTS": {
+            "type": "r2",
+            "name": "order-receipts-preview"
+          },
+          "RUNTIME": {
+            "type": "json",
+            "value": {
+              "preview": true
+            }
+          }
+        },
+        "exports": {
+          "InventoryDO": {
+            "type": "durable-object",
+            "storage": "sqlite"
+          }
+        },
+        "manifest": {
+          "type": "partial",
+          "mainModule": "index.js",
+          "modules": {}
+        }
+      }
+    }
+  ]
+}

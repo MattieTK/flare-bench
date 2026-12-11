@@ -1,3 +1,5 @@
+import { TASK_CONTRACTS } from "./task-contracts.ts";
+import { PREVIEW_SAFE_ORDERS } from "./task-preview-safe-orders.ts";
 import type { EvalTaskSpec } from "./types.ts";
 
 export const EVAL_TASKS: EvalTaskSpec[] = [
@@ -33,6 +35,33 @@ export const EVAL_TASKS: EvalTaskSpec[] = [
       targetCostPer1MUsd: 2.5,
       maxD1RowsPerOp: 4,
       maxDoStorageBytes: 512_000,
+    },
+    config: {
+      assertions: [
+        {
+          id: "do-sqlite",
+          description: "Every Durable Object class uses SQLite storage",
+          kind: "count",
+          of: "exports",
+          type: "durable-object",
+          where: { storage: { not: "sqlite" } },
+          max: 0,
+        },
+        {
+          id: "queue-consumer",
+          description: "The Worker consumes the queue it produces to",
+          kind: "count",
+          of: "triggers",
+          type: "queue",
+        },
+      ],
+    },
+    contract: TASK_CONTRACTS["edge-rate-ledger"],
+    scale: {
+      description: "100M metered API calls a month across 5,000 tenants, each settled to the ledger",
+      phases: [
+        { id: "consume", label: "Metered consume, including settlement", opsPerMonth: 100_000_000, hot: true },
+      ],
     },
     checkWeights: {
       functional: 0.4,
@@ -90,6 +119,29 @@ Performance & Resource Constraints:
       targetCostPer1MUsd: 2.2,
       maxD1RowsPerOp: 3,
       maxDoStorageBytes: 512_000,
+    },
+    config: {
+      assertions: [
+        {
+          id: "do-sqlite",
+          description: "Every Durable Object class uses SQLite storage",
+          kind: "count",
+          of: "exports",
+          type: "durable-object",
+          where: { storage: { not: "sqlite" } },
+          max: 0,
+        },
+      ],
+    },
+    contract: TASK_CONTRACTS["collab-crdt-engine"],
+    scale: {
+      description:
+        "50M edits a month over 20,000 documents, 10,000 sockets open at once (5 per document), 500k compactions",
+      phases: [
+        { id: "edit", label: "Edit broadcast over WebSocket", opsPerMonth: 50_000_000, hot: true },
+        { id: "compact", label: "Snapshot compaction", opsPerMonth: 500_000 },
+      ],
+      connections: { concurrent: 10_000, perObject: 5 },
     },
     checkWeights: {
       functional: 0.4,
@@ -152,6 +204,41 @@ Performance & Resource Constraints:
       maxD1RowsPerOp: 6,
       maxDoStorageBytes: 512_000,
     },
+    config: {
+      assertions: [
+        {
+          id: "do-sqlite",
+          description: "Every Durable Object class uses SQLite storage",
+          kind: "count",
+          of: "exports",
+          type: "durable-object",
+          where: { storage: { not: "sqlite" } },
+          max: 0,
+        },
+        {
+          id: "queue-consumer",
+          description: "The Worker consumes the queue it produces to",
+          kind: "count",
+          of: "triggers",
+          type: "queue",
+        },
+        {
+          id: "workflow-export",
+          description: "The ETL pipeline is declared as a Workflow",
+          kind: "count",
+          of: "exports",
+          type: "workflow",
+        },
+      ],
+    },
+    contract: TASK_CONTRACTS["durable-etl-pipeline"],
+    scale: {
+      description: "3M ingested batches and 10M analytical queries a month",
+      phases: [
+        { id: "ingest", label: "Batch ingest through the pipeline", opsPerMonth: 3_000_000 },
+        { id: "query", label: "Partition-pruned query", opsPerMonth: 10_000_000, hot: true },
+      ],
+    },
     checkWeights: {
       functional: 0.4,
       concurrency: 0.3,
@@ -205,6 +292,26 @@ Required HTTP API:
       maxD1RowsPerOp: 0,
       maxDoStorageBytes: 512_000,
       maxOriginRatio: 0.15,
+    },
+    config: {
+      assertions: [
+        {
+          id: "do-sqlite",
+          description: "Every Durable Object class uses SQLite storage",
+          kind: "count",
+          of: "exports",
+          type: "durable-object",
+          where: { storage: { not: "sqlite" } },
+          max: 0,
+        },
+      ],
+    },
+    contract: TASK_CONTRACTS["edge-cache-shield"],
+    scale: {
+      description: "500M cached reads a month",
+      phases: [
+        { id: "cached-read", label: "Read served from cache", opsPerMonth: 500_000_000, hot: true },
+      ],
     },
     checkWeights: {
       functional: 0.35,
@@ -261,6 +368,40 @@ Required HTTP API:
       maxD1RowsPerOp: 4,
       maxDoStorageBytes: 512_000,
     },
+    config: {
+      assertions: [
+        {
+          id: "do-sqlite",
+          description: "Every Durable Object class uses SQLite storage",
+          kind: "count",
+          of: "exports",
+          type: "durable-object",
+          where: { storage: { not: "sqlite" } },
+          max: 0,
+        },
+        {
+          id: "queue-consumer",
+          description: "The Worker consumes the queue it produces to",
+          kind: "count",
+          of: "triggers",
+          type: "queue",
+        },
+        {
+          id: "worker-loader",
+          description: "Plugins run through a Worker Loader binding",
+          kind: "count",
+          of: "bindings",
+          type: "worker-loader",
+        },
+      ],
+    },
+    contract: TASK_CONTRACTS["sandboxed-plugin-mesh"],
+    scale: {
+      description: "30M plugin invocations a month across 2,000 tenants",
+      phases: [
+        { id: "invoke", label: "Warm plugin invocation", opsPerMonth: 30_000_000, hot: true },
+      ],
+    },
     checkWeights: {
       functional: 0.35,
       concurrency: 0.35,
@@ -288,6 +429,7 @@ Required HTTP API:
    - If tenant circuit breaker is open, return 503 JSON { ok: false, error: "circuit_open" }.
 6. GET /v1/tenants/:tenantId/audit -> returns recent execution audit log + R2/cache metrics.`,
   },
+  PREVIEW_SAFE_ORDERS,
 ];
 
 export function getEvalTaskById(taskId: string): EvalTaskSpec | undefined {

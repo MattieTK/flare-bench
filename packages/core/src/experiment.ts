@@ -203,7 +203,7 @@ export const HARNESS_SPECS: HarnessSpec[] = [
     vendors: ["openai"],
     skillsDelivery: "native",
     telemetry: "transcript",
-    status: "planned",
+    status: "experimental",
     description: "OpenAI's Codex CLI in non-interactive exec mode.",
   },
   {
@@ -497,6 +497,59 @@ export interface AgentTelemetry {
   skillsInvoked: string[];
   harnessVersion?: string;
   errorMessage?: string;
+  /**
+   * `transcript` = parsed from the harness's own event stream;
+   * `self-reported` = stated by whoever drove a handoff session. Self-reported
+   * numbers are not comparable with transcript ones and are labelled as such.
+   */
+  source?: "transcript" | "self-reported";
+  /** Token total when the driver could not split it by class (handoff). Not priced. */
+  reportedTotalTokens?: number;
+}
+
+/**
+ * What the driver of a handoff session reports when it hands the workspace
+ * back. Everything but the wall time is optional: a driver states what it
+ * actually knows and nothing is inferred from what it leaves out.
+ */
+export interface HandoffReport {
+  wallMs: number;
+  exit?: AgentExit;
+  turns?: number;
+  toolCalls?: number;
+  tokens?: TokenUsage;
+  totalTokens?: number;
+  costUsd?: number;
+  skillsInvoked?: string[];
+  /** The driver's identity for the record, e.g. "Claude Code subagent (sonnet)". */
+  driver?: string;
+  notes?: string;
+}
+
+/** Normalizes a handoff driver's report into session telemetry. */
+export function telemetryFromHandoff(
+  report: HandoffReport,
+  pricing?: ModelTokenPricing,
+): AgentTelemetry {
+  const estimate = report.tokens ? estimateAgentCostUsd(report.tokens, pricing) : null;
+  const costUsd = report.costUsd ?? estimate;
+  return {
+    exit: report.exit ?? "completed",
+    wallMs: Math.max(0, report.wallMs),
+    turns: report.turns ?? 0,
+    toolCalls: report.toolCalls ?? 0,
+    toolCallsByName: {},
+    tokens: report.tokens ?? null,
+    costUsd,
+    costSource:
+      report.costUsd !== undefined ? "harness" : estimate !== null ? "token-estimate" : "none",
+    skillsInvoked: report.skillsInvoked ?? [],
+    harnessVersion: report.driver,
+    source: "self-reported",
+    ...(report.totalTokens !== undefined && !report.tokens
+      ? { reportedTotalTokens: report.totalTokens }
+      : {}),
+  };
 }
 
 export function emptyTokenUsage(): TokenUsage {

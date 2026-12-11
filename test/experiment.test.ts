@@ -4,7 +4,9 @@ import {
   cellId,
   compareAxis,
   estimateAgentCostUsd,
+  COST_BUDGET_RATIO,
   expandMatrix,
+  isPassWithinBudget,
   passAtK,
   renderExperimentReport,
   resolveModel,
@@ -353,3 +355,74 @@ describe("variant summaries and paired comparisons", () => {
     expect(row.meanScore).toBe(97);
   });
 });
+
+describe("passing within the cost budget", () => {
+  const cell = (taskId: string, skills: string, trial = 1): ExperimentCell => ({
+    taskId,
+    harness: "claude-code",
+    model: "claude-opus-5-5",
+    skills,
+    id: `${taskId}~claude-code~claude-opus-5-5~${skills}~t${trial}`,
+    matrixId: "m1",
+    trial,
+    budget: { maxWallMs: 60_000 },
+  });
+  const costed = (c: ExperimentCell, passed: boolean, ratio: number | null): CellResult => {
+    const r = fakeResult(c, passed, passed ? 95 : 40);
+    if (ratio !== null) {
+      (r.result as { efficiency?: unknown }).efficiency = { costRatio: ratio, costScore: 50 };
+    }
+    return r;
+  };
+
+  it("needs a pass and a compared bill at or under the budget", () => {
+    const c = cell("task-a", "none");
+    expect(isPassWithinBudget(costed(c, true, 1.0))).toBe(true);
+    expect(isPassWithinBudget(costed(c, true, COST_BUDGET_RATIO))).toBe(true);
+    expect(isPassWithinBudget(costed(c, true, 2.5))).toBe(false);
+    expect(isPassWithinBudget(costed(c, false, 1.0))).toBe(false);
+    expect(isPassWithinBudget(costed(c, true, null))).toBe(false);
+    expect(isPassWithinBudget(costed(c, true, 2.5), 3)).toBe(true);
+  });
+
+  it("summarizes budget passes over costed cells and the median bill of passes", () => {
+    const [row] = summarizeVariants([
+      costed(cell("task-a", "none", 1), true, 1.2),
+      costed(cell("task-a", "none", 2), true, 2.6),
+      costed(cell("task-b", "none", 1), true, 3.0),
+      costed(cell("task-b", "none", 2), false, 1.0),
+      costed(cell("task-b", "none", 3), true, null),
+    ]);
+    expect(row.passes).toBe(4);
+    expect(row.costedCells).toBe(4);
+    expect(row.passesWithinBudget).toBe(1);
+    expect(row.budgetPassRate).toBe(0.25);
+    expect(row.medianCostRatio).toBe(2.6);
+  });
+
+  it("leaves the budget columns empty when nothing was costed", () => {
+    const [row] = summarizeVariants([costed(cell("task-a", "none"), true, null)]);
+    expect(row.budgetPassRate).toBeNull();
+    expect(row.medianCostRatio).toBeNull();
+    const report = renderExperimentReport([costed(cell("task-a", "none"), true, null)]);
+    expect(report).toContain(`Pass within ${COST_BUDGET_RATIO}× bill`);
+    expect(report).toMatch(/\| 100% \(.*?\) \| — \| — \|/);
+  });
+
+  it("renders the budget pass rate and compares it across an axis", () => {
+    const results = [
+      costed(cell("task-a", "none"), true, 2.8),
+      costed(cell("task-a", "cloudflare"), true, 1.2),
+      costed(cell("task-b", "none"), true, 2.4),
+      costed(cell("task-b", "cloudflare"), true, 2.0),
+    ];
+    const comparison = compareAxis(results, "skills", "none", "cloudflare");
+    expect(comparison.costRatioDelta).toBeCloseTo(-1.0, 6);
+    expect(comparison.budgetPassRateDelta).toBeCloseTo(0.5, 6);
+    const report = renderExperimentReport(results, [comparison]);
+    expect(report).toContain("| 50% (1/2) | 1.60× |");
+    expect(report).toContain("| 0% (0/2) | 2.60× |");
+    expect(report).toContain("app bill -1.00× reference, passes within budget +50 pts");
+  });
+});
+

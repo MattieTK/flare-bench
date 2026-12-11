@@ -1,0 +1,487 @@
+/**
+ * Usage metering from runtime spans.
+ *
+ * The local Workers runtime records a span for every binding operation an app
+ * performs — each D1 query with its rows read and written, each Durable Object
+ * request and SQL statement, each KV, R2 and Queue call. This module turns
+ * those spans into `UsageCounters`, so efficiency is measured from what the
+ * built app actually did rather than estimated by the grader or reported by
+ * the app.
+ *
+ * Pure: the harness fetches spans; this only interprets them.
+ */
+
+import {
+  emptyCounters,
+  isScan,
+  type PhaseMeasurement,
+  type UsageCounters,
+} from "./usage.ts";
+
+export interface ObservedSpan {
+  traceId: string;
+  spanId: string;
+  parentId: string | null;
+  /** Worker (or runtime-internal service) that emitted the span. */
+  service: string;
+  name: string;
+  kind: string;
+  startMs: number;
+  durationMs: number;
+  outcome: string;
+  attributes: Record<string, unknown> | null;
+}
+
+/** A SQL statement shape and what it cost across the measured window. */
+export interface QueryStat {
+  store: "d1" | "do";
+  /** Statement text, whitespace-collapsed and truncated. */
+  sql: string;
+  calls: number;
+  rowsRead: number;
+  rowsWritten: number;
+  /** Largest rows-read of any single call. */
+  maxRowsRead: number;
+  scans: number;
+}
+
+export interface SpanUsage {
+  counters: UsageCounters;
+  /** Operations seen that have no published price (Cache API, outbound fetch). */
+  unpriced: Record<string, number>;
+  /** Statements ranked by rows read: where the row bill comes from. */
+  topQueries: QueryStat[];
+  /** Span names the mapper does not recognise, so gaps are visible. */
+  unmapped: Record<string, number>;
+  /**
+   * Worker requests counted from their children because the request's own
+   * span was never stored. Included in `counters.workerRequests`.
+   */
+  inferredRequests: number;
+  spans: number;
+}
+
+export interface SpanUsageOptions {
+  /**
+   * Services that are Workflows engines rather than user Workers. Durable
+   * Object requests and storage operations made by an engine are the
+   * platform's bookkeeping — billed through Workflows steps — not the app's
+   * Durable Object usage.
+   */
+  workflowServices?: string[];
+  /**
+   * The full span set to resolve ancestors in, when `spans` is a subset (one
+   * phase). Defaults to `spans`.
+   */
+  ancestry?: ObservedSpan[];
+  /** How many statements to keep in `topQueries`. */
+  topQueries?: number;
+}
+
+const R2_CLASS_A = new Set([
+  "PutObject",
+  "CopyObject",
+  "ListObjects",
+  "ListObjectsV2",
+  "ListBuckets",
+  "PutBucket",
+  "CreateMultipartUpload",
+  "UploadPart",
+  "UploadPartCopy",
+  "CompleteMultipartUpload",
+  "ListMultipartUploads",
+  "ListParts",
+]);
+const R2_CLASS_B = new Set(["GetObject", "HeadObject", "HeadBucket"]);
+const R2_FREE = new Set(["DeleteObject", "DeleteObjects", "AbortMultipartUpload"]);
+
+/** Statements the local runtime issues for its own bookkeeping. */
+const RUNTIME_INTERNAL_SQL = /__miniflare_|\b_cf_(KV|METADATA|ALARM)\b/;
+/** RPC noise from the Vite dev module runner (absent when serving built output). */
+const DEV_RUNNER_NOISE = /__VITE_RUNNER_OBJECT__|executeCallback/;
+
+function attr(span: ObservedSpan, key: string): unknown {
+  return span.attributes?.[key];
+}
+
+function attrNum(span: ObservedSpan, key: string): number {
+  const v = attr(span, key);
+  return typeof v === "number" && Number.isFinite(v) ? v : 0;
+}
+
+function attrStr(span: ObservedSpan, key: string): string {
+  const v = attr(span, key);
+  return typeof v === "string" ? v : "";
+}
+
+function normalizeSql(sql: string): string {
+  return sql.replace(/\s+/g, " ").trim().slice(0, 240);
+}
+
+/** Upper bound on rows a statement can return, when the text makes it knowable. */
+function returnedRowsBound(operation: string, sql: string): number | null {
+  if (operation === "first") return 1;
+  const limit = sql.match(/\blimit\s+(\d+)\s*(?:offset\s+\d+\s*)?;?\s*$/i);
+  return limit ? Number(limit[1]) : null;
+}
+
+/** Total length of the union of [start, end) intervals, in the intervals' unit. */
+export function unionLength(intervals: Array<[number, number]>): number {
+  const sorted = intervals
+    .filter(([s, e]) => e > s)
+    .sort((a, b) => a[0] - b[0]);
+  let total = 0;
+  let curStart = 0;
+  let curEnd = -Infinity;
+  for (const [s, e] of sorted) {
+    if (s > curEnd) {
+      if (curEnd > curStart) total += curEnd - curStart;
+      curStart = s;
+      curEnd = e;
+    } else if (e > curEnd) {
+      curEnd = e;
+    }
+  }
+  if (curEnd > curStart) total += curEnd - curStart;
+  return total;
+}
+
+/**
+ * Converts a set of spans into usage counters.
+ *
+ * Mapping to billable units follows the rate card's rules:
+ * - a Worker request is a root HTTP, queue-batch or cron invocation; Service
+ *   Binding and RPC hops between Workers are free and are not counted
+ * - a Durable Object request is one `durable_object_subrequest` (fetch or RPC
+ *   session) or one alarm invocation; an incoming hibernatable WebSocket
+ *   message is counted separately because it bills at 20:1
+ * - Durable Object duration is wall-clock time with at least one request in
+ *   flight per object (overlapping requests to one object do not double bill)
+ * - D1 and Durable Object SQL bill the rows the runtime reports read and
+ *   written; KV-style Durable Object storage calls count as one row each
+ * - a queue message costs three operations: write, read, delete
+ *
+ * Not observable from spans, and left at zero: CPU time (the local runtime
+ * reports 0), Dynamic Worker loads, AI neurons, Analytics Engine points,
+ * non-hibernating WebSocket messages, and queue redeliveries.
+ */
+export function usageFromSpans(
+  spans: ObservedSpan[],
+  options: SpanUsageOptions = {},
+): SpanUsage {
+  const counters = emptyCounters();
+  const unpriced: Record<string, number> = {};
+  const unmapped: Record<string, number> = {};
+  const queries = new Map<string, QueryStat>();
+  const workflowServices = new Set(options.workflowServices ?? []);
+  const byId = new Map((options.ancestry ?? spans).map((s) => [s.spanId, s]));
+
+  // The nearest enclosing Durable Object invocation decides whose object a
+  // storage call belongs to. Memoized because traces are deep and wide.
+  const engineMemo = new Map<string, boolean>();
+  const insideWorkflowEngine = (span: ObservedSpan): boolean => {
+    if (workflowServices.size === 0) return false;
+    const path: string[] = [];
+    let cur: ObservedSpan | undefined = span;
+    let verdict = false;
+    for (let depth = 0; cur && depth < 64; depth++) {
+      const known = engineMemo.get(cur.spanId);
+      if (known !== undefined) {
+        verdict = known;
+        break;
+      }
+      path.push(cur.spanId);
+      if (cur !== span && cur.name === "durable_object_subrequest") {
+        verdict = workflowServices.has(cur.service);
+        break;
+      }
+      cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+    }
+    for (const id of path) engineMemo.set(id, verdict);
+    return verdict;
+  };
+
+  const note = (bag: Record<string, number>, key: string, n = 1) => {
+    bag[key] = (bag[key] ?? 0) + n;
+  };
+  const recordQuery = (
+    store: QueryStat["store"],
+    sql: string,
+    rowsRead: number,
+    rowsWritten: number,
+    scan: boolean,
+  ) => {
+    const text = normalizeSql(sql);
+    const key = `${store}:${text}`;
+    const stat = queries.get(key) ?? {
+      store,
+      sql: text,
+      calls: 0,
+      rowsRead: 0,
+      rowsWritten: 0,
+      maxRowsRead: 0,
+      scans: 0,
+    };
+    stat.calls++;
+    stat.rowsRead += rowsRead;
+    stat.rowsWritten += rowsWritten;
+    stat.maxRowsRead = Math.max(stat.maxRowsRead, rowsRead);
+    if (scan) stat.scans++;
+    queries.set(key, stat);
+  };
+
+  const doIntervals = new Map<string, Array<[number, number]>>();
+  const doRequestsByObject = new Map<string, number>();
+  const addDoInterval = (objectKey: string, span: ObservedSpan) => {
+    const list = doIntervals.get(objectKey) ?? [];
+    list.push([span.startMs, span.startMs + span.durationMs]);
+    doIntervals.set(objectKey, list);
+  };
+
+  let upgrades = 0;
+  let hibernatableEvents = 0;
+
+  // The local runtime does not always store the span of the invocation
+  // itself: a request that calls a service binding with nothing behind it
+  // keeps its children and loses its root (seen with cf 1.0.0-rc.9). Each
+  // parent that is referenced and absent is one such invocation.
+  const lostParents = new Set<string>();
+
+  for (const span of spans) {
+    const { name, kind } = span;
+    if (span.parentId !== null && !byId.has(span.parentId)) {
+      lostParents.add(`${span.traceId}:${span.parentId}`);
+    }
+
+    // ---- invocations -------------------------------------------------
+    if (kind === "http") {
+      if (span.parentId === null) counters.workerRequests++;
+      if (attrNum(span, "http.response.status_code") === 101) upgrades++;
+      continue;
+    }
+    if (kind === "queue" && name === "queue") {
+      counters.workerRequests++;
+      continue;
+    }
+    if (kind === "scheduled" && name !== "alarm") {
+      counters.workerRequests++;
+      continue;
+    }
+    if (name === "alarm") {
+      if (insideWorkflowEngine(span)) continue;
+      counters.doRequests++;
+      addDoInterval("alarm", span);
+      continue;
+    }
+    if (kind === "websocket") {
+      hibernatableEvents++;
+      counters.doWsMessages++;
+      addDoInterval("websocket", span);
+      continue;
+    }
+    if (name === "durable_object_subrequest") {
+      if (workflowServices.has(span.service)) continue;
+      counters.doRequests++;
+      const objectId = attrStr(span, "objectId") || "unknown";
+      doRequestsByObject.set(objectId, (doRequestsByObject.get(objectId) ?? 0) + 1);
+      addDoInterval(objectId, span);
+      continue;
+    }
+    if (kind === "jsrpc" || name === "jsRpcSession" || name === "jsRpcCall") {
+      // RPC plumbing; the billable unit is the enclosing subrequest.
+      continue;
+    }
+
+    // ---- Durable Object storage ---------------------------------------
+    if (name.startsWith("durable_object_storage_")) {
+      const op = name.slice("durable_object_storage_".length);
+      if (op === "exec") {
+        const sql = attrStr(span, "db.query.text");
+        if (RUNTIME_INTERNAL_SQL.test(sql) || insideWorkflowEngine(span)) continue;
+        const read = attrNum(span, "cloudflare.durable_object.response.rows_read");
+        const written = attrNum(span, "cloudflare.durable_object.response.rows_written");
+        counters.doRowsRead += read;
+        counters.doRowsWritten += written;
+        recordQuery("do", sql, read, written, false);
+        continue;
+      }
+      if (insideWorkflowEngine(span)) continue;
+      if (op === "get" || op === "list") counters.doRowsRead++;
+      else if (op === "put" || op === "delete" || op === "setAlarm" || op === "deleteAlarm") {
+        counters.doRowsWritten++;
+      } else if (op !== "getAlarm" && op !== "transaction" && op !== "sync") {
+        note(unmapped, name);
+      }
+      continue;
+    }
+
+    // ---- D1 -----------------------------------------------------------
+    if (kind === "d1") {
+      const operation = attrStr(span, "db.operation.name") || name.replace(/^d1_/, "");
+      const statements = Math.max(1, attrNum(span, "db.operation.batch.size"));
+      const read = attrNum(span, "cloudflare.d1.response.rows_read");
+      const written = attrNum(span, "cloudflare.d1.response.rows_written");
+      const sql = attrStr(span, "db.query.text");
+      counters.d1Queries += statements;
+      counters.d1RowsRead += read;
+      counters.d1RowsWritten += written;
+      let scan = false;
+      if (statements === 1 && /^\s*(select|with)\b/i.test(sql)) {
+        const bound = returnedRowsBound(operation, sql);
+        scan = bound !== null && isScan(read, bound);
+        if (scan) counters.d1ScanQueries++;
+      }
+      // A batch repeats one statement shape; key it by the first line.
+      recordQuery("d1", statements > 1 ? sql.split("\n")[0] : sql, read, written, scan);
+      continue;
+    }
+
+    // ---- KV -----------------------------------------------------------
+    if (kind === "kv") {
+      const keys = Math.max(1, attrNum(span, "cloudflare.kv.query.keys.count"));
+      if (name === "kv_get" || name === "kv_getWithMetadata") counters.kvReads += keys;
+      else if (name === "kv_put") counters.kvWrites += keys;
+      else if (name === "kv_delete") counters.kvDeletes += keys;
+      else if (name === "kv_list") counters.kvLists++;
+      else note(unmapped, name);
+      continue;
+    }
+
+    // ---- R2 -----------------------------------------------------------
+    if (kind === "r2") {
+      const op = attrStr(span, "cloudflare.r2.operation");
+      if (R2_CLASS_A.has(op)) {
+        counters.r2ClassA++;
+        if (op.startsWith("ListObjects")) counters.r2Lists++;
+      } else if (R2_CLASS_B.has(op)) counters.r2ClassB++;
+      else if (!R2_FREE.has(op)) note(unmapped, `r2:${op || name}`);
+      continue;
+    }
+
+    // ---- Queues -------------------------------------------------------
+    if (name === "queue_send" || name === "queue_sendBatch") {
+      const messages = Math.max(1, attrNum(span, "cloudflare.queue.batch.size"));
+      counters.queueMessages += messages;
+      counters.queueOperations += messages * 3;
+      continue;
+    }
+
+    // ---- no published price --------------------------------------------
+    if (kind === "cache") {
+      note(unpriced, name);
+      continue;
+    }
+    if (kind === "fetch") {
+      note(unpriced, "outbound_fetch");
+      continue;
+    }
+
+    if (DEV_RUNNER_NOISE.test(name)) continue;
+    note(unmapped, `${kind}/${name}`);
+  }
+
+  // Duration: per object, time with at least one request in flight.
+  let activeMs = 0;
+  for (const intervals of doIntervals.values()) activeMs += unionLength(intervals);
+  counters.doActiveMs = Math.round(activeMs);
+
+  counters.doObjects = doRequestsByObject.size;
+  const busiest = Math.max(0, ...doRequestsByObject.values());
+  const objectRequests = [...doRequestsByObject.values()].reduce((s, n) => s + n, 0);
+  counters.doBusiestShare =
+    objectRequests > 0 ? Math.round((busiest / objectRequests) * 1000) / 1000 : 0;
+
+  // A WebSocket upgrade with hibernatable events is a hibernating socket; an
+  // upgrade with none means the object holds the socket itself and stays
+  // billable for the connection's lifetime.
+  if (hibernatableEvents > 0) counters.wsHibernatable = Math.max(upgrades, 1);
+  else counters.wsStandard = upgrades;
+
+  const topQueries = [...queries.values()]
+    .sort((a, b) => b.rowsRead + b.rowsWritten - (a.rowsRead + a.rowsWritten))
+    .slice(0, options.topQueries ?? 8);
+
+  counters.workerRequests += lostParents.size;
+
+  return {
+    counters,
+    unpriced,
+    topQueries,
+    unmapped,
+    inferredRequests: lostParents.size,
+    spans: spans.length,
+  };
+}
+
+export interface PhaseWindow {
+  phaseId: string;
+  /** Operations the workload performed in the phase. */
+  ops: number;
+  startMs: number;
+  endMs: number;
+}
+
+export interface PhasedSpans {
+  /** Spans per phase, in window order. */
+  phases: Array<{ window: PhaseWindow; spans: ObservedSpan[] }>;
+  /** Spans that began outside every window (setup, correctness probes). */
+  unattributed: ObservedSpan[];
+}
+
+/**
+ * Assigns spans to workload phases by when each span began.
+ *
+ * Attribution is per span, not per trace: a long-lived trace (a WebSocket
+ * connection opened during setup, a workflow run) keeps emitting spans for
+ * work done in later phases, and that work belongs to the phase it happened
+ * in. Background work a phase causes (a queue consumer batch, an alarm) is
+ * attributed to the window it runs in, so a phase should wait for its
+ * background work before it ends.
+ */
+export function attributeSpansToPhases(
+  spans: ObservedSpan[],
+  windows: PhaseWindow[],
+): PhasedSpans {
+  const ordered = [...windows].sort((a, b) => a.startMs - b.startMs);
+  const buckets = ordered.map((window) => ({ window, spans: [] as ObservedSpan[] }));
+  const unattributed: ObservedSpan[] = [];
+  for (const s of spans) {
+    const start = s.startMs;
+    const bucket = buckets.find(
+      (b) => start >= b.window.startMs && start < b.window.endMs,
+    );
+    if (bucket) bucket.spans.push(s);
+    else unattributed.push(s);
+  }
+  return { phases: buckets, unattributed };
+}
+
+/** Usage measured for one evaluated app, split by workload phase. */
+export interface MeasuredUsage {
+  /** Where the numbers came from. */
+  source: "runtime-spans";
+  phases: PhaseMeasurement[];
+  /** Usage from setup and correctness probes, outside every phase. */
+  unattributed: UsageCounters;
+  /** All usage across the session. */
+  total: UsageCounters;
+  topQueries: QueryStat[];
+  unpriced: Record<string, number>;
+  spans: number;
+  /** Worker requests counted from their children; see `SpanUsage`. */
+  inferredRequests?: number;
+  /** Reasons the measurement may be incomplete. Empty means trusted. */
+  warnings: string[];
+}
+
+/**
+ * The phase that stands for the task's per-operation cost: the one with the
+ * most operations (the load test). Null when the grader declared no phases.
+ */
+export function primaryPhase(usage: MeasuredUsage): PhaseMeasurement | null {
+  let best: PhaseMeasurement | null = null;
+  for (const phase of usage.phases) {
+    if (!best || phase.ops > best.ops) best = phase;
+  }
+  return best;
+}

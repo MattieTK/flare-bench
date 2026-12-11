@@ -51,8 +51,12 @@ export async function ensureMeshSchema(db: D1Database): Promise<void> {
   await meshDbReady;
 }
 
+/** Audit entries retained per tenant. */
+const AUDIT_SLOTS = 100;
+
 export class TenantGuardDO extends DurableObject<PluginMeshEnv> {
   private activeSlots = new Map<string, number>();
+  private auditSeq = 0;
 
   constructor(ctx: DurableObjectState, env: PluginMeshEnv) {
     super(ctx, env);
@@ -68,8 +72,12 @@ export class TenantGuardDO extends DurableObject<PluginMeshEnv> {
           failures INTEGER NOT NULL DEFAULT 0,
           open_until_ms INTEGER NOT NULL DEFAULT 0
         );
+        -- A fixed ring of AUDIT_SLOTS rows: each execution overwrites the oldest
+        -- slot, so the log stays bounded for one row written per execution
+        -- (no insert + delete, no secondary index, no sqlite_sequence row).
         CREATE TABLE IF NOT EXISTS audit_log (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          slot INTEGER PRIMARY KEY,
+          seq INTEGER NOT NULL,
           plugin_id TEXT NOT NULL,
           version TEXT NOT NULL,
           status TEXT NOT NULL,
@@ -77,8 +85,12 @@ export class TenantGuardDO extends DurableObject<PluginMeshEnv> {
           detail TEXT NOT NULL,
           created_at TEXT NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS idx_audit_plugin ON audit_log(plugin_id, id DESC);
       `);
+      this.auditSeq = Number(
+        this.ctx.storage.sql
+          .exec<{ m: number | null }>(`SELECT MAX(seq) as m FROM audit_log`)
+          .one().m ?? 0,
+      );
     });
   }
 
@@ -162,9 +174,11 @@ export class TenantGuardDO extends DurableObject<PluginMeshEnv> {
 
     let breakerTripped = false;
     if (input.success) {
+      // Only a breaker that has recorded failures needs resetting; the common
+      // success path writes nothing.
       this.ctx.storage.sql.exec(
-        `INSERT INTO breakers (plugin_id, failures, open_until_ms) VALUES (?, 0, 0)
-         ON CONFLICT(plugin_id) DO UPDATE SET failures = 0, open_until_ms = 0`,
+        `UPDATE breakers SET failures = 0, open_until_ms = 0
+         WHERE plugin_id = ? AND (failures > 0 OR open_until_ms > 0)`,
         input.pluginId,
       );
     } else {
@@ -186,19 +200,26 @@ export class TenantGuardDO extends DurableObject<PluginMeshEnv> {
       );
     }
 
+    const seq = ++this.auditSeq;
     this.ctx.storage.sql.exec(
-      `INSERT INTO audit_log (plugin_id, version, status, duration_ms, detail, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO audit_log (slot, seq, plugin_id, version, status, duration_ms, detail, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(slot) DO UPDATE SET
+         seq = excluded.seq,
+         plugin_id = excluded.plugin_id,
+         version = excluded.version,
+         status = excluded.status,
+         duration_ms = excluded.duration_ms,
+         detail = excluded.detail,
+         created_at = excluded.created_at`,
+      seq % AUDIT_SLOTS,
+      seq,
       input.pluginId,
       input.version,
       input.success ? "ok" : "error",
       input.durationMs,
       input.detail.slice(0, 300),
       new Date().toISOString(),
-    );
-    // Keep audit log bounded cleanly
-    this.ctx.storage.sql.exec(
-      `DELETE FROM audit_log WHERE id NOT IN (SELECT id FROM audit_log ORDER BY id DESC LIMIT 100)`,
     );
 
     return { breakerTripped };
@@ -222,7 +243,7 @@ export class TenantGuardDO extends DurableObject<PluginMeshEnv> {
         duration_ms: number;
         detail: string;
         created_at: string;
-      }>(`SELECT plugin_id, version, status, duration_ms, detail, created_at FROM audit_log ORDER BY id DESC LIMIT 30`)
+      }>(`SELECT plugin_id, version, status, duration_ms, detail, created_at FROM audit_log ORDER BY seq DESC LIMIT 30`)
       .toArray();
   }
 }

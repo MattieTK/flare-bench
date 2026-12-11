@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { EvalTaskResult, EvalTaskSpec } from "@flare-bench/core";
-import { scoreToGrade } from "@flare-bench/core";
+import { renderTaskPrompt, scoreToGrade } from "@flare-bench/core";
 import { EVAL_TASK_GUIDES } from "../data/eval-guides.ts";
 import {
   useScrollToElement,
@@ -452,7 +452,7 @@ export function EvalTaskDetail({
         </div>
         {showPrompt && (
           <pre className="terminal" style={{ maxHeight: 440 }}>
-            {task.prompt}
+            {renderTaskPrompt(task)}
           </pre>
         )}
       </div>

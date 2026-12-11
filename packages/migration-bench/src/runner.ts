@@ -3,6 +3,7 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   rmSync,
 } from "node:fs";
@@ -13,6 +14,7 @@ import {
   FRAMEWORK_SPECS,
   getFrameworkSpecById,
   runMigrationWithRetries,
+  sandboxedEnv,
   type FrameworkMigrationSpec,
   type GitDiffSummary,
   type LiveRunEvent,
@@ -26,6 +28,22 @@ import {
   inspectBuildArtifacts,
 } from "./auditor.ts";
 import { classifyMigrationFailure } from "./report.ts";
+
+let cfConfigDir: string | null = null;
+
+/**
+ * Environment for generators and `cf` commands run against generated projects:
+ * the operator's Cloudflare login and tokens are removed, so a migration that
+ * tries to touch an account fails instead of reaching a real one.
+ */
+function cfSandboxEnv(): Record<string, string> {
+  if (!cfConfigDir) {
+    const dir = mkdtempSync(join(tmpdir(), "flare-bench-cf-config-"));
+    cfConfigDir = dir;
+    process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
+  }
+  return sandboxedEnv({ base: process.env, configDir: cfConfigDir });
+}
 
 export interface MigrationOptions {
   runId?: string;
@@ -68,13 +86,7 @@ function getCfVersion(cfBin: string): string {
   const proc = spawnSync(cfBin, ["--version"], {
     cwd: tmpdir(),
     encoding: "utf8",
-    env: {
-      ...process.env,
-      CI: "true",
-      NO_COLOR: "1",
-      FORCE_COLOR: "0",
-      CF_DELEGATION: "1",
-    },
+    env: { ...cfSandboxEnv(), CF_DELEGATION: "1" },
     timeout: 15_000,
   });
   const text = `${proc.stdout ?? ""}\n${proc.stderr ?? ""}`;
@@ -114,10 +126,7 @@ async function execCommand(
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
       env: {
-        ...process.env,
-        CI: "true",
-        NO_COLOR: "1",
-        FORCE_COLOR: "0",
+        ...cfSandboxEnv(),
         DEBIAN_FRONTEND: "noninteractive",
         NG_CLI_ANALYTICS: "false",
         ASTRO_TELEMETRY_DISABLED: "1",
@@ -322,13 +331,7 @@ async function runSmokeTest(
       cwd: projectDir,
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
-      env: {
-        ...process.env,
-        CI: "true",
-        NO_COLOR: "1",
-        FORCE_COLOR: "0",
-        CF_DELEGATION: "1",
-      },
+      env: { ...cfSandboxEnv(), CF_DELEGATION: "1" },
     });
 
     let logs = "";

@@ -5,12 +5,25 @@ import type {
   LatencyHistogram,
   LiveRunEvent,
 } from "@flare-bench/core";
+import type { PhaseMeter } from "./usage-meter.ts";
 
 export interface GraderContext {
   baseUrl: string;
   projectDir: string;
   persistDir: string;
   spec: EvalTaskSpec;
+  /**
+   * Brackets workload phases so usage can be attributed to them. Wrap each
+   * class of operation the task's scale profile names; leave setup and
+   * correctness probes outside.
+   */
+  meter: PhaseMeter;
+  /**
+   * Marks a value the grader got without `fetch` (a parsed WebSocket message)
+   * as a response on a contract endpoint, so reads of it are recorded like
+   * reads of a fetched body. Returns the value to use in its place.
+   */
+  observe: <T>(endpoint: string, value: T) => T;
   emit: (
     level: "info" | "warn" | "error" | "success",
     message: string,
@@ -41,12 +54,33 @@ export interface TaskGraderModule {
   starterDir: string;
   referenceDir: string;
   grade(ctx: GraderContext): Promise<GraderResult>;
+  /**
+   * Checks the app as built for another context (a mode, a Preview), served
+   * locally at `ctx.baseUrl`. Called once for each of the task's contexts
+   * marked `probe`. Local state is shared with the production run, so use
+   * ids that cannot collide with it.
+   */
+  probeContext?(contextId: string, ctx: GraderContext): Promise<CheckResult[]>;
 }
 
 export interface EvaluateTaskOptions {
   runId?: string;
   agent: AgentConfig;
   keepWorkspace?: boolean;
+  /**
+   * Grade `agent.workspaceOverrideDir` as it stands: an agent session already
+   * ran against it elsewhere (a harness adapter, or a handoff). Carries what
+   * that session left behind so the result includes it.
+   */
+  session?: {
+    /** CLI recorder log written during the session. */
+    cliLogFile?: string;
+    startedAt?: string;
+    turns?: number;
+    durationMs?: number;
+  };
+  /** Project the bill but do not score it against the stored reference baseline (used while re-measuring one). */
+  ignoreBaseline?: boolean;
   onEvent?: (ev: LiveRunEvent) => void;
 }
 

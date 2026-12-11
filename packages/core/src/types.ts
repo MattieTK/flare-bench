@@ -1,3 +1,10 @@
+import type { CliUsabilityReport } from "./cli-usability.ts";
+import type { TaskConfigSpec } from "./built-config.ts";
+import type { ApiContract, ContractObservation } from "./contract.ts";
+import type { EfficiencyResult } from "./efficiency-score.ts";
+import type { ScaleProfile } from "./usage.ts";
+import type { MeasuredUsage } from "./usage-spans.ts";
+
 export type CloudflarePrimitive =
   | "worker"
   | "durable-object-sqlite"
@@ -59,6 +66,19 @@ export interface EvalTaskSpec {
     concurrency: number;
     faultTolerance: number;
   };
+  /**
+   * Requirements on the project's evaluated configuration (Build Output),
+   * optionally across several build contexts such as a mode or a Preview.
+   */
+  config?: TaskConfigSpec;
+  /** Every response field, header and message the grader reads, with its meaning. Rendered into the brief. */
+  contract?: ApiContract;
+  /**
+   * The production scale the task is designed for. Phase ids match the phases
+   * the task's grader meters; projecting measured usage onto it gives the bill
+   * a candidate is scored on.
+   */
+  scale?: ScaleProfile;
 }
 
 export interface LatencyHistogram {
@@ -134,6 +154,14 @@ export interface EvalTaskResult {
   checks: CheckResult[];
   agentTurns?: number;
   agentDurationMs?: number;
+  /** How the agent used the `cf` CLI during its session; absent for reference runs. */
+  cli?: CliUsabilityReport;
+  /** Binding usage measured from runtime spans while the grader ran. */
+  usage?: MeasuredUsage;
+  /** Projected bill at the task's scale, and how it compares with the reference solution's. */
+  efficiency?: EfficiencyResult;
+  /** What the grader read from the app, checked against the task's contract. */
+  contract?: ContractObservation;
   evalDurationMs: number;
   attempts?: number;
   retried?: boolean;

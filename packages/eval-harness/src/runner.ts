@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import {
+  constants as fsConstants,
   cpSync,
   existsSync,
   mkdirSync,
@@ -12,26 +13,41 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  analyzeCliUsage,
   computeFrontierScore,
   estimateCostPer1MOps,
+  evaluateEfficiency,
+  phaseMonthlyUsage,
+  priceMonthlyUsage,
+  primaryPhase,
   EVAL_TASKS,
   getEvalTaskById,
+  REFERENCE_BASELINES,
   runEvalWithRetries,
+  type CheckResult,
+  type EfficiencyResult,
   type EvalRunSummary,
+  type CliUsabilityReport,
   type EvalTaskResult,
   type LiveRunEvent,
+  type MeasuredUsage,
   type ResourceMetrics,
 } from "@flare-bench/core";
 import { runAgentOnWorkspace } from "./agent-runner.ts";
+import { readCliLog, recorderEnv } from "./cli-recorder/index.ts";
 import {
   computeLatencyHistogram,
   inspectMiniflareState,
   readProcessGroupCpuMs,
   resolveCfBin,
 } from "./metrics.ts";
+import { hostSandboxEnv } from "./sandbox.ts";
 import { auditTaskArchitecture } from "./static-audit.ts";
+import { collectUsage, createPhaseMeter, LocalExplorer } from "./usage-meter.ts";
 import { getTaskModule } from "./tasks/registry.ts";
-import type { EvaluateAllOptions, EvaluateTaskOptions } from "./types.ts";
+import { buildConfigContext } from "./config-eval.ts";
+import { ContractObserver } from "./contract-observer.ts";
+import type { EvaluateAllOptions, EvaluateTaskOptions, GraderResult } from "./types.ts";
 
 async function findFreePort(): Promise<number> {
   return new Promise((res, rej) => {
@@ -60,7 +76,24 @@ function findRepoRoot(start = import.meta.dirname): string {
   }
 }
 
-function ensureWorkspaceDependencies(projectDir: string): void {
+export interface WorkspaceDepsOptions {
+  /**
+   * Give the workspace its own copy of node_modules instead of a link to the
+   * shared cache. Required whenever something may write there: an agent that
+   * installs a package, or the CLI recorder wrapper. Copies are copy-on-write
+   * clones where the filesystem supports them (APFS, Btrfs, XFS).
+   */
+  privateCopy?: boolean;
+}
+
+/**
+ * Makes `projectDir/node_modules` available from a cache keyed by the
+ * project's declared dependencies, installing into the cache on first use.
+ */
+export function ensureWorkspaceDependencies(
+  projectDir: string,
+  options: WorkspaceDepsOptions = {},
+): void {
   if (existsSync(join(projectDir, "node_modules", ".bin", "cf"))) return;
   const pkgPath = join(projectDir, "package.json");
   if (!existsSync(pkgPath)) return;
@@ -97,7 +130,7 @@ function ensureWorkspaceDependencies(projectDir: string): void {
       {
         cwd: cacheDir,
         encoding: "utf8",
-        env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0" },
+        env: hostSandboxEnv(),
         timeout: 180_000,
       },
     );
@@ -106,7 +139,7 @@ function ensureWorkspaceDependencies(projectDir: string): void {
       const direct = spawnSync("npm", ["install", "--no-audit", "--no-fund"], {
         cwd: projectDir,
         encoding: "utf8",
-        env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0" },
+        env: hostSandboxEnv(),
         timeout: 180_000,
       });
       if (direct.status !== 0) {
@@ -118,7 +151,16 @@ function ensureWorkspaceDependencies(projectDir: string): void {
     }
   }
 
-  symlinkSync(cachedNm, join(projectDir, "node_modules"), "dir");
+  const target = join(projectDir, "node_modules");
+  if (options.privateCopy) {
+    cpSync(cachedNm, target, {
+      recursive: true,
+      verbatimSymlinks: true,
+      mode: fsConstants.COPYFILE_FICLONE,
+    });
+  } else {
+    symlinkSync(cachedNm, target, "dir");
+  }
 }
 
 function killProcessGroup(pid: number | undefined): void {
@@ -137,23 +179,38 @@ function killProcessGroup(pid: number | undefined): void {
   }, 800);
 }
 
-async function startCfDevServer(
+/**
+ * How the app under test is served for grading.
+ * - `built-output`: `vite preview` runs the Build Output that `cf build`
+ *   produced — the code that would deploy — in workerd.
+ * - `dev-server`: `cf dev`, the fallback when the project cannot be previewed.
+ */
+export type ServeMode = "built-output" | "dev-server";
+
+async function startLocalServer(
+  mode: ServeMode,
   projectDir: string,
   port: number,
   onLog: (line: string) => void,
+  env: Record<string, string> = hostSandboxEnv(),
 ): Promise<{ baseUrl: string; pid: number }> {
-  const cfBin = resolveCfBin(projectDir);
+  const label = mode === "built-output" ? "vite preview" : "cf dev";
+  const [bin, args] =
+    mode === "built-output"
+      ? [
+          join(projectDir, "node_modules", ".bin", "vite"),
+          ["preview", "--port", String(port), "--host", "127.0.0.1", "--strictPort"],
+        ]
+      : [resolveCfBin(projectDir), ["dev", "--port", String(port), "--host", "127.0.0.1"]];
 
-  const child = spawn(
-    cfBin,
-    ["dev", "--port", String(port), "--host", "127.0.0.1"],
-    {
-      cwd: projectDir,
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0" },
-    },
-  );
+  // Loopback only: this serves code the benchmark did not write, for a few
+  // seconds, to the grader alone.
+  const child = spawn(bin, args, {
+    cwd: projectDir,
+    detached: true,
+    stdio: ["ignore", "pipe", "pipe"],
+    env,
+  });
 
   let detectedUrl: string | null = null;
   let logs = "";
@@ -184,7 +241,7 @@ async function startCfDevServer(
 
   while (Date.now() < deadline) {
     if (exitedEarly) {
-      throw new Error(`cf dev exited early (${exitCode}): ${logs.slice(-1500)}`);
+      throw new Error(`${label} exited early (${exitCode}): ${logs.slice(-1500)}`);
     }
     const candidate = detectedUrl ?? `http://127.0.0.1:${port}`;
     try {
@@ -201,7 +258,7 @@ async function startCfDevServer(
   }
 
   killProcessGroup(child.pid);
-  throw new Error(`Timed out waiting for cf dev on port ${port}: ${logs.slice(-1500)}`);
+  throw new Error(`Timed out waiting for ${label} on port ${port}: ${logs.slice(-1500)}`);
 }
 
 export async function evaluateTask(
@@ -241,9 +298,21 @@ export async function evaluateTask(
     );
   const persistDir = join(workDir, ".cloudflare", "state");
 
+  // Session telemetry lives beside the workspace, not in it, so the agent
+  // neither sees it nor ships it as part of its solution.
+  const telemetryDir = `${workDir}.telemetry`;
+  const cliLogFile = join(telemetryDir, "cli.jsonl");
+  // Everything run against the workspace — the agent's commands, the audit's
+  // `cf build`, the served app — gets an environment with no route to the
+  // operator's Cloudflare account, and a cf config dir private to this
+  // workspace so concurrent evaluations do not share a dev registry.
+  const cfConfigDir = `${workDir}.cf-config`;
+  const sandboxEnv = hostSandboxEnv({ configDir: cfConfigDir, stripSecrets: true });
+
   let devPid: number | undefined;
   let agentTurns = 0;
   let agentDurationMs = 0;
+  let cli: CliUsabilityReport | undefined;
 
   try {
     if (!options.agent.workspaceOverrideDir) {
@@ -259,21 +328,46 @@ export async function evaluateTask(
     emit("info", "install", "Resolving worker dependencies...");
     ensureWorkspaceDependencies(workDir);
 
-    if (options.agent.provider !== "reference") {
-      const agentRes = await runAgentOnWorkspace(
-        workDir,
-        spec,
-        options.agent,
-        options.onEvent,
-        runId,
-      );
-      agentTurns = agentRes.turns;
-      agentDurationMs = agentRes.durationMs;
+    if (options.session) {
+      if (!options.agent.workspaceOverrideDir) {
+        throw new Error("A recorded session needs agent.workspaceOverrideDir: the workspace it ran in.");
+      }
+      agentTurns = options.session.turns ?? 0;
+      agentDurationMs = options.session.durationMs ?? 0;
+      if (options.session.cliLogFile && existsSync(options.session.cliLogFile)) {
+        cli = analyzeCliUsage(readCliLog(options.session.cliLogFile), options.session.startedAt);
+      }
+    } else if (options.agent.provider !== "reference") {
+      mkdirSync(telemetryDir, { recursive: true });
+      const sessionStartedAt = new Date().toISOString();
+      try {
+        const agentRes = await runAgentOnWorkspace(
+          workDir,
+          spec,
+          options.agent,
+          options.onEvent,
+          runId,
+          {
+            XDG_CONFIG_HOME: cfConfigDir,
+            ...recorderEnv({
+              logFile: cliLogFile,
+              offline: true,
+              nodeOptions: process.env.NODE_OPTIONS,
+            }),
+          },
+        );
+        agentTurns = agentRes.turns;
+        agentDurationMs = agentRes.durationMs;
+      } finally {
+        // Read the log even when the agent crashed or timed out: how the CLI
+        // was used in a failed session is exactly what this measures.
+        cli = analyzeCliUsage(readCliLog(cliLogFile), sessionStartedAt);
+      }
       ensureWorkspaceDependencies(workDir);
     }
 
     emit("info", "audit", "Running cf build, deploy dry-run, and startup profile...");
-    const arch = await auditTaskArchitecture(workDir, spec);
+    const arch = await auditTaskArchitecture(workDir, spec, sandboxEnv);
 
     const canBoot = arch.checks.some((c) => c.id === "arch-cf-build" && c.passed);
     if (!canBoot) {
@@ -316,37 +410,179 @@ export async function evaluateTask(
         checks: arch.checks,
         agentTurns,
         agentDurationMs,
+        cli,
         evalDurationMs: Date.now() - startMs,
         errorMessage: "cf build failed; runtime evaluation skipped.",
         createdAt: new Date().toISOString(),
       };
     }
 
-    const port = await findFreePort();
-    emit("info", "boot", `Starting local workerd via cf dev on port ${port}...`);
-    const devServer = await startCfDevServer(workDir, port, (line) => {
-      emit("info", "workerd", line);
-    });
+    // Grade the built output when possible: it is what would deploy, and its
+    // runtime spans carry no dev-server noise.
+    let serveMode: ServeMode = existsSync(join(workDir, "node_modules", ".bin", "vite"))
+      ? "built-output"
+      : "dev-server";
+    let devServer: { baseUrl: string; pid: number };
+    try {
+      const port = await findFreePort();
+      emit("info", "boot", `Serving ${serveMode} in local workerd on port ${port}...`);
+      devServer = await startLocalServer(
+        serveMode,
+        workDir,
+        port,
+        (line) => emit("info", "workerd", line),
+        sandboxEnv,
+      );
+    } catch (err) {
+      if (serveMode === "dev-server") throw err;
+      emit(
+        "warn",
+        "boot",
+        `Could not serve the built output (${err instanceof Error ? err.message.slice(0, 200) : err}); falling back to cf dev.`,
+      );
+      serveMode = "dev-server";
+      const port = await findFreePort();
+      devServer = await startLocalServer(
+        serveMode,
+        workDir,
+        port,
+        (line) => emit("info", "workerd", line),
+        sandboxEnv,
+      );
+    }
     devPid = devServer.pid;
+
+    const explorer = new LocalExplorer(devServer.baseUrl);
+    const meter = createPhaseMeter();
+    const metered = await explorer.available();
+    if (metered) await explorer.clear();
 
     const cpuBefore = readProcessGroupCpuMs(devPid);
     emit("info", "grade", `Running frontier correctness & load grader on ${devServer.baseUrl}...`);
-    const gradeRes = await taskModule.grade({
-      baseUrl: devServer.baseUrl,
-      projectDir: workDir,
-      persistDir,
-      spec,
-      emit: (level, message, data) => emit(level, "grade", message, data),
-    });
+    const observer = new ContractObserver(devServer.baseUrl, spec.contract);
+    const stopObserving = observer.install();
+    let gradeRes: GraderResult;
+    try {
+      gradeRes = await taskModule.grade({
+        baseUrl: devServer.baseUrl,
+        projectDir: workDir,
+        persistDir,
+        spec,
+        meter,
+        observe: (endpoint, value) => observer.observe(endpoint, value),
+        emit: (level, message, data) => emit(level, "grade", message, data),
+      });
+    } finally {
+      stopObserving();
+    }
     const cpuAfter = readProcessGroupCpuMs(devPid);
     const deltaCpuMs = Math.max(0, cpuAfter - cpuBefore);
+
+    let usage: MeasuredUsage | undefined;
+    if (metered) {
+      try {
+        usage = await collectUsage(explorer, meter.windows);
+        if (serveMode === "dev-server") {
+          usage.warnings.push(
+            "Served by the dev server, not built output: counts may include dev-runner overhead.",
+          );
+        }
+      } catch (err) {
+        emit(
+          "warn",
+          "meter",
+          `Usage metering failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    } else {
+      emit("warn", "meter", "The local runtime exposes no observability store; usage falls back to grader estimates.");
+    }
 
     killProcessGroup(devPid);
     devPid = undefined;
     await new Promise((r) => setTimeout(r, 500));
 
     const mfState = await inspectMiniflareState(persistDir);
-    const workloadOps = Math.max(1, gradeRes.workloadOps || spec.workloadOps);
+
+    // The app as built for the task's other contexts (a mode, a Preview):
+    // each is built, served and probed in turn. Production was measured
+    // first, so nothing here touches its latency or usage numbers.
+    const contextChecks: CheckResult[] = [];
+    for (const context of spec.config?.contexts ?? []) {
+      if (!context.probe || !taskModule.probeContext) continue;
+      const failed = (detail: string): CheckResult => ({
+        id: `context-${context.id}-serves`,
+        name: `The ${context.id} build serves locally`,
+        category: "functional",
+        passed: false,
+        weight: 3,
+        durationMs: 0,
+        detail: detail.slice(0, 600),
+      });
+      const built = buildConfigContext(workDir, context, resolveCfBin(workDir), sandboxEnv);
+      if (!built.config) {
+        contextChecks.push(failed(built.error ?? "the build produced no output"));
+        continue;
+      }
+      let server: { baseUrl: string; pid: number };
+      try {
+        const port = await findFreePort();
+        emit("info", "boot", `Serving the ${context.id} build on port ${port}...`);
+        server = await startLocalServer(
+          "built-output",
+          workDir,
+          port,
+          (line) => emit("info", `workerd:${context.id}`, line),
+          sandboxEnv,
+        );
+      } catch (err) {
+        contextChecks.push(failed(err instanceof Error ? err.message : String(err)));
+        continue;
+      }
+      devPid = server.pid;
+      observer.watch(server.baseUrl);
+      const stop = observer.install();
+      try {
+        contextChecks.push(
+          ...(await taskModule.probeContext(context.id, {
+            baseUrl: server.baseUrl,
+            projectDir: workDir,
+            persistDir,
+            spec,
+            meter: createPhaseMeter(),
+            observe: (endpoint, value) => observer.observe(endpoint, value),
+            emit: (level, message, data) => emit(level, `grade:${context.id}`, message, data),
+          })),
+        );
+      } catch (err) {
+        contextChecks.push(failed(`the probe threw: ${err instanceof Error ? err.message : String(err)}`));
+      } finally {
+        stop();
+        killProcessGroup(server.pid);
+        devPid = undefined;
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+
+    const contract = observer.result();
+    if (contract.undeclared.length) {
+      emit(
+        "warn",
+        "contract",
+        `The grader read ${contract.undeclared.length} response field(s) the task's contract does not declare: ${contract.undeclared.join("; ")}`,
+      );
+    }
+    if (contract.neverReturned.length) {
+      emit("info", "contract", `Declared but never returned: ${contract.neverReturned.join("; ")}`);
+    }
+    // Per-operation resources come from the measured load phase when there is
+    // one; grader estimates are only the fallback for an unmetered runtime.
+    const primary = usage ? primaryPhase(usage) : null;
+    const measured = primary?.counters ?? (usage && usage.phases.length === 0 ? usage.total : null);
+    const workloadOps = Math.max(
+      1,
+      primary?.ops || gradeRes.workloadOps || spec.workloadOps,
+    );
     const cpuMsPerReq =
       deltaCpuMs > 0
         ? Math.round((deltaCpuMs / Math.max(1, gradeRes.latency.count)) * 1000) / 1000
@@ -359,21 +595,21 @@ export async function evaluateTask(
       startupCpuMs: arch.startupCpuMs,
       startupWallMs: arch.startupWallMs,
       cpuMsPerReq,
-      d1Queries: gradeRes.estimatedD1Queries ?? 0,
-      d1RowsRead: gradeRes.estimatedD1RowsRead ?? 0,
-      d1RowsWritten: gradeRes.estimatedD1RowsWritten ?? 0,
+      d1Queries: measured?.d1Queries ?? gradeRes.estimatedD1Queries ?? 0,
+      d1RowsRead: measured?.d1RowsRead ?? gradeRes.estimatedD1RowsRead ?? 0,
+      d1RowsWritten: measured?.d1RowsWritten ?? gradeRes.estimatedD1RowsWritten ?? 0,
       d1DbBytes: mfState.d1DbBytes,
-      doRequests: gradeRes.estimatedDoRequests ?? workloadOps,
-      doSqliteRowsRead: mfState.doSqliteRows,
-      doSqliteRowsWritten: mfState.doSqliteRows,
+      doRequests: measured?.doRequests ?? gradeRes.estimatedDoRequests ?? workloadOps,
+      doSqliteRowsRead: measured?.doRowsRead ?? mfState.doSqliteRows,
+      doSqliteRowsWritten: measured?.doRowsWritten ?? mfState.doSqliteRows,
       doSqliteDbBytes: mfState.doSqliteDbBytes,
-      kvReads: gradeRes.estimatedKvReads ?? mfState.kvKeyCount,
-      kvWrites: gradeRes.estimatedKvWrites ?? mfState.kvKeyCount,
-      r2ClassAOps: gradeRes.estimatedR2ClassAOps ?? mfState.r2ObjectCount,
-      r2ClassBOps: gradeRes.estimatedR2ClassBOps ?? mfState.r2ObjectCount,
+      kvReads: measured?.kvReads ?? gradeRes.estimatedKvReads ?? mfState.kvKeyCount,
+      kvWrites: measured?.kvWrites ?? gradeRes.estimatedKvWrites ?? mfState.kvKeyCount,
+      r2ClassAOps: measured?.r2ClassA ?? gradeRes.estimatedR2ClassAOps ?? mfState.r2ObjectCount,
+      r2ClassBOps: measured?.r2ClassB ?? gradeRes.estimatedR2ClassBOps ?? mfState.r2ObjectCount,
       r2StoredBytes: mfState.r2StoredBytes,
-      queueMessages: gradeRes.estimatedQueueMessages ?? 0,
-      workflowSteps: gradeRes.estimatedWorkflowSteps ?? 0,
+      queueMessages: measured?.queueMessages ?? gradeRes.estimatedQueueMessages ?? 0,
+      workflowSteps: measured?.workflowSteps ?? gradeRes.estimatedWorkflowSteps ?? 0,
       originHits: gradeRes.originHits ?? 0,
       workloadOps,
       estimatedCostPer1MOpsUsd: 0,
@@ -383,17 +619,44 @@ export async function evaluateTask(
     resourcesPartial.estimatedCostPer1MOpsUsd = cost.totalPer1MOpsUsd;
     resourcesPartial.costBreakdownUsd = cost.breakdownUsd;
 
-    const allChecks = [...gradeRes.checks, ...arch.checks];
+    // Projected bill at the task's scale, scored against the reference's.
+    let efficiency: EfficiencyResult | undefined;
+    if (usage && spec.scale) {
+      efficiency = evaluateEfficiency(
+        spec.scale,
+        usage.phases,
+        options.ignoreBaseline ? undefined : REFERENCE_BASELINES[taskId],
+      );
+      for (const note of efficiency.notes) emit("info", "efficiency", note);
+      // The rate-card price of the measured load phase replaces the legacy
+      // per-1M estimate, which assumed one Worker request per operation.
+      if (primary && primary.ops > 0) {
+        const perMillion = priceMonthlyUsage(phaseMonthlyUsage(primary, 1_000_000), {
+          applyAllowances: false,
+        });
+        resourcesPartial.estimatedCostPer1MOpsUsd = perMillion.totalUsd;
+        resourcesPartial.costBreakdownUsd = Object.fromEntries(
+          perMillion.byProduct.map((p) => [p.product, p.usd]),
+        );
+      }
+    }
+    const costPer1M = resourcesPartial.estimatedCostPer1MOpsUsd;
+
+    const allChecks = [...gradeRes.checks, ...contextChecks, ...arch.checks];
     const score = computeFrontierScore(
       spec,
       allChecks,
       gradeRes.latency,
       resourcesPartial,
+      efficiency,
     );
 
-    const passedBehavior = gradeRes.checks.filter((c) => c.passed).length;
+    // Every check that is not architecture evidence must pass: the grader's,
+    // the context probes', and config assertions a task marks as required.
+    const required = allChecks.filter((c) => c.category !== "architecture");
+    const passedBehavior = required.filter((c) => c.passed).length;
     const status: EvalTaskResult["status"] =
-      passedBehavior === gradeRes.checks.length && score.total >= 70
+      passedBehavior === required.length && score.total >= 70
         ? "passed"
         : passedBehavior > 0
           ? "partial"
@@ -402,7 +665,13 @@ export async function evaluateTask(
     emit(
       status === "passed" ? "success" : "warn",
       "complete",
-      `Task ${taskId}: score=${score.total} (${score.grade}), p99=${gradeRes.latency.p99Ms}ms, rps=${gradeRes.latency.rps}, cost=$${cost.totalPer1MOpsUsd}/1M`,
+      `Task ${taskId}: score=${score.total} (${score.grade}), p99=${gradeRes.latency.p99Ms}ms, rps=${gradeRes.latency.rps}, cost=$${costPer1M}/1M${
+        efficiency
+          ? `, bill=$${efficiency.monthlyUsd.toFixed(2)}/mo${
+              efficiency.costRatio !== undefined ? ` (${efficiency.costRatio}x reference)` : ""
+            }`
+          : ""
+      }`,
     );
 
     return {
@@ -416,6 +685,10 @@ export async function evaluateTask(
       checks: allChecks,
       agentTurns,
       agentDurationMs,
+      cli,
+      usage,
+      efficiency,
+      contract,
       evalDurationMs: Date.now() - startMs,
       createdAt: new Date().toISOString(),
     };
@@ -466,6 +739,7 @@ export async function evaluateTask(
       checks: [],
       agentTurns,
       agentDurationMs,
+      cli,
       evalDurationMs: Date.now() - startMs,
       errorMessage: err instanceof Error ? err.message : String(err),
       createdAt: new Date().toISOString(),
@@ -476,6 +750,8 @@ export async function evaluateTask(
       rmSync(workDir, { recursive: true, force: true });
     }
     rmSync(persistDir, { recursive: true, force: true });
+    rmSync(telemetryDir, { recursive: true, force: true });
+    rmSync(cfConfigDir, { recursive: true, force: true });
   }
 }
 

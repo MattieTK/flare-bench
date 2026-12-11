@@ -279,6 +279,7 @@ export const sandboxedPluginMeshTask: TaskGraderModule = {
       const totalOps = 150;
       const samples: number[] = [];
       let errors = 0;
+      const endInvoke = ctx.meter.begin("invoke");
       const tLoad = performance.now();
       let nextIdx = 0;
       await Promise.all(
@@ -306,6 +307,7 @@ export const sandboxedPluginMeshTask: TaskGraderModule = {
         errors,
         performance.now() - tLoad,
       );
+      endInvoke(totalOps);
 
       return {
         checks,

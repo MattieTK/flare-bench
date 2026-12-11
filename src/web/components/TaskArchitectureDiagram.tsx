@@ -110,7 +110,17 @@ function Arrow({
   );
 }
 
+/** Tasks that have a drawn reference architecture. Others render nothing. */
+const DIAGRAMMED_TASKS = new Set([
+  "edge-rate-ledger",
+  "collab-crdt-engine",
+  "durable-etl-pipeline",
+  "edge-cache-shield",
+  "sandboxed-plugin-mesh",
+]);
+
 export function TaskArchitectureDiagram({ taskId }: { taskId: string }) {
+  if (!DIAGRAMMED_TASKS.has(taskId)) return null;
   return (
     <div className="arch-svg-wrap">
       <svg

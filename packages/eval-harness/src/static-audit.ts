@@ -1,7 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { hostSandboxEnv } from "./sandbox.ts";
 import type { CheckResult, EvalTaskSpec } from "@flare-bench/core";
+import { buildExtraContexts, checkTaskConfig, readBuiltConfig } from "./config-eval.ts";
 import {
   analyzeBuildOutput,
   resolveCfBin,
@@ -38,6 +40,8 @@ function collectSourceText(dir: string): string {
 export async function auditTaskArchitecture(
   projectDir: string,
   spec: EvalTaskSpec,
+  /** Environment for the `cf` commands; must not carry operator credentials. */
+  env: Record<string, string> = hostSandboxEnv(),
 ): Promise<{
   checks: CheckResult[];
   startupCpuMs: number;
@@ -53,13 +57,37 @@ export async function auditTaskArchitecture(
   const hasCfg = existsSync(cfgPath);
   const cfgText = hasCfg ? readFileSync(cfgPath, "utf8") : "";
 
-  const missingBindings = spec.requiredBindings.filter(
-    (b) => !new RegExp(`\\b${b}\\b`).test(cfgText),
-  );
-  const missingExports = spec.requiredExports.filter(
-    (e) => !new RegExp(`\\b${e}\\b`).test(cfgText),
-  );
+  // Contexts other than production are built first: each build replaces the
+  // project's Build Output, and the production one below is what gets served.
+  const extraBuilds = buildExtraContexts(projectDir, spec.config, cfBin, env);
 
+  // cf build
+  const tBuild = Date.now();
+  const buildProc = spawnSync(cfBin, ["build"], {
+    cwd: projectDir,
+    encoding: "utf8",
+    env,
+    timeout: 120_000,
+  });
+  const buildOut = analyzeBuildOutput(projectDir);
+  const built = buildProc.status === 0 ? readBuiltConfig(projectDir) : null;
+
+  // Required bindings and exports are read from what the config evaluated to.
+  // Only when there is no build to read does this fall back to the config's
+  // source text, so a project that does not build still gets a signal.
+  const declaredBindings = built
+    ? new Set(built.workers.flatMap((w) => w.bindings.map((b) => b.name)))
+    : null;
+  const declaredExports = built
+    ? new Set(built.workers.flatMap((w) => w.exports.map((e) => e.name)))
+    : null;
+  const inText = (name: string) => new RegExp(`\\b${name}\\b`).test(cfgText);
+  const missingBindings = spec.requiredBindings.filter((b) =>
+    declaredBindings ? !declaredBindings.has(b) : !inText(b),
+  );
+  const missingExports = spec.requiredExports.filter((e) =>
+    declaredExports ? !declaredExports.has(e) : !inText(e),
+  );
   checks.push({
     id: "arch-cloudflare-config",
     name: "cloudflare.config.ts declares required bindings & exports",
@@ -70,19 +98,13 @@ export async function auditTaskArchitecture(
     detail: !hasCfg
       ? "Missing cloudflare.config.ts"
       : missingBindings.length || missingExports.length
-        ? `Missing bindings=[${missingBindings.join(", ")}] exports=[${missingExports.join(", ")}]`
-        : "All required bindings and exports declared",
+        ? `Missing bindings=[${missingBindings.join(", ")}] exports=[${missingExports.join(", ")}]${built ? "" : " (read from source: the project did not build)"}`
+        : built
+          ? "All required bindings and exports present in the built config"
+          : "Named in the config source (not verified: the project did not build)",
   });
+  if (spec.config) checks.push(...checkTaskConfig(spec.config, built, extraBuilds));
 
-  // 2. cf build
-  const tBuild = Date.now();
-  const buildProc = spawnSync(cfBin, ["build"], {
-    cwd: projectDir,
-    encoding: "utf8",
-    env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0" },
-    timeout: 120_000,
-  });
-  const buildOut = analyzeBuildOutput(projectDir);
   checks.push({
     id: "arch-cf-build",
     name: "cf build succeeds with valid Build Output Specification v1",
@@ -101,7 +123,7 @@ export async function auditTaskArchitecture(
   const dryProc = spawnSync(cfBin, ["deploy", "--prebuilt", "--dry-run"], {
     cwd: projectDir,
     encoding: "utf8",
-    env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0" },
+    env,
     timeout: 60_000,
   });
   checks.push({
@@ -118,7 +140,7 @@ export async function auditTaskArchitecture(
   });
 
   // 4. cf workers check --prebuilt
-  const workersCheck = runWorkersCheck(projectDir, cfBin);
+  const workersCheck = runWorkersCheck(projectDir, cfBin, env);
   checks.push({
     id: "arch-workers-check",
     name: "cf workers check startup profile succeeds",
@@ -183,7 +205,11 @@ export async function auditTaskArchitecture(
       detail: `caches.default=${usesCacheApi}, waitUntil=${usesWaitUntil}`,
     });
   } else if (spec.id === "edge-rate-ledger") {
-    const usesIndexes = /CREATE\s+INDEX/i.test(srcText);
+    // Any keyed access path counts. A primary key or UNIQUE constraint is an
+    // index; demanding a literal CREATE INDEX rewarded redundant ones, which
+    // cost a row written per insert. Whether queries actually use an index is
+    // measured at runtime (scan detection), not inferred from source text.
+    const usesIndexes = /CREATE\s+(UNIQUE\s+)?INDEX|PRIMARY\s+KEY|\bUNIQUE\b/i.test(srcText);
     const usesAlarm = srcText.includes("setAlarm");
     checks.push({
       id: "arch-indexed-sql-alarm",
@@ -192,7 +218,7 @@ export async function auditTaskArchitecture(
       passed: usesIndexes && usesAlarm,
       weight: 2,
       durationMs: 1,
-      detail: `CREATE INDEX=${usesIndexes}, setAlarm=${usesAlarm}`,
+      detail: `keyed tables=${usesIndexes}, setAlarm=${usesAlarm}`,
     });
   }
 

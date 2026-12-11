@@ -7,8 +7,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import type { AgentConfig, EvalTaskSpec, LiveRunEvent } from "@flare-bench/core";
+import { renderTaskPrompt, type AgentConfig, type EvalTaskSpec, type LiveRunEvent } from "@flare-bench/core";
 import { resolveCfBin } from "./metrics.ts";
+import { hostSandboxEnv } from "./sandbox.ts";
 
 interface ToolCall {
   id: string;
@@ -81,6 +82,7 @@ function executeWorkspaceTool(
   workspaceDir: string,
   name: string,
   input: Record<string, unknown>,
+  sessionEnv: Record<string, string> = {},
 ): string {
   try {
     if (name === "list_files") {
@@ -120,7 +122,7 @@ function executeWorkspaceTool(
       const proc = spawnSync("bash", ["-lc", cmd], {
         cwd: workspaceDir,
         encoding: "utf8",
-        env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0" },
+        env: hostSandboxEnv({ stripSecrets: true, extra: sessionEnv }),
         timeout: 60_000,
       });
       return `exit=${proc.status}\nSTDOUT:\n${(proc.stdout ?? "").slice(-6000)}\nSTDERR:\n${(proc.stderr ?? "").slice(-4000)}`;
@@ -131,7 +133,7 @@ function executeWorkspaceTool(
       const proc = spawnSync(cfBin, ["docs", "search", String(input.query ?? "")], {
         cwd: workspaceDir,
         encoding: "utf8",
-        env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0" },
+        env: hostSandboxEnv({ stripSecrets: true, extra: sessionEnv }),
         timeout: 20_000,
       });
       return (proc.stdout || proc.stderr || "").slice(0, 8000);
@@ -149,6 +151,8 @@ export async function runAgentOnWorkspace(
   agent: AgentConfig,
   onEvent?: (ev: LiveRunEvent) => void,
   runId = "eval",
+  /** Extra environment for every process the agent starts (e.g. the CLI recorder). */
+  sessionEnv: Record<string, string> = {},
 ): Promise<{ turns: number; durationMs: number; notes: string[] }> {
   const start = Date.now();
   const emit = (level: LiveRunEvent["level"], message: string) => {
@@ -169,7 +173,7 @@ export async function runAgentOnWorkspace(
   }
 
   const promptFile = join(workspaceDir, ".flare-bench-prompt.md");
-  writeFileSync(promptFile, task.prompt, "utf8");
+  writeFileSync(promptFile, renderTaskPrompt(task), "utf8");
 
   if (agent.provider === "cli") {
     if (!agent.cliCommand) {
@@ -179,12 +183,15 @@ export async function runAgentOnWorkspace(
     const proc = spawnSync("bash", ["-lc", agent.cliCommand], {
       cwd: workspaceDir,
       encoding: "utf8",
-      env: {
-        ...process.env,
-        CI: "true",
-        FLARE_BENCH_TASK_ID: task.id,
-        FLARE_BENCH_PROMPT_FILE: promptFile,
-      },
+      // The external agent CLI keeps its model-provider keys but loses any
+      // route to the operator's Cloudflare account.
+      env: hostSandboxEnv({
+        extra: {
+          FLARE_BENCH_TASK_ID: task.id,
+          FLARE_BENCH_PROMPT_FILE: promptFile,
+          ...sessionEnv,
+        },
+      }),
       timeout: agent.timeoutMs ?? 15 * 60 * 1000,
     });
     if (proc.status !== 0) {
@@ -208,7 +215,7 @@ Inspect existing files first, write production code, run \`npx cf workers types\
     const apiKey = process.env.ANTHROPIC_API_KEY;
     if (!apiKey) throw new Error("ANTHROPIC_API_KEY is required for provider='anthropic'");
     const messages: Array<Record<string, unknown>> = [
-      { role: "user", content: task.prompt },
+      { role: "user", content: renderTaskPrompt(task) },
     ];
     const tools = TOOL_SCHEMAS.map((t) => ({
       name: t.name,
@@ -260,7 +267,7 @@ Inspect existing files first, write production code, run \`npx cf workers types\
       const toolResults = calls.map((call) => ({
         type: "tool_result",
         tool_use_id: call.id,
-        content: executeWorkspaceTool(workspaceDir, call.name, call.input),
+        content: executeWorkspaceTool(workspaceDir, call.name, call.input, sessionEnv),
       }));
       messages.push({ role: "user", content: toolResults });
     }
@@ -288,7 +295,7 @@ Inspect existing files first, write production code, run \`npx cf workers types\
 
     const messages: Array<Record<string, unknown>> = [
       { role: "system", content: systemPrompt },
-      { role: "user", content: task.prompt },
+      { role: "user", content: renderTaskPrompt(task) },
     ];
     const tools = TOOL_SCHEMAS.map((t) => ({
       type: "function",
@@ -346,6 +353,7 @@ Inspect existing files first, write production code, run \`npx cf workers types\
           workspaceDir,
           call.function.name,
           parsedArgs,
+          sessionEnv,
         );
         messages.push({
           role: "tool",
@@ -362,7 +370,7 @@ Inspect existing files first, write production code, run \`npx cf workers types\
     if (!apiKey) throw new Error("GOOGLE_API_KEY is required for provider='google'");
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(agent.model)}:generateContent?key=${apiKey}`;
     const contents: Array<Record<string, unknown>> = [
-      { role: "user", parts: [{ text: task.prompt }] },
+      { role: "user", parts: [{ text: renderTaskPrompt(task) }] },
     ];
     const functionDeclarations = TOOL_SCHEMAS.map((t) => ({
       name: t.name,
@@ -408,6 +416,7 @@ Inspect existing files first, write production code, run \`npx cf workers types\
               workspaceDir,
               p.functionCall!.name,
               p.functionCall!.args ?? {},
+              sessionEnv,
             ),
           },
         },

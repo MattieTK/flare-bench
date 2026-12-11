@@ -1,24 +1,49 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
+  analyzeCliUsage,
+  auditArm,
   compareAxis,
   EVAL_TASKS,
   expandMatrix,
   FRAMEWORK_SPECS,
   HARNESS_SPECS,
+  REFERENCE_BASELINES,
+  renderEfficiencyResult,
   renderExperimentReport,
+  resolveModel,
   SKILLS_VARIANTS,
   type AgentProvider,
   type CellResult,
   type ComparisonAxis,
+  type EvalTaskResult,
+  type ExperimentCell,
   type ExperimentMatrix,
+  type HandoffReport,
   type HarnessId,
   type LiveRunEvent,
+  referenceProblems,
 } from "@flare-bench/core";
 import {
+  armExpectationFor,
+  collectCellResults,
   evaluateAllTasks,
   evaluateTasksInDocker,
+  getHarnessAdapter,
+  gradeHandoffCell,
+  listHarnessAdapters,
+  measureReferenceBaseline,
+  probeHarnessVersion,
+  readCliLog,
+  recorderEnv,
+  renderBaselinesModule,
+  resolveSkillsVariant,
+  runHarnessSession,
+  runMatrix,
+  SKILL_BUNDLES,
+  stageCell,
 } from "@flare-bench/eval-harness";
 import {
   buildMigrationReport,
@@ -34,10 +59,23 @@ Commands:
   eval list
   eval run [--task <id|all>] [--provider <reference|anthropic|openai|google|openrouter|cli>] [--model <name>] [--cli-command <cmd>] [--retries <n>] [--docker] [--upload <workerUrl>] [--out <file>]
   eval verify-reference [--task <id|all>] [--retries <n>] [--docker] [--upload <workerUrl>] [--out <file>]
+  eval rebaseline [--task <id|all>] [--runs <n>] [--dry-run]     Re-measure reference solutions' projected bills
+  eval efficiency --file <eval-summary.json> [--task <id>]      Print the projected bill and findings of a run
 
   matrix axes
   matrix plan [--id <name>] [--tasks <ids|all>] [--harnesses <ids>] [--models <ids|aliases>] [--skills <ids>] [--trials <n>] [--seed <n>] [--max-minutes <n>] [--out <file>]
+  matrix run --plan <plan.json> [--work <dir>] [--only <text>] [--cell <id>]... [--concurrency <n>] [--limit <n>] [--isolation auto|home|flags]
+  matrix stage --plan <plan.json> --cell <id> [--work <dir>]          Stage a cell without running it (handoff)
+  matrix grade --cell-dir <dir> [--wall-ms <n> --turns <n> --tool-calls <n> --total-tokens <n> --cost-usd <x> --driver <text>]
+  matrix collect --work <dir> [--out <results.json>]
   matrix report --in <results.json> [--compare <axis>:<baseline>:<treatment>]... [--out <file>]
+
+  cli analyze --log <cli.jsonl> [--session-start <iso>]
+
+  harness list
+  harness run --harness <id> --model <id|alias> --workspace <dir> --prompt-file <file> [--skills <variant>] [--session-dir <dir>] [--max-minutes <n>] [--max-turns <n>] [--max-usd <n>] [--isolation <auto|home|flags>] [--out <file>]
+  harness parse --harness <id> --transcript <file> [--skills <variant>] [--model <id>]
+  skills resolve [--variant <id>] [--cache-dir <dir>]
 
   migrate list
   migrate run [--frameworks <comma-ids|all>] [--docker] [--refresh-cf] [--retries <n>] [--concurrency <n>] [--upload <workerUrl>] [--out <file>] [--markdown <file>]
@@ -142,6 +180,71 @@ async function main(): Promise<void> {
     }
 
     console.log(JSON.stringify(summary, null, 2));
+    if (sub === "verify-reference") {
+      // A reference that fails, or a grader that reads something its task's
+      // contract never declared, is a defect in the benchmark itself.
+      const results = summary.results ?? [];
+      const problems = referenceProblems(results);
+      for (const problem of problems) console.error(`verify-reference: ${problem}`);
+      if (problems.length) process.exitCode = 1;
+      else console.error(`verify-reference: ${results.length} reference(s) pass and every grader read is declared`);
+    }
+    return;
+  }
+
+  if (group === "eval" && sub === "rebaseline") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        task: { type: "string", default: "all" },
+        runs: { type: "string", default: "3" },
+        "dry-run": { type: "boolean", default: false },
+      },
+    });
+    const scaled = EVAL_TASKS.filter((t) => t.scale).map((t) => t.id);
+    const taskIds =
+      values.task && values.task !== "all"
+        ? values.task.split(",").map((s) => s.trim()).filter(Boolean)
+        : scaled;
+    const runs = Math.max(1, Number.parseInt(values.runs ?? "3", 10) || 3);
+    const next = { ...REFERENCE_BASELINES };
+    for (const taskId of taskIds) {
+      const before = REFERENCE_BASELINES[taskId];
+      const baseline = await measureReferenceBaseline(taskId, { runs, onEvent: logEvent });
+      next[taskId] = baseline;
+      const change = before
+        ? ` (was $${before.monthlyUsd.toFixed(2)}, ${(((baseline.monthlyUsd - before.monthlyUsd) / before.monthlyUsd) * 100).toFixed(1)}%)`
+        : "";
+      console.log(
+        `${taskId.padEnd(24)} $${baseline.monthlyUsd.toFixed(2)}/mo${change}  spread ${(baseline.spread * 100).toFixed(1)}% over ${baseline.runs} run(s)  ${baseline.phases
+          .map((p) => `${p.phaseId}=$${p.usdPerMillionOps}/M`)
+          .join(" ")}`,
+      );
+    }
+    if (values["dry-run"]) {
+      console.log("Dry run: baselines not written.");
+      return;
+    }
+    const file = join(import.meta.dirname, "../../core/src/reference-baselines.ts");
+    writeFileSync(file, renderBaselinesModule(next));
+    console.log(`Wrote ${file}`);
+    return;
+  }
+
+  if (group === "eval" && sub === "efficiency") {
+    const { values } = parseArgs({
+      args: rest,
+      options: { file: { type: "string" }, task: { type: "string" } },
+    });
+    if (!values.file) throw new Error("--file <eval summary json> is required");
+    const summary = JSON.parse(readFileSync(resolve(values.file), "utf8")) as {
+      results?: EvalTaskResult[];
+    };
+    for (const result of summary.results ?? []) {
+      if (values.task && result.taskId !== values.task) continue;
+      console.log(renderEfficiencyResult(result.taskId, result.efficiency));
+      console.log("");
+    }
     return;
   }
 
@@ -205,6 +308,184 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (group === "matrix" && (sub === "run" || sub === "stage")) {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        plan: { type: "string" },
+        work: { type: "string" },
+        cell: { type: "string", multiple: true },
+        only: { type: "string" },
+        concurrency: { type: "string", default: "1" },
+        limit: { type: "string" },
+        isolation: { type: "string", default: "auto" },
+        "cache-dir": { type: "string" },
+        out: { type: "string" },
+      },
+    });
+    if (!values.plan) throw new Error("--plan <plan.json> is required (see `matrix plan --out`)");
+    const plan = JSON.parse(readFileSync(resolve(values.plan), "utf8")) as {
+      matrix: ExperimentMatrix;
+      cells: ExperimentCell[];
+    };
+    const workRoot = resolve(values.work ?? join(".flare-bench-work", "matrix", plan.matrix.id));
+    mkdirSync(workRoot, { recursive: true });
+    const wanted = new Set(values.cell ?? []);
+    const cells = plan.cells.filter(
+      (c) =>
+        (wanted.size === 0 || wanted.has(c.id)) && (!values.only || c.id.includes(values.only)),
+    );
+    if (cells.length === 0) throw new Error("No cell in the plan matches --cell / --only");
+    const options = {
+      workRoot,
+      skillsOptions: {
+        cacheDir: resolve(values["cache-dir"] ?? ".flare-bench-work/skills-cache"),
+      },
+      isolation: values.isolation as "auto" | "home" | "flags",
+      onEvent: logEvent,
+    };
+
+    if (sub === "stage") {
+      // Stage without running anything: for handoff drivers and for inspecting
+      // exactly what an agent would be given.
+      const staged = cells.map((cell) => stageCell(cell, options));
+      console.log(
+        JSON.stringify(
+          staged.map((s) => ({
+            cell: s.cell.id,
+            cellDir: s.paths.root,
+            workspace: s.paths.workspace,
+            briefFile: s.paths.briefFile,
+            handoffFile: s.paths.handoffFile,
+            cliRecorded: s.cliRecorded,
+            skillBundles: s.skillBundles,
+          })),
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+
+    const concurrency = Number.parseInt(values.concurrency ?? "1", 10) || 1;
+    if (concurrency > 1) {
+      // Seen in the first pilot: two sessions took the same port, and one ran
+      // `pkill -f workerd`, stopping every other cell's server.
+      console.error(
+        `warning: ${concurrency} cells at once share this host. Sessions can take each other's ports and stop each other's processes, which makes a cell fail for reasons that are not its own. Use --concurrency 1 for results you intend to compare.`,
+      );
+    }
+    const summary = await runMatrix(cells, {
+      ...options,
+      concurrency,
+      ...(values.limit ? { limit: Number.parseInt(values.limit, 10) } : {}),
+      onCell: (o) => {
+        if (o.kind === "graded") {
+          const r = o.result;
+          console.error(
+            `${r.valid === false ? "INVALID" : r.result.status.toUpperCase().padEnd(7)} ${r.cell.id}  score=${r.result.score.total}${
+              r.agent ? `  ${Math.round(r.agent.wallMs / 1000)}s ${r.agent.turns} turns${r.agent.costUsd !== null ? ` $${r.agent.costUsd.toFixed(2)}` : ""}` : ""
+            }`,
+          );
+        } else if (o.kind === "staged") {
+          console.error(`STAGED  ${o.staged.cell.id}  brief=${o.staged.paths.briefFile}`);
+        } else {
+          console.error(`FAILED  ${o.cell.id}  ${o.error}`);
+        }
+      },
+    });
+    const outFile = resolve(values.out ?? join(workRoot, "results.json"));
+    writeFileSync(outFile, JSON.stringify({ matrix: plan.matrix, results: summary.results }, null, 2));
+    console.error(
+      `${summary.results.length} graded (${summary.resumed} reused), ${summary.staged.length} awaiting handoff, ${summary.failed.length} failed, ${summary.remaining} not started. Results: ${outFile}`,
+    );
+    if (summary.failed.length > 0) process.exitCode = 1;
+    return;
+  }
+
+  if (group === "matrix" && sub === "grade") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        "cell-dir": { type: "string" },
+        "wall-ms": { type: "string" },
+        turns: { type: "string" },
+        "tool-calls": { type: "string" },
+        "total-tokens": { type: "string" },
+        "cost-usd": { type: "string" },
+        exit: { type: "string" },
+        driver: { type: "string" },
+        notes: { type: "string" },
+        "cache-dir": { type: "string" },
+      },
+    });
+    if (!values["cell-dir"]) throw new Error("--cell-dir <dir> is required");
+    const cellDir = resolve(values["cell-dir"]);
+    const num = (v: string | undefined) => (v === undefined ? undefined : Number(v));
+    // With --wall-ms the report comes from flags; otherwise the driver has
+    // already written handoff.json into the cell directory.
+    const report: HandoffReport | undefined =
+      values["wall-ms"] !== undefined
+        ? {
+            wallMs: Number(values["wall-ms"]),
+            turns: num(values.turns),
+            toolCalls: num(values["tool-calls"]),
+            totalTokens: num(values["total-tokens"]),
+            costUsd: num(values["cost-usd"]),
+            exit: values.exit as HandoffReport["exit"],
+            driver: values.driver,
+            notes: values.notes,
+          }
+        : undefined;
+    const result = await gradeHandoffCell(
+      cellDir,
+      {
+        workRoot: join(cellDir, ".."),
+        skillsOptions: {
+          cacheDir: resolve(values["cache-dir"] ?? ".flare-bench-work/skills-cache"),
+        },
+        onEvent: logEvent,
+      },
+      report,
+    );
+    console.log(
+      JSON.stringify(
+        {
+          cell: result.cell.id,
+          status: result.result.status,
+          score: result.result.score,
+          failedChecks: result.result.checks.filter((c) => !c.passed).map((c) => c.id),
+          costRatio: result.result.efficiency?.costRatio,
+          cli: result.result.cli
+            ? {
+                invocations: result.result.cli.invocations,
+                inventedSyntax: result.result.cli.inventedSyntax,
+                wranglerCalls: result.result.cli.wranglerCalls,
+              }
+            : undefined,
+          resultFile: join(cellDir, "result.json"),
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
+  if (group === "matrix" && sub === "collect") {
+    const { values } = parseArgs({
+      args: rest,
+      options: { work: { type: "string" }, out: { type: "string" } },
+    });
+    if (!values.work) throw new Error("--work <dir> is required");
+    const results = collectCellResults(resolve(values.work));
+    const body = JSON.stringify({ results }, null, 2);
+    if (values.out) writeFileSync(resolve(values.out), body);
+    else console.log(body);
+    console.error(`${results.length} graded cell(s)`);
+    return;
+  }
+
   if (group === "matrix" && sub === "report") {
     const { values } = parseArgs({
       args: rest,
@@ -231,6 +512,151 @@ async function main(): Promise<void> {
     const markdown = renderExperimentReport(results, comparisons);
     if (values.out) writeFileSync(values.out, markdown);
     console.log(markdown);
+    return;
+  }
+
+  if (group === "cli" && sub === "analyze") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        log: { type: "string" },
+        "session-start": { type: "string" },
+      },
+    });
+    if (!values.log) throw new Error("--log <cli.jsonl> is required");
+    console.log(
+      JSON.stringify(
+        analyzeCliUsage(readCliLog(values.log), values["session-start"]),
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
+  if (group === "harness" && sub === "list") {
+    for (const adapter of listHarnessAdapters()) {
+      const version = probeHarnessVersion(adapter.bin);
+      console.log(
+        `${adapter.id.padEnd(12)} ${adapter.bin.padEnd(8)} ${(version ?? "not installed").padEnd(14)} isolation=${adapter.isolationModes.join("|")} auth=${adapter.authEnv.filter((k) => !k.endsWith("_BASE_URL")).join("|")}`,
+      );
+    }
+    return;
+  }
+
+  if (group === "harness" && sub === "run") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        harness: { type: "string" },
+        model: { type: "string" },
+        skills: { type: "string", default: "none" },
+        workspace: { type: "string" },
+        "prompt-file": { type: "string" },
+        "session-dir": { type: "string" },
+        "max-minutes": { type: "string", default: "30" },
+        "max-turns": { type: "string" },
+        "max-usd": { type: "string" },
+        isolation: { type: "string", default: "auto" },
+        "cache-dir": { type: "string" },
+        out: { type: "string" },
+      },
+    });
+    if (!values.harness || !values.model || !values.workspace || !values["prompt-file"]) {
+      throw new Error("--harness, --model, --workspace and --prompt-file are required");
+    }
+    const workspaceDir = resolve(values.workspace);
+    const sessionDir = resolve(values["session-dir"] ?? `${workspaceDir}.session`);
+    mkdirSync(sessionDir, { recursive: true });
+    const res = await runHarnessSession({
+      harness: values.harness as HarnessId,
+      model: resolveModel(values.model).id,
+      skills: values.skills ?? "none",
+      workspaceDir,
+      sessionDir,
+      prompt: readFileSync(values["prompt-file"], "utf8"),
+      budget: {
+        maxWallMs: Math.max(1, Number.parseFloat(values["max-minutes"] ?? "30")) * 60_000,
+        ...(values["max-turns"] ? { maxTurns: Number.parseInt(values["max-turns"], 10) } : {}),
+        ...(values["max-usd"] ? { maxCostUsd: Number.parseFloat(values["max-usd"]) } : {}),
+      },
+      isolation: values.isolation as "auto" | "home" | "flags",
+      skillsOptions: {
+        cacheDir: resolve(values["cache-dir"] ?? ".flare-bench-work/skills-cache"),
+      },
+      env: recorderEnv({ logFile: join(sessionDir, "cli.jsonl"), offline: true }),
+    });
+    const cli = analyzeCliUsage(readCliLog(join(sessionDir, "cli.jsonl")));
+    const { parsed, ...summary } = res;
+    const report = {
+      ...summary,
+      session: parsed.session,
+      skillFilesRead: parsed.skillFilesRead,
+      reportedTurns: parsed.reportedTurns,
+      cli,
+    };
+    if (values.out) writeFileSync(values.out, JSON.stringify(report, null, 2));
+    console.log(JSON.stringify(report, null, 2));
+    if (!res.valid) process.exitCode = 2;
+    return;
+  }
+
+  if (group === "harness" && sub === "parse") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        harness: { type: "string" },
+        transcript: { type: "string" },
+        skills: { type: "string" },
+        model: { type: "string" },
+        "cache-dir": { type: "string" },
+      },
+    });
+    const adapter = getHarnessAdapter((values.harness ?? "") as HarnessId);
+    if (!adapter) throw new Error(`--harness must be one of: ${listHarnessAdapters().map((a) => a.id).join(", ")}`);
+    if (!values.transcript) throw new Error("--transcript is required");
+    const parsed = adapter.parseTranscript(readFileSync(values.transcript, "utf8"), {
+      ...(values.model ? { model: resolveModel(values.model).id } : {}),
+    });
+    const audit = values.skills
+      ? auditArm(
+          parsed.session,
+          armExpectationFor(
+            resolveSkillsVariant(values.skills, {
+              cacheDir: resolve(values["cache-dir"] ?? ".flare-bench-work/skills-cache"),
+            }),
+          ),
+        )
+      : undefined;
+    console.log(JSON.stringify({ ...parsed, ...(audit ? { audit } : {}) }, null, 2));
+    return;
+  }
+
+  if (group === "skills" && sub === "resolve") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        variant: { type: "string", default: "cloudflare" },
+        "cache-dir": { type: "string" },
+      },
+    });
+    const bundles = resolveSkillsVariant(values.variant ?? "cloudflare", {
+      cacheDir: resolve(values["cache-dir"] ?? ".flare-bench-work/skills-cache"),
+    });
+    console.log(
+      JSON.stringify(
+        bundles.map((b) => ({
+          id: b.source.id,
+          dir: b.dir,
+          ref: b.ref,
+          pinned: SKILL_BUNDLES[b.source.id].ref,
+          verified: b.verified,
+          skills: b.skillNames.length,
+        })),
+        null,
+        2,
+      ),
+    );
     return;
   }
 
