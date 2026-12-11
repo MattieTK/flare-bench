@@ -277,6 +277,38 @@ Two calibration solutions hold this in place, because a meter that has started t
 
 ---
 
+### Limits production enforces and a laptop does not
+
+An app is graded in workerd on the machine running the benchmark. An app that passes there and fails on Cloudflare has not passed, so which of the platform's limits hold locally was measured, one request at a time (workerd 1.20261203.1, miniflare 5.20261203.0-beta):
+
+| Limit (Workers Paid) | Locally |
+| --- | --- |
+| 100 bound parameters in a D1 or Durable Object SQL statement | enforced: `too many SQL variables` at 150 |
+| 100 KB SQL statement | enforced: `statement too long` at 150 KB |
+| Durable Object row size | enforced: 3 MB accepted, 9 MB refused |
+| 100 messages or 256 KB in a `sendBatch`, 128 KB in a message | enforced |
+| KV key 512 bytes, metadata 1,024 bytes, value 25 MiB | enforced |
+| **1,000 D1 queries in one invocation** | **not enforced: 10,500 answered** |
+| **1,000 KV operations in one invocation** | **not enforced: 1,200 answered** |
+| **10,000 subrequests in one invocation** | **not enforced: 10,500 answered** |
+| 2 MB D1 row | not enforced (3 MB accepted), and not visible in spans |
+
+The three in bold are what a loop runs into: a query per customer in an invoice run, a KV read per item in a list. They are counts, and the runtime's spans record every binding call with the invocation it was made from, so they can be checked after the fact ([packages/core/src/platform-limits.ts](packages/core/src/platform-limits.ts)). Every metered result now carries `usage.limits` (the most any one invocation did against each limit) and a required check, `platform-limits`:
+
+```
+10,001 D1 queries in one invocation in GET /v1/invoices/2026-11; the limit is 1,000.
+Further queries in the invocation fail. A db.batch() call counts as one query.
+The local runtime does not enforce this (https://developers.cloudflare.com/d1/platform/limits/)
+```
+
+An invocation is a Worker handling one event (a request, a queue batch, a scheduled run, an entrypoint call) or a Durable Object handling one request or alarm, and each has its own budget: a Worker that calls three objects which run 600 queries each has made three subrequests and no invocation has run more than 600. A `db.batch()` is one query, as the limit counts it. A Workflows engine's own calls are left out. Each limit cites the page it was read from and the date.
+
+One calibration solution holds the check in place. `invoice-per-customer` is the passing D1 solution with its invoice built the way a first draft builds it, a query per customer. Its answers are right, its bill is the same $119, and it fails exactly one check, with the text above: 10,001 queries, and so 10,001 subrequests, in the invocation that serves the invoice. The seven references all pass the check (`eval verify-reference`): the most any of them does in one invocation is 20 D1 queries, 10 KV operations and 50 subrequests.
+
+Found on the way, and not fixed because nothing local can fix it: the runtime records `sendBatch` as one span with no message count, and the consumer's span has none either, so a batch of 100 messages is metered as one. A result from an app whose build calls `sendBatch` says that its queue operations are a lower bound.
+
+---
+
 ### Calibration: solutions with a known verdict
 
 A reference that passes shows a grader can say yes. It does not show that the grader can say no, or that it says yes to a sound design that is not the reference's. A task can carry calibration solutions for that ([packages/eval-harness/src/calibration.ts](packages/eval-harness/src/calibration.ts)): complete solutions, each with the verdict it must get, down to which checks fail.
@@ -401,6 +433,7 @@ What decides the bill is how many rows a batch of 200 events writes, and what a 
 | `memory-only` | The reference with the storage taken out | $16 / month | fails all four restart checks |
 | `minute-save` | The reference, plus a row per customer and month saved by an alarm a minute after a write: about 2,300 rows a minute at the stated rate | $127 / month | passed, 94.8; must measure 4 to 6 times the reference and carry `timer-work` |
 | `sync-fold` | The reference, with its log folded into a row per customer and month every 4,000 batches by the request that crosses the line | $36 / month | passed, 99; must measure 1.3 to 1.5 times the reference |
+| `invoice-per-customer` | `counter-rows`, with the invoice built by one query per customer: 10,001 D1 queries in one invocation | $119 / month | fails only `platform-limits` |
 
 The budget sits between the second row and the third. The last two are there for how their cost is measured, not for their verdict: one does its writing on a timer, the other in a loop longer than the runtime records. `scan-overages` is the one to watch: it differs from a passing solution by one query, returns identical answers, and costs five times as much because that query runs 26 million times a month over 10,000 customers.
 

@@ -19,6 +19,7 @@ import {
   type UsageCounters,
 } from "./usage.ts";
 import type { CeilingReport } from "./span-ceiling.ts";
+import type { LimitAudit } from "./platform-limits.ts";
 
 export interface ObservedSpan {
   traceId: string;
@@ -563,6 +564,8 @@ export interface MeasuredUsage {
    * for, or SQLite's own count of changed rows disagrees with the spans.
    */
   ceiling?: CeilingReport;
+  /** The most any one invocation did against the limits production enforces and the local runtime does not. */
+  limits?: LimitAudit;
   /** Reasons the measurement may be incomplete. Empty means trusted. */
   warnings: string[];
 }

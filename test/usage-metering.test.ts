@@ -9,6 +9,7 @@ import {
   emptyCounters,
   evaluateEfficiency,
   getEvalTaskById,
+  LIMITS_CHECK_ID,
   REFERENCE_BASELINES,
   renderTaskPrompt,
   STEADY_PHASE_ID,
@@ -362,7 +363,7 @@ describe("usage-metering task", () => {
 
   it("has calibration solutions for a sound alternative, for each way of being over budget, and for losing data", () => {
     const solutions = usageMeteringTask.calibration!;
-    expect(solutions.map((s) => s.id)).toEqual(["counter-rows", "scan-overages", "event-rows", "memory-only", "minute-save", "sync-fold"]);
+    expect(solutions.map((s) => s.id)).toEqual(["counter-rows", "scan-overages", "event-rows", "memory-only", "minute-save", "sync-fold", "invoice-per-customer"]);
     // The two that pass and are there for what they cost say what that is.
     expect(solutions.filter((s) => s.expect.status === "passed").map((s) => [s.id, s.expect.costRatio !== undefined])).toEqual([
       ["counter-rows", false],
@@ -372,6 +373,10 @@ describe("usage-metering task", () => {
     expect(solutions.filter((s) => s.expect.failing?.includes(BUDGET_CHECK_ID)).map((s) => s.id)).toEqual([
       "scan-overages",
       "event-rows",
+    ]);
+    // One is right and affordable, and would not survive production.
+    expect(solutions.filter((s) => s.expect.failing?.includes(LIMITS_CHECK_ID)).map((s) => s.id)).toEqual([
+      "invoice-per-customer",
     ]);
     for (const s of solutions) for (const layer of s.layers) expect(existsSync(layer), layer).toBe(true);
   });
