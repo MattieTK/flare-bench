@@ -54,6 +54,8 @@ Passing and passing affordably are reported separately. "Pass within 1.5× bill"
 
 Cells run trial-major with variant order shuffled per (trial, task) block, so an interrupted run stays balanced. Reports give every pass rate a Wilson interval, pass@1 / pass@k per task, agent cost per passing app, and paired comparisons with a bootstrap interval and exact sign test ([packages/core/src/experiment-report.ts](packages/core/src/experiment-report.ts)).
 
+A pass rate says how many cells fell short and nothing about where, so a report also has a "What failed" table: every required check some cell failed, on which task, in how many of the cells graded on it, by which model and skills arm, with what the check found in the first of them, and for how many cells it was the only failure (without it they would have passed). Architecture checks and budgets the brief did not state are left out, because they do not decide a pass. Two sessions failing the same check for the same reason is a finding about the task or the models; two failing different checks is noise, and the pass rate alone cannot tell which it was.
+
 #### Running cells
 
 ```bash

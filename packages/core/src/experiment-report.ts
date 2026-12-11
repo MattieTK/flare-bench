@@ -18,8 +18,9 @@ import {
 import type { ContainerProvenance } from "./cell-container.ts";
 import { describeDesign } from "./design.ts";
 import { BUDGET_CHECK_ID } from "./efficiency-score.ts";
+import { isRequiredCheck } from "./scoring.ts";
 import { getEvalTaskById } from "./tasks.ts";
-import type { EvalTaskResult } from "./types.ts";
+import type { CheckResult, EvalTaskResult } from "./types.ts";
 
 /** One graded cell: what was run, how the agent behaved, what it built. */
 export interface CellResult {
@@ -107,6 +108,71 @@ function costRatioOf(r: CellResult): number | null {
 export function isPassWithinBudget(r: CellResult, budget = COST_BUDGET_RATIO): boolean {
   const ratio = costRatioOf(r);
   return isPass(r) && ratio !== null && ratio <= budget;
+}
+
+/**
+ * One required check that at least one cell failed, on one task.
+ *
+ * A pass rate says how many cells fell short and nothing about where. Two
+ * sessions failing the same check for the same reason is a finding about
+ * the task or the models; two failing different checks is not.
+ */
+export interface FailureSummary {
+  taskId: string;
+  checkId: string;
+  /** The check's own statement of what it requires. */
+  name: string;
+  category: CheckResult["category"];
+  /** Cells that failed it. */
+  failed: number;
+  /** Cells of the task that were graded on it: a check a cell never reached is not counted either way. */
+  graded: number;
+  /** `model / skills`, with a count when more than one cell. */
+  failedBy: string[];
+  /** What the check found, from the first cell that failed it, cut to a line. */
+  example: string;
+  /** Cells that failed this check and no other required one: it alone cost them the pass. */
+  onlyFailure: number;
+}
+
+/** Every required check some cell failed, by task, most often failed first. Architecture and advisory checks are left out: they do not decide a pass. */
+export function summarizeFailures(results: CellResult[]): FailureSummary[] {
+  const out: FailureSummary[] = [];
+  for (const [taskId, cells] of groupBy(scoredCells(results), (r) => r.cell.taskId)) {
+    const byCheck = new Map<string, { check: CheckResult; failed: CellResult[]; graded: number; only: number }>();
+    for (const r of cells) {
+      const required = (r.result.checks ?? []).filter(isRequiredCheck);
+      const failedHere = required.filter((c) => !c.passed);
+      for (const check of required) {
+        let entry = byCheck.get(check.id);
+        if (!entry) byCheck.set(check.id, (entry = { check, failed: [], graded: 0, only: 0 }));
+        entry.graded += 1;
+        if (check.passed) continue;
+        if (entry.failed.length === 0) entry.check = check;
+        entry.failed.push(r);
+        if (failedHere.length === 1) entry.only += 1;
+      }
+    }
+    const rows = [...byCheck.entries()]
+      .filter(([, e]) => e.failed.length > 0)
+      .sort(([a, x], [b, y]) => y.failed.length - x.failed.length || a.localeCompare(b));
+    for (const [checkId, e] of rows) {
+      const who = groupBy(e.failed, (r) => `${r.cell.model} / ${r.cell.skills}`);
+      const detail = (e.check.detail ?? "").replace(/\s+/g, " ").trim();
+      out.push({
+        taskId,
+        checkId,
+        name: e.check.name,
+        category: e.check.category,
+        failed: e.failed.length,
+        graded: e.graded,
+        failedBy: [...who.entries()].map(([k, v]) => (v.length > 1 ? `${k} ×${v.length}` : k)).sort(),
+        example: detail.length > 220 ? `${detail.slice(0, 217)}...` : detail,
+        onlyFailure: e.only,
+      });
+    }
+  }
+  return out;
 }
 
 /**
@@ -532,6 +598,9 @@ const minutes = (ms: number | null) =>
   ms === null ? "—" : `${(ms / 60000).toFixed(1)}m`;
 
 /** Markdown report: variant leaderboard plus one section per requested comparison. */
+/** Text that can sit in a table cell. */
+const cell = (text: string): string => text.replace(/\|/g, "\\|").replace(/\s+/g, " ").trim();
+
 export function renderExperimentReport(
   results: CellResult[],
   comparisons: AxisComparison[] = [],
@@ -569,6 +638,23 @@ export function renderExperimentReport(
           `| ${p.taskId} | ${p.context || "—"} | ${pct(p.baselinePassRate)} | ${pct(p.treatmentPassRate)} | ${num(p.baselineScore)} | ${num(p.treatmentScore)} | ${signed(p.scoreDelta)} |`,
         );
       }
+    }
+  }
+  const failures = summarizeFailures(results);
+  if (failures.length > 0) {
+    lines.push(
+      "",
+      "### What failed",
+      "",
+      "Every required check that some cell failed. \"Alone\" counts the cells for which it was the only one: without it they would have passed.",
+      "",
+      "| Task | Check | Failed | Alone | By | For example |",
+      "|---|---|---:|---:|---|---|",
+    );
+    for (const f of failures) {
+      lines.push(
+        `| ${f.taskId} | \`${f.checkId}\`: ${cell(f.name)} | ${f.failed}/${f.graded} | ${f.onlyFailure} | ${f.failedBy.join("; ")} | ${cell(f.example) || "—"} |`,
+      );
     }
   }
   const designs = summarizeDesigns(results);
