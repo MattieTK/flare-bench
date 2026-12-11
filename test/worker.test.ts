@@ -18,7 +18,7 @@ describe("flare-bench Cloudflare Worker integration", () => {
 
     const tasksRes = await exports.default.fetch("https://flare-bench.test/api/tasks");
     const tasks = (await tasksRes.json()) as { tasks: Array<{ id: string }> };
-    expect(tasks.tasks.length).toBe(10);
+    expect(tasks.tasks.length).toBe(11);
 
     const fwRes = await exports.default.fetch("https://flare-bench.test/api/frameworks");
     const fws = (await fwRes.json()) as {
