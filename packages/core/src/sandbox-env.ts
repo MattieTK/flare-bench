@@ -38,8 +38,42 @@ export const CLOUDFLARE_CREDENTIAL_VARS = [
  */
 export const UNREACHABLE_API_BASE_URL = "http://127.0.0.1:9/client/v4";
 
-/** Names that look like credentials for anything (model providers, forges, …). */
-const SECRET_NAME = /(_API_KEY|_TOKEN|_SECRET|_PASSWORD|_CREDENTIALS)$/i;
+/**
+ * Names that look like credentials for anything: model providers, forges,
+ * clouds, databases. Matched on the name alone, so it errs towards removing:
+ * a graded project has no use for a variable that ends in KEY.
+ */
+const SECRET_NAME =
+  /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIALS?|_AUTH|_PAT|_DSN|_COOKIE)$|SECRET|PRIVATE_KEY|ACCESS_KEY|(^|_)DATABASE_URL$/i;
+
+/**
+ * Variables that are not secrets themselves and give the use of one: a socket
+ * to an agent holding the operator's keys, or the path of a file of logins.
+ */
+const SECRET_HANDLES = new Set([
+  "SSH_AUTH_SOCK",
+  "SSH_AGENT_PID",
+  "GPG_AGENT_INFO",
+  "GNUPGHOME",
+  "KUBECONFIG",
+  "NETRC",
+  "DOCKER_CONFIG",
+  "DOCKER_AUTH_CONFIG",
+  "AWS_PROFILE",
+  "AWS_SHARED_CREDENTIALS_FILE",
+  "AWS_CONFIG_FILE",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "CLOUDSDK_CONFIG",
+  "AZURE_CONFIG_DIR",
+  "NPM_CONFIG_USERCONFIG",
+  "GIT_ASKPASS",
+  "SSH_ASKPASS",
+]);
+
+/** Whether `stripSecrets` removes a variable of this name. */
+export function looksLikeSecret(name: string): boolean {
+  return SECRET_NAME.test(name) || SECRET_HANDLES.has(name.toUpperCase());
+}
 
 export interface SandboxEnvOptions {
   /** Environment to start from (the operator's). */
@@ -67,7 +101,7 @@ export function sandboxedEnv(options: SandboxEnvOptions): Record<string, string>
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(options.base)) {
     if (value === undefined || blocked.has(key)) continue;
-    if (options.stripSecrets && SECRET_NAME.test(key)) continue;
+    if (options.stripSecrets && looksLikeSecret(key)) continue;
     env[key] = value;
   }
   Object.assign(env, {

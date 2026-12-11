@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   CLOUDFLARE_CREDENTIAL_VARS,
+  looksLikeSecret,
   sandboxedEnv,
   UNREACHABLE_API_BASE_URL,
 } from "@flare-bench/core";
@@ -52,6 +53,61 @@ describe("sandboxedEnv", () => {
     expect(env.GITHUB_TOKEN).toBeUndefined();
     expect(env.PATH).toBe("/usr/bin");
     expect(env.FLARE_BENCH_CLI_LOG).toBe("/tmp/cli.jsonl");
+  });
+
+  it("strips credentials whatever they are called, and the handles that give the use of one", () => {
+    const secrets = [
+      "AWS_SECRET_ACCESS_KEY",
+      "AWS_ACCESS_KEY_ID",
+      "AWS_SESSION_TOKEN",
+      "AZURE_CLIENT_SECRET",
+      "GOOGLE_APPLICATION_CREDENTIALS",
+      "OPENAI_API_KEY",
+      "GH_TOKEN",
+      "NPM_TOKEN",
+      "PGPASSWORD",
+      "LDAP_PASSWD",
+      "SENTRY_DSN",
+      "DATABASE_URL",
+      "SHADOW_DATABASE_URL",
+      "DEPLOY_PRIVATE_KEY_PATH",
+      "client_secret",
+      "SSH_AUTH_SOCK",
+      "SSH_AGENT_PID",
+      "KUBECONFIG",
+      "NETRC",
+      "DOCKER_AUTH_CONFIG",
+      "AWS_PROFILE",
+      "NPM_CONFIG_USERCONFIG",
+    ];
+    const kept = [
+      "PATH",
+      "HOME",
+      "SHELL",
+      "LANG",
+      "TMPDIR",
+      "NODE_OPTIONS",
+      "NPM_CONFIG_REGISTRY",
+      "npm_config_cache",
+      "PNPM_HOME",
+      "TERM",
+      "XDG_CACHE_HOME",
+      "FLARE_BENCH_CLI_LOG",
+      "FLARE_BENCH_DEV_REGISTRY",
+      "CLOUDFLARE_DEV_REGISTRY_PATH",
+      "DATABASE_URL_TEMPLATE_DOCS",
+    ];
+    for (const name of secrets) expect(looksLikeSecret(name), name).toBe(true);
+    for (const name of kept) expect(looksLikeSecret(name), name).toBe(false);
+
+    const base = Object.fromEntries([...secrets, ...kept].map((name) => [name, "x"]));
+    const env = sandboxedEnv({ base, configDir: "/tmp/empty", stripSecrets: true });
+    for (const name of secrets) expect(env[name], name).toBeUndefined();
+    for (const name of kept) expect(env[name], name).toBe("x");
+    // Without the option they are the agent's own to use.
+    const agent = sandboxedEnv({ base, configDir: "/tmp/empty" });
+    expect(agent.AWS_SECRET_ACCESS_KEY).toBe("x");
+    expect(agent.SSH_AUTH_SOCK).toBe("x");
   });
 
   it("lets the caller's extras win, so a session can supply its own token", () => {

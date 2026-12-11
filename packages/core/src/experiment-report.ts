@@ -1,4 +1,5 @@
 import {
+  resolveModel,
   totalTokens,
   variantKey,
   type AgentTelemetry,
@@ -545,6 +546,33 @@ function meanDelta(
     return b !== null && t !== null ? [t - b] : [];
   });
   return meanOrNull(deltas);
+}
+
+/**
+ * The value of an axis as the results have it, for one as a comparison was
+ * asked for. A cell records its model under the full id, and a plan may be
+ * written with an alias, so `model:sonnet:opus` has to mean the cells the plan
+ * made. A name no cell has is an error and not a comparison of nothing: the
+ * report of one reads "0 pairs", which looks like a finding.
+ */
+export function resolveAxisValue(
+  results: CellResult[],
+  axis: ComparisonAxis,
+  given: string,
+): string {
+  const present = [...new Set(results.map((r) => r.cell[axis] as string))].sort();
+  if (present.includes(given)) return given;
+  if (axis === "model") {
+    const id = resolveModel(given).id;
+    if (present.includes(id)) return id;
+  }
+  const close = present.filter((v) => v.toLowerCase().includes(given.toLowerCase()));
+  if (close.length === 1) return close[0];
+  throw new Error(
+    close.length > 1
+      ? `--compare: "${given}" could be any of ${close.join(", ")}; name one in full`
+      : `--compare: no cell in these results has the ${axis} "${given}". ${present.length ? `They have: ${present.join(", ")}` : "There are no cells"}`,
+  );
 }
 
 /**
