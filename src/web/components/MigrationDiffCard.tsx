@@ -93,28 +93,28 @@ export function MigrationDiffCard({
       <div className="card-header" style={{ flexWrap: "wrap" }}>
         <div>
           <h3 className="card-title">
-            Release &amp; Sweep Diff
+            Run diff
             <SectionHashAnchor
               hash="diff"
-              title="Copy direct link to Release & Sweep Diff"
+              title="Copy link to run diff"
               onSetHash={onSetHash}
             />
           </h3>
           <div className="card-sub">
-            Separates <code className="mono">cf</code> CLI autoconfig fixes &amp; regressions from upstream generator drift
+            Separates <code className="mono">cf</code> changes from upstream generator updates
           </div>
         </div>
 
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          <span className="card-sub mono">Compare vs</span>
+          <span className="card-sub mono">vs</span>
           <select
             aria-label="Baseline comparison run"
             value={baseRunId ?? ""}
             onChange={(e) => onChangeBaseRun(e.target.value || undefined)}
-            style={{ width: 290 }}
+            style={{ width: 280 }}
           >
             <option value="">
-              Auto (previous distinct cf release or prior full sweep)
+              Auto (previous cf release or sweep)
             </option>
             {comparableRuns.map((r) => (
               <option key={r.id} value={r.id}>
@@ -122,23 +122,23 @@ export function MigrationDiffCard({
               </option>
             ))}
           </select>
-          <ShareLinkButton url={shareUrl} label="Share Diff" />
+          <ShareLinkButton url={shareUrl} label="Copy link" />
         </div>
       </div>
 
       {loading && !diff ? (
-        <div className="empty-box">Computing release diff…</div>
+        <div className="empty-box">Computing diff…</div>
       ) : !diff ? (
         <div className="empty-box">
-          At least two completed full-matrix sweeps are needed to auto-diff releases (or pick a baseline above).
+          Need at least two completed sweeps to diff.
         </div>
       ) : (
         <>
           <div className="grid-4" style={{ marginBottom: 14 }}>
-            <div style={{ background: "var(--bg-surface)", padding: 12, borderRadius: 8 }}>
-              <div className="kpi-label">Version Transition</div>
-              <div className="mono" style={{ fontSize: 14, fontWeight: 700, marginTop: 4 }}>
-                cf {diff.baseRun.cfVersion} → cf {diff.headRun.cfVersion}
+            <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border)", padding: 12, borderRadius: 6 }}>
+              <div className="kpi-label">cf version</div>
+              <div className="mono" style={{ fontSize: 14, fontWeight: 600, marginTop: 4 }}>
+                {diff.baseRun.cfVersion} → {diff.headRun.cfVersion}
               </div>
               <div style={{ marginTop: 6 }}>
                 <span className={`pill ${diff.cfVersionChanged ? "info" : "orange"}`}>
@@ -146,14 +146,14 @@ export function MigrationDiffCard({
                     ? "New cf release"
                     : diff.generatorChangedCount > 0
                       ? "Same cf · generator drift"
-                      : "Same cf version"}
+                      : "Same cf"}
                 </span>
               </div>
             </div>
 
-            <div style={{ background: "var(--bg-surface)", padding: 12, borderRadius: 8 }}>
-              <div className="kpi-label">Weighted Score Δ</div>
-              <div className="mono" style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
+            <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border)", padding: 12, borderRadius: 6 }}>
+              <div className="kpi-label">Weighted score</div>
+              <div className="mono" style={{ fontSize: 20, fontWeight: 600, marginTop: 4 }}>
                 {diff.headRun.score.toFixed(1)}{" "}
                 <span
                   style={{
@@ -167,17 +167,17 @@ export function MigrationDiffCard({
                   }}
                 >
                   ({diff.scoreDelta >= 0 ? "+" : ""}
-                  {diff.scoreDelta.toFixed(1)} pts)
+                  {diff.scoreDelta.toFixed(1)})
                 </span>
               </div>
               <div className="card-sub mono" style={{ marginTop: 4 }}>
-                base {diff.baseRun.score.toFixed(1)}/100
+                base {diff.baseRun.score.toFixed(1)}
               </div>
             </div>
 
-            <div style={{ background: "var(--bg-surface)", padding: 12, borderRadius: 8 }}>
-              <div className="kpi-label">Functional Generators Δ</div>
-              <div className="mono" style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
+            <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border)", padding: 12, borderRadius: 6 }}>
+              <div className="kpi-label">Passing</div>
+              <div className="mono" style={{ fontSize: 20, fontWeight: 600, marginTop: 4 }}>
                 {diff.headRun.passed}/{diff.headRun.totalFrameworks}{" "}
                 <span
                   style={{
@@ -199,8 +199,8 @@ export function MigrationDiffCard({
               </div>
             </div>
 
-            <div style={{ background: "var(--bg-surface)", padding: 12, borderRadius: 8 }}>
-              <div className="kpi-label">Transitions</div>
+            <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border)", padding: 12, borderRadius: 6 }}>
+              <div className="kpi-label">Changes</div>
               <div
                 className="mono"
                 style={{
@@ -224,8 +224,7 @@ export function MigrationDiffCard({
 
           {notableDeltas.length === 0 ? (
             <div className="card-sub mono">
-              No status transitions, stage-depth shifts, or upstream generator version changes between{" "}
-              <code className="inline-code">{diff.baseRun.id}</code> and{" "}
+              No changes between <code className="inline-code">{diff.baseRun.id}</code> and{" "}
               <code className="inline-code">{diff.headRun.id}</code>.
             </div>
           ) : (

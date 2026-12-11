@@ -33,29 +33,29 @@ interface MigrationFrameworkDetailProps {
 }
 
 const FAILURE_CLASS_DESCRIPTIONS: Record<FailureClassification, string> = {
-  none: "All executed stages and transfer audit checks passed cleanly.",
+  none: "All stages and config audit checks passed.",
   generator_error:
-    "Upstream framework CLI scaffold or dependency installation failed before cf CLI ran.",
+    "Upstream CLI scaffold or npm install failed before cf ran.",
   framework_unsupported:
-    "cf CLI reported that this framework is not yet supported by autoconfig in the tested version.",
+    "This framework is not supported by cf autoconfig in the tested version.",
   detection_failed:
-    "cf init . could not detect the project framework or entry configuration automatically.",
+    "cf init could not detect the project framework or entrypoint.",
   install_failed:
-    "Installing Cloudflare adapter or Vite plugin dependencies via npm/pnpm failed.",
+    "Installing Cloudflare adapter or Vite plugin packages failed.",
   config_incomplete:
-    "Migration ran, but required transfer checks (cloudflare.config.ts, module type, scripts, or adapter) failed or left unresolved TODOs.",
+    "Migration ran, but required config, module type, scripts, or adapter checks failed.",
   build_failed:
-    "cf build failed before emitting a valid Build Output Specification v1 directory.",
+    "cf build failed before emitting Build Output v1.",
   build_output_invalid:
-    "cf build exited cleanly or partially, but .cloudflare/output/v1/config.json is missing or invalid.",
+    "cf build finished, but .cloudflare/output/v1/config.json is missing or invalid.",
   dry_run_failed:
-    "cf deploy --prebuilt --dry-run failed offline manifest/binding validation.",
+    "cf deploy --prebuilt --dry-run failed offline validation.",
   startup_check_failed:
-    "cf workers check --prebuilt reported a Worker startup error or exceeded isolate startup limits.",
+    "cf workers check --prebuilt hit a boot error or startup CPU limit.",
   runtime_smoke_failed:
-    "cf dev failed to boot or returned non-200 / missing content markers during HTTP smoke checks.",
+    "cf dev failed to start or returned unexpected HTTP responses.",
   timeout:
-    "The container or stage command exceeded the timeout budget or crashed prior to completion.",
+    "Stage exceeded the timeout budget or crashed.",
 };
 
 function stageCommandLabel(
@@ -405,7 +405,7 @@ export function MigrationFrameworkDetail({
             }}
           >
             <a className="btn btn-sm" {...backLinkProps}>
-              ← Back to Matrix
+              ← Matrix
             </a>
             <span className="chip">{spec.category}</span>
             <span className="chip">{spec.migrationMode}</span>
@@ -424,15 +424,15 @@ export function MigrationFrameworkDetail({
           </div>
 
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-            <ShareLinkButton label="Copy Share Link" />
+            <ShareLinkButton label="Copy link" />
             {prevLinkProps && (
               <a className="btn btn-sm" {...prevLinkProps}>
-                ← Prev Framework
+                ← Prev
               </a>
             )}
             {nextLinkProps && (
               <a className="btn btn-sm" {...nextLinkProps}>
-                Next Framework →
+                Next →
               </a>
             )}
           </div>
@@ -503,14 +503,14 @@ export function MigrationFrameworkDetail({
               }}
             >
               <strong>
-                Diagnosis: Failed at stage{" "}
+                Failed at{" "}
                 <code className="mono">{result.failedStage ?? "audit"}</code> ·{" "}
                 <code className="mono">{result.failureClass}</code>
               </strong>
               {result.attempts && result.attempts > 1 && (
                 <span className="card-sub mono">
-                  Retried across {result.attempts} isolated Container DO runs
-                  (attempt 1: {result.firstAttemptStatus ?? result.status})
+                  Retried {result.attempts}x in fresh containers (attempt 1:{" "}
+                  {result.firstAttemptStatus ?? result.status})
                 </span>
               )}
             </div>
@@ -530,17 +530,11 @@ export function MigrationFrameworkDetail({
 
         {result && (
           <div className="grid-4">
-            <div
-              style={{
-                background: "var(--bg-surface)",
-                padding: 11,
-                borderRadius: 8,
-              }}
-            >
-              <div className="kpi-label">Generator / Framework Ver</div>
+            <div className="stat-tile">
+              <div className="kpi-label">Versions</div>
               <div
                 className="mono"
-                style={{ fontSize: 13, fontWeight: 700, marginTop: 4 }}
+                style={{ fontSize: 13, fontWeight: 600, marginTop: 4 }}
               >
                 {result.frameworkVersion ?? "—"}
               </div>
@@ -548,17 +542,11 @@ export function MigrationFrameworkDetail({
                 CLI: {result.generatorVersion ?? "—"}
               </div>
             </div>
-            <div
-              style={{
-                background: "var(--bg-surface)",
-                padding: 11,
-                borderRadius: 8,
-              }}
-            >
-              <div className="kpi-label">Bundle &amp; Assets</div>
+            <div className="stat-tile">
+              <div className="kpi-label">Bundle</div>
               <div
                 className="mono"
-                style={{ fontSize: 15, fontWeight: 700, marginTop: 4 }}
+                style={{ fontSize: 15, fontWeight: 600, marginTop: 4 }}
               >
                 {result.bundleGzipBytes > 0
                   ? `${(result.bundleGzipBytes / 1024).toFixed(1)} KB gzip`
@@ -569,17 +557,11 @@ export function MigrationFrameworkDetail({
                 {(result.assetBytes / 1024).toFixed(1)} KB
               </div>
             </div>
-            <div
-              style={{
-                background: "var(--bg-surface)",
-                padding: 11,
-                borderRadius: 8,
-              }}
-            >
-              <div className="kpi-label">Startup / Smoke TTFB</div>
+            <div className="stat-tile">
+              <div className="kpi-label">Startup / TTFB</div>
               <div
                 className="mono"
-                style={{ fontSize: 15, fontWeight: 700, marginTop: 4 }}
+                style={{ fontSize: 15, fontWeight: 600, marginTop: 4 }}
               >
                 {result.startupMs > 0 ? `${result.startupMs}ms` : "—"} /{" "}
                 {result.smokeTtfbMs > 0 ? `${result.smokeTtfbMs}ms` : "—"}
@@ -588,17 +570,11 @@ export function MigrationFrameworkDetail({
                 Total duration {(result.durationMs / 1000).toFixed(1)}s
               </div>
             </div>
-            <div
-              style={{
-                background: "var(--bg-surface)",
-                padding: 11,
-                borderRadius: 8,
-              }}
-            >
-              <div className="kpi-label">Git Diff Footprint</div>
+            <div className="stat-tile">
+              <div className="kpi-label">Files changed</div>
               <div
                 className="mono"
-                style={{ fontSize: 15, fontWeight: 700, marginTop: 4 }}
+                style={{ fontSize: 15, fontWeight: 600, marginTop: 4 }}
               >
                 {result.gitDiffSummary.totalFilesChanged} files changed
               </div>
@@ -617,18 +593,18 @@ export function MigrationFrameworkDetail({
           <div className="card-header">
             <div>
               <h3 className="card-title">
-                npm Popularity &amp; Dependency Attribution
+                npm popularity
                 <SectionHashAnchor
                   hash="popularity"
-                  title="Copy direct link to npm popularity breakdown"
+                  title="Copy link to npm popularity"
                   onSetHash={onSetHash}
                 />
               </h3>
               <div className="card-sub">
                 {spec.popularity.method === "weighted-dependencies"
-                  ? "Composite stack scored by generator CLI downloads + proportional weighted dependency share"
+                  ? "Generator downloads + weighted dependency share"
                   : spec.popularity.method === "direct-npm"
-                    ? "Scored purely from 30-day npm downloads (60% core runtime + 40% greenfield generator CLI)"
+                    ? "30-day npm downloads (60% core + 40% generator CLI)"
                     : spec.popularity.note}
               </div>
             </div>
@@ -651,27 +627,27 @@ export function MigrationFrameworkDetail({
           ) : (
             <>
               <div className="grid-4" style={{ marginBottom: spec.popularity.dependencyBreakdown ? 14 : 0 }}>
-                <div style={{ background: "var(--bg-surface)", padding: 11, borderRadius: 8 }}>
+                <div className="stat-tile">
                   <div className="kpi-label">Popularity Score</div>
-                  <div className="mono" style={{ fontSize: 16, fontWeight: 700, marginTop: 4 }}>
+                  <div className="mono" style={{ fontSize: 16, fontWeight: 600, marginTop: 4 }}>
                     {spec.popularity.popularityScore?.toFixed(1) ?? "—"} / 100
                   </div>
                   <div className="card-sub mono">
                     Tier {spec.popularity.tier ?? "—"} · Rank #{spec.popularity.npmRank ?? "—"}
                   </div>
                 </div>
-                <div style={{ background: "var(--bg-surface)", padding: 11, borderRadius: 8 }}>
+                <div className="stat-tile">
                   <div className="kpi-label">Score Breakdown</div>
-                  <div className="mono" style={{ fontSize: 14, fontWeight: 700, marginTop: 4 }}>
+                  <div className="mono" style={{ fontSize: 14, fontWeight: 600, marginTop: 4 }}>
                     {spec.popularity.coreScore?.toFixed(1) ?? "—"}/60 + {spec.popularity.generatorScore?.toFixed(1) ?? "—"}/40
                   </div>
                   <div className="card-sub mono">
                     60% core + 40% greenfield CLI
                   </div>
                 </div>
-                <div style={{ background: "var(--bg-surface)", padding: 11, borderRadius: 8 }}>
+                <div className="stat-tile">
                   <div className="kpi-label">Generator CLI (40%)</div>
-                  <div className="mono" style={{ fontSize: 14, fontWeight: 700, marginTop: 4 }}>
+                  <div className="mono" style={{ fontSize: 14, fontWeight: 600, marginTop: 4 }}>
                     {spec.popularity.effectiveGeneratorDownloads30d?.toLocaleString() ?? "—"} /mo
                   </div>
                   <div className="card-sub mono">
@@ -682,13 +658,13 @@ export function MigrationFrameworkDetail({
                       : ""}
                   </div>
                 </div>
-                <div style={{ background: "var(--bg-surface)", padding: 11, borderRadius: 8 }}>
+                <div className="stat-tile">
                   <div className="kpi-label">
                     {spec.popularity.method === "weighted-dependencies"
                       ? "Attributed Core (60%)"
                       : "Core Runtime (60%)"}
                   </div>
-                  <div className="mono" style={{ fontSize: 14, fontWeight: 700, marginTop: 4 }}>
+                  <div className="mono" style={{ fontSize: 14, fontWeight: 600, marginTop: 4 }}>
                     {spec.popularity.coreDownloads30d?.toLocaleString() ?? "—"} /mo
                   </div>
                   <div className="card-sub mono" title={spec.popularity.corePackage ?? undefined}>
@@ -715,10 +691,10 @@ export function MigrationFrameworkDetail({
                     <table>
                       <thead>
                         <tr>
-                          <th>Stack Dependency</th>
+                          <th>Dependency</th>
                           <th>Weight</th>
-                          <th>Raw 30d npm Downloads</th>
-                          <th>Weighted Attributed 30d DLs</th>
+                          <th>30d downloads</th>
+                          <th>Attributed</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -734,7 +710,7 @@ export function MigrationFrameworkDetail({
                         ))}
                         <tr>
                           <td colSpan={3} className="mono">
-                            <strong>Total Attributed Core Footprint</strong>
+                            <strong>Total attributed</strong>
                           </td>
                           <td className="mono">
                             <strong>{spec.popularity.coreDownloads30d?.toLocaleString()} /mo</strong>
@@ -758,14 +734,14 @@ export function MigrationFrameworkDetail({
               className={`subtab-btn ${tab === "terminal" ? "active" : ""}`}
               onClick={() => selectTab("terminal")}
             >
-              Stage Terminal Output
+              Terminal
             </button>
             <button
               type="button"
               className={`subtab-btn ${tab === "container" ? "active" : ""}`}
               onClick={() => selectTab("container")}
             >
-              Container DO Logs (
+              Container logs (
               {logsResp?.attempts.reduce((s, a) => s + a.logs.length, 0) ??
                 "…"}
               )
@@ -775,22 +751,22 @@ export function MigrationFrameworkDetail({
               className={`subtab-btn ${tab === "stages" ? "active" : ""}`}
               onClick={() => selectTab("stages")}
             >
-              7-Stage Breakdown ({result.stages.length})
+              Stages ({result.stages.length})
             </button>
             <button
               type="button"
               className={`subtab-btn ${tab === "audit" ? "active" : ""}`}
               onClick={() => selectTab("audit")}
             >
-              Transfer Audit &amp; Git Diff ({result.transferAudit.requiredPassed}
-              /{result.transferAudit.requiredTotal})
+              Audit &amp; diff ({result.transferAudit.requiredPassed}/
+              {result.transferAudit.requiredTotal})
             </button>
             <button
               type="button"
               className={`subtab-btn ${tab === "artifacts" ? "active" : ""}`}
               onClick={() => selectTab("artifacts")}
             >
-              R2 JSON Artifacts
+              Artifacts
             </button>
           </div>
 
@@ -809,16 +785,16 @@ export function MigrationFrameworkDetail({
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                   <button
                     type="button"
-                    className={`btn btn-sm ${stageFilter === "all" ? "btn-primary" : ""}`}
+                    className={`filter-btn ${stageFilter === "all" ? "active" : ""}`}
                     onClick={() => selectStageFilter("all")}
                   >
-                    All Stages
+                    All
                   </button>
                   {result.stages.map((st) => (
                     <button
                       key={st.stage}
                       type="button"
-                      className={`btn btn-sm ${stageFilter === st.stage ? "btn-primary" : ""}`}
+                      className={`filter-btn ${stageFilter === st.stage ? "active" : ""}`}
                       onClick={() => selectStageFilter(st.stage)}
                     >
                       {st.stage} ({st.status})
@@ -832,14 +808,14 @@ export function MigrationFrameworkDetail({
                     className="btn btn-sm"
                     onClick={() => setRawAnsi((v) => !v)}
                   >
-                    {rawAnsi ? "Show Cleaned Output" : "Show Raw ANSI"}
+                    {rawAnsi ? "Clean output" : "Raw ANSI"}
                   </button>
                   <button
                     type="button"
                     className="btn btn-sm"
                     onClick={copyTerminal}
                   >
-                    {copied ? "Copied!" : "Copy Terminal Output"}
+                    {copied ? "Copied" : "Copy"}
                   </button>
                 </div>
               </div>
@@ -868,7 +844,7 @@ export function MigrationFrameworkDetail({
                     <button
                       key={att.attempt}
                       type="button"
-                      className={`btn btn-sm ${selectedAttempt === att.attempt ? "btn-primary" : ""}`}
+                      className={`filter-btn ${selectedAttempt === att.attempt ? "active" : ""}`}
                       onClick={() => selectAttemptTab(att.attempt)}
                     >
                       Attempt #{att.attempt} ({att.logs.length} events)
@@ -1007,7 +983,7 @@ export function MigrationFrameworkDetail({
             <div className="grid-2">
               <div>
                 <h4 style={{ margin: "0 0 10px" }}>
-                  Transfer Completeness Audit (
+                  Config audit (
                   {result.transferAudit.requiredPassed}/
                   {result.transferAudit.requiredTotal} required ·{" "}
                   {result.transferAudit.recommendedPassed}/
@@ -1052,8 +1028,7 @@ export function MigrationFrameworkDetail({
 
               <div>
                 <h4 style={{ margin: "0 0 10px" }}>
-                  Git Diff Footprint ({result.gitDiffSummary.totalFilesChanged}{" "}
-                  files)
+                  Files changed ({result.gitDiffSummary.totalFilesChanged})
                 </h4>
                 <pre className="terminal" style={{ maxHeight: 260 }}>
                   {[
@@ -1100,12 +1075,12 @@ export function MigrationFrameworkDetail({
                 {result.artifactKey && (
                   <button
                     type="button"
-                    className={`btn btn-sm ${artifactKey === result.artifactKey ? "btn-primary" : ""}`}
+                    className={`filter-btn ${artifactKey === result.artifactKey ? "active" : ""}`}
                     onClick={() =>
                       selectArtifact(result.artifactKey!, "canonical")
                     }
                   >
-                    Canonical R2 Result ({result.artifactKey})
+                    Canonical result ({result.artifactKey})
                   </button>
                 )}
                 {(logsResp?.attempts ?? [])
@@ -1114,12 +1089,12 @@ export function MigrationFrameworkDetail({
                     <button
                       key={a.attempt}
                       type="button"
-                      className={`btn btn-sm ${artifactKey === a.artifactKey ? "btn-primary" : ""}`}
+                      className={`filter-btn ${artifactKey === a.artifactKey ? "active" : ""}`}
                       onClick={() =>
                         selectArtifact(a.artifactKey!, a.attempt)
                       }
                     >
-                      Attempt #{a.attempt} Raw Snapshot
+                      Attempt #{a.attempt} snapshot
                     </button>
                   ))}
               </div>
@@ -1131,8 +1106,7 @@ export function MigrationFrameworkDetail({
                 </pre>
               ) : (
                 <div className="empty-box">
-                  Click one of the R2 artifact buttons above to fetch the stored
-                  JSON snapshot.
+                  Select an artifact above to load the JSON snapshot.
                 </div>
               )}
             </>

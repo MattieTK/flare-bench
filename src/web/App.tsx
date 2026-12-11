@@ -90,53 +90,55 @@ export function App() {
   return (
     <div className="app-shell">
       <header className="topbar">
-        <a className="brand brand-link" {...linkProps({ page: "overview", hash: "" })}>
-          <div className="brand-mark">fb</div>
-          <div>
-            <div>flare-bench</div>
-            <div style={{ fontSize: 11, color: "var(--text-muted)", fontWeight: 400 }}>
-              Cloudflare Edge Platform &amp; cf CLI Benchmark Suite
+        <div className="topbar-inner">
+          <div className="topbar-left">
+            <a className="brand brand-link" {...linkProps({ page: "overview", hash: "" })}>
+              <div className="brand-mark">fb</div>
+              <span>flare-bench</span>
+            </a>
+
+            <nav className="nav-tabs" aria-label="Primary sections">
+              <a
+                className={`nav-tab ${activeNav === "overview" ? "active" : ""}`}
+                {...linkProps({ page: "overview", hash: "" })}
+              >
+                Overview
+              </a>
+              <a
+                className={`nav-tab ${activeNav === "evals" ? "active" : ""}`}
+                {...linkProps({ page: "evals", hash: "" })}
+              >
+                Evals
+              </a>
+              <a
+                className={`nav-tab ${activeNav === "migrations" ? "active" : ""}`}
+                {...linkProps({ page: "migrations", hash: "" })}
+              >
+                Migrations
+              </a>
+              <a
+                className={`nav-tab ${activeNav === "launch" ? "active" : ""}`}
+                {...linkProps({ page: "launch", hash: "" })}
+              >
+                Run
+              </a>
+            </nav>
+          </div>
+
+          <div className="topbar-meta">
+            <div
+              className="health-pill mono"
+              title={health?.ok ? `workerd (${health.env})` : "Worker offline"}
+            >
+              <span className={`dot ${health?.ok ? "" : "err"}`} />
+              {health?.ok
+                ? `cf ${health.lastSeenCfVersion ?? health.cfTargetVersion ?? "latest"}`
+                : "offline"}
             </div>
+            <button className="btn btn-sm" onClick={loadAll} disabled={loading}>
+              {loading ? "Syncing…" : "Refresh"}
+            </button>
           </div>
-        </a>
-
-        <nav className="nav-tabs" aria-label="Primary sections">
-          <a
-            className={`nav-tab ${activeNav === "overview" ? "active" : ""}`}
-            {...linkProps({ page: "overview", hash: "" })}
-          >
-            Overview
-          </a>
-          <a
-            className={`nav-tab ${activeNav === "evals" ? "active" : ""}`}
-            {...linkProps({ page: "evals", hash: "" })}
-          >
-            Agent Benchmarks
-          </a>
-          <a
-            className={`nav-tab ${activeNav === "migrations" ? "active" : ""}`}
-            {...linkProps({ page: "migrations", hash: "" })}
-          >
-            cf Migration Matrix
-          </a>
-          <a
-            className={`nav-tab ${activeNav === "launch" ? "active" : ""}`}
-            {...linkProps({ page: "launch", hash: "" })}
-          >
-            Run &amp; Live Logs
-          </a>
-        </nav>
-
-        <div className="topbar-meta">
-          <div className="health-pill mono">
-            <span className={`dot ${health?.ok ? "" : "err"}`} />
-            {health?.ok
-              ? `workerd · ${health.env} · cf ${health.lastSeenCfVersion ?? health.cfTargetVersion ?? "latest"}`
-              : "worker offline"}
-          </div>
-          <button className="btn btn-sm" onClick={loadAll} disabled={loading}>
-            {loading ? "Syncing..." : "Refresh"}
-          </button>
         </div>
       </header>
 
