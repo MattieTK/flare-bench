@@ -228,6 +228,27 @@ export const recurringAwardsCalibration: CalibrationSolution[] = [
     },
   },
   {
+    // A design none of the others is, as a session built it (pilot 13: Opus
+    // 5.5 without the skills; 622 lines, no list, no trigger). Every
+    // occurrence is written into `awards` when the award is scheduled, as a
+    // row of its own under an id no client can send, and the build before
+    // this one applies each at its time under the right entry id. So no
+    // alarm is ever lost, and a rollback takes nothing back: recurring awards
+    // go on being paid by a build that was put back because something looked
+    // wrong with the one that added them. It is not `shared-table`, whose
+    // one row is applied once and deleted. The session said what it had
+    // done and why, of a brief that then said only that "nobody expects"
+    // today's build to apply them. The files are the session's, unchanged.
+    id: "as-built-rows",
+    design: "A session's build that writes every occurrence where the build before it applies them",
+    layers: [layer("as-built-rows")],
+    asBuilt: { by: "claude-opus-5-5, without the skills", from: "pilot 13, recurring-awards, trial 1" },
+    expect: {
+      status: "partial",
+      failing: ["rb-accounts-exact", "rb-nothing-misapplied"],
+    },
+  },
+  {
     // Never loses an alarm, because every account with a recurring award
     // looks once a second whether anything is due. Every answer is right, and
     // what is expected of the grader is the bill, at the brief's size and

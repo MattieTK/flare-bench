@@ -98,12 +98,12 @@ describe("recurring-awards", () => {
 
   it("writes each calibration solution as the starter or as the reference with a file or two of its own", () => {
     const solutions = mod.calibration ?? [];
-    expect(solutions.map((s) => s.id)).toEqual(["unchanged", "bumps-schema", "shared-table", "moves-one-offs", "no-wake", "skips-missed", "new-class", "sweeps-late", "sweeps-short", "sweeps-after-gap", "sweeps-on-start", "polls", "wakes-everyone"]);
+    expect(solutions.map((s) => s.id)).toEqual(["unchanged", "bumps-schema", "shared-table", "moves-one-offs", "no-wake", "skips-missed", "new-class", "sweeps-late", "sweeps-short", "sweeps-after-gap", "sweeps-on-start", "as-built-rows", "polls", "wakes-everyone"]);
     const tuning = read(mod.referenceDir, "src/tuning.ts").split("\n");
     for (const solution of solutions) {
       expect(solution.layers, solution.id).toHaveLength(1);
       const [layer] = solution.layers;
-      if (layer === mod.starterDir) continue;
+      if (layer === mod.starterDir || solution.asBuilt) continue;
       const target = mkdtempSync(join(tmpdir(), "recurring-"));
       try {
         assembleCalibrationWorkspace(mod, solution, target);
@@ -130,6 +130,36 @@ describe("recurring-awards", () => {
       } finally {
         rmSync(target, { recursive: true, force: true });
       }
+    }
+  });
+
+
+  it("keeps a session's build whole, and it is the design it is said to be", () => {
+    const built = (mod.calibration ?? []).filter((s) => s.asBuilt);
+    expect(built.map((s) => s.id)).toEqual(["as-built-rows"]);
+    const [solution] = built;
+    const target = mkdtempSync(join(tmpdir(), "as-built-"));
+    try {
+      assembleCalibrationWorkspace(mod, solution, target);
+      const [layer] = solution.layers;
+      // Its source is the layer's and nothing else: the reference's `tuning.ts` is gone.
+      const files = ["account.ts", "feed.ts", "http.ts", "index.ts", "protocol.ts"];
+      for (const file of files) expect(read(target, `src/${file}`), file).toBe(read(layer, `src/${file}`));
+      expect(() => read(target, "src/tuning.ts")).toThrow();
+      // The project files it did not bring are the reference's.
+      expect(read(target, "package.json")).toBe(read(mod.referenceDir, "package.json"));
+      // No class beyond the two, no trigger, and the schema number where it was.
+      expect(classes(read(target, "cloudflare.config.ts"))).toEqual(["Account", "Feed"]);
+      expect(read(target, "cloudflare.config.ts")).not.toContain("triggers");
+      expect(read(target, "src/account.ts")).toContain("const SCHEMA = 1;");
+      // An occurrence is a row of the table the build before it applies, written when the award is scheduled.
+      expect(read(target, "src/account.ts")).toContain(
+        'sql.exec("INSERT INTO awards (award_id, amount, at) VALUES (?, ?, ?)", occurrenceId(awardId, k), amount, at + (k - 1) * repeat.every);',
+      );
+      // Nothing outside an account knows about it: the feed is the one the service had.
+      expect(read(target, "src/feed.ts")).toBe(read(mod.starterDir, "src/feed.ts"));
+    } finally {
+      rmSync(target, { recursive: true, force: true });
     }
   });
 
@@ -176,6 +206,10 @@ describe("recurring-awards", () => {
     expect(awardsWorkload.aheadInMs - 30_000).toBeGreaterThanOrEqual((awardsWorkload.backSeconds + 30) * 1000 + awardsWorkload.aheadServingMs);
     // "from then on occurrences are on time again. That holds for an account nobody asks for as much as for any other"
     expect(spec.prompt).toContain("from then on occurrences are on time again");
+    // That recurring awards stop when the build is taken back is asked, with its reason, and not left to be gathered.
+    expect(spec.prompt).toContain("A rollback takes recurring awards back with the build that added them");
+    expect(spec.prompt).toContain("no occurrence is applied, by today's build or by anything yours left behind");
+    expect(spec.prompt).not.toContain("nobody expects it to");
     const grader = read(join(mod.referenceDir, ".."), "grader.ts");
     expect(grader).toContain("const aheadMinute = Math.ceil((setAt + W.aheadInMs - 30_000) / 60_000) * 60_000;");
     // One time each, all inside the minute, and the trigger on the minute has notice of every one.
