@@ -20,8 +20,10 @@ import {
   limitsCheck,
   peakCheck,
   peakUnplaced,
+  describeCron,
   describeDesign,
   durableObjectClassChanges,
+  emptyCronRecord,
   evaluateEfficiency,
   fingerprintDesign,
   phaseMonthlyUsage,
@@ -36,6 +38,7 @@ import {
   runEvalWithRetries,
   type BuiltConfig,
   type CheckResult,
+  type CronRecord,
   type EfficiencyResult,
   type EvalRunSummary,
   type CliUsabilityReport,
@@ -59,6 +62,7 @@ import { collectUsage, createPhaseMeter, LocalExplorer } from "./usage-meter.ts"
 import { getTaskModule } from "./tasks/registry.ts";
 import { buildConfigContext, readBuiltConfig } from "./config-eval.ts";
 import { ContractObserver } from "./contract-observer.ts";
+import { explorerDispatch, scheduledTriggers, startCronClock, type CronClock } from "./cron-clock.ts";
 import type {
   EvaluateAllOptions,
   EvaluateTaskOptions,
@@ -192,8 +196,20 @@ export function ensureWorkspaceDependencies(
   }
 }
 
+/** The clock of each server this process is running, by the server's pid. */
+const cronClocks = new Map<number, CronClock>();
+
+/** A stopped server's triggers stop with it. */
+function stopCronClock(pid: number): void {
+  const clock = cronClocks.get(pid);
+  if (!clock) return;
+  cronClocks.delete(pid);
+  void clock.stop();
+}
+
 function killProcessGroup(pid: number | undefined): void {
   if (!pid) return;
+  stopCronClock(pid);
   try {
     process.kill(-pid, "SIGTERM");
   } catch {
@@ -211,6 +227,7 @@ function killProcessGroup(pid: number | undefined): void {
 /** Ends a process group at once, with a signal nothing in it can handle or delay. */
 function killProcessGroupNow(pid: number | undefined): void {
   if (!pid) return;
+  stopCronClock(pid);
   try {
     process.kill(-pid, "SIGKILL");
   } catch {
@@ -226,12 +243,35 @@ function killProcessGroupNow(pid: number | undefined): void {
  */
 export type ServeMode = "built-output" | "dev-server";
 
+/**
+ * A registry of its own for one served instance.
+ *
+ * The local runtime keeps a registry of which running instance owns each
+ * Worker name, shared by every instance that uses the same configuration
+ * directory, and its explorer sends a scheduled invocation to the owner. An
+ * instance that is killed does not take itself out, and stays the owner
+ * until it has missed its heartbeat for 90 seconds. The harness kills
+ * instances and starts the same Worker again at once, so for those 90
+ * seconds a trigger fired at the new instance was forwarded to the dead one
+ * and answered 502, `The owner of Worker "<name>" is unavailable.`
+ *
+ * With a registry no other instance has ever written to, the instance asked
+ * is the owner.
+ */
+function ownDevRegistry(env: Record<string, string>, port: number): string {
+  const dir = join(env.XDG_CONFIG_HOME ?? tmpdir(), "flare-bench-dev-registry", `${port}-${Date.now().toString(36)}`);
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
 async function startLocalServer(
   mode: ServeMode,
   projectDir: string,
   port: number,
   onLog: (line: string) => void,
   env: Record<string, string> = hostSandboxEnv(),
+  /** Where the count of cron fires is kept, when the caller reports it. */
+  cron?: CronRecord,
 ): Promise<{ baseUrl: string; pid: number }> {
   const label = mode === "built-output" ? "vite preview" : "cf dev";
   const [bin, args] =
@@ -248,7 +288,7 @@ async function startLocalServer(
     cwd: projectDir,
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
-    env,
+    env: { ...env, CLOUDFLARE_DEV_REGISTRY_PATH: ownDevRegistry(env, port) },
   });
 
   let detectedUrl: string | null = null;
@@ -288,6 +328,15 @@ async function startLocalServer(
         signal: AbortSignal.timeout(1200),
       });
       if (res.status < 500) {
+        // From here the build is serving, and its cron triggers fire on the minute as they would deployed.
+        const built = readBuiltConfig(projectDir);
+        const triggers = built ? scheduledTriggers(built) : [];
+        if (triggers.length > 0) {
+          cronClocks.set(
+            child.pid!,
+            startCronClock({ triggers, dispatch: explorerDispatch(candidate), record: cron, onLog: (line) => onLog(`[cron] ${line}`) }),
+          );
+        }
         return { baseUrl: candidate, pid: child.pid! };
       }
     } catch {
@@ -432,6 +481,10 @@ export async function evaluateTask(
   let devPid: number | undefined;
   /** The built predecessor, kept for a rollback stage. */
   let predecessorDir: string | undefined;
+  /** What the harness fired of the candidate's cron triggers, over every time it was served. */
+  const cron = emptyCronRecord();
+  /** The same for the predecessor while it was served again. It is in no result: it is not the candidate's. */
+  const predecessorCron = emptyCronRecord();
   let agentTurns = 0;
   let agentDurationMs = 0;
   let cli: CliUsabilityReport | undefined;
@@ -551,13 +604,13 @@ export async function evaluateTask(
     const bootFrom = async (dir: string, what: string, logStage: string): Promise<{ baseUrl: string; pid: number }> => {
       const port = await findFreePort();
       emit("info", "boot", `${what} (built-output in local workerd, port ${port})...`);
-      return startLocalServer("built-output", dir, port, (line) => emit("info", logStage, line), sandboxEnv);
+      return startLocalServer("built-output", dir, port, (line) => emit("info", logStage, line), sandboxEnv, predecessorCron);
     };
     const boot = async (what: string, logStage: string): Promise<{ baseUrl: string; pid: number }> => {
       const start = async () => {
         const port = await findFreePort();
         emit("info", "boot", `${what} (${serveMode} in local workerd, port ${port})...`);
-        return startLocalServer(serveMode, workDir, port, (line) => emit("info", logStage, line), sandboxEnv);
+        return startLocalServer(serveMode, workDir, port, (line) => emit("info", logStage, line), sandboxEnv, cron);
       };
       try {
         const server = await start();
@@ -927,6 +980,7 @@ export async function evaluateTask(
           port,
           (line) => emit("info", `workerd:${context.id}`, line),
           sandboxEnv,
+          cron,
         );
       } catch (err) {
         contextChecks.push(failed(err instanceof Error ? err.message : String(err)));
@@ -1074,6 +1128,22 @@ export async function evaluateTask(
         emit("warn", "limits", w);
       }
     }
+    // A trigger the harness could not fire is a part of the app that did not run.
+    if (cron.triggers.length > 0) {
+      emit(cron.notUnderstood.length > 0 || cron.failed > 0 ? "warn" : "info", "cron", describeCron(cron));
+      if (usage) {
+        for (const t of cron.notUnderstood) {
+          usage.warnings.push(
+            `The cron trigger "${t.cron}" on ${t.worker} was never fired: ${t.error}. Whatever its handler does is in no check and no bill.`,
+          );
+        }
+        if (cron.failed > 0) {
+          usage.warnings.push(
+            `${cron.failed} of the ${cron.fired} cron invocations did not end ok. Each ran once: the harness does not run a failed one again.`,
+          );
+        }
+      }
+    }
     const allChecks = [
       ...upgradeChecks,
       ...gradeRes.checks,
@@ -1131,6 +1201,7 @@ export async function evaluateTask(
       efficiency,
       contract,
       design,
+      ...(cron.triggers.length > 0 ? { cron } : {}),
       evalDurationMs: Date.now() - startMs,
       createdAt: new Date().toISOString(),
     };

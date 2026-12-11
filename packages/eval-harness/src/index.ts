@@ -19,3 +19,4 @@ export * from "./egress-check.ts";
 export * from "./paced.ts";
 export * from "./sqlite-witness.ts";
 export * from "./cli-help-check.ts";
+export * from "./cron-clock.ts";

@@ -1,6 +1,7 @@
 import type { CliUsabilityReport } from "./cli-usability.ts";
 import type { TaskConfigSpec } from "./built-config.ts";
 import type { ApiContract, ContractObservation } from "./contract.ts";
+import type { CronRecord } from "./cron.ts";
 import type { DesignFingerprint } from "./design.ts";
 import type { EfficiencyResult } from "./efficiency-score.ts";
 import type { ScaleProfile } from "./usage.ts";
@@ -227,6 +228,8 @@ export interface EvalTaskResult {
   contract?: ContractObservation;
   /** Which products the solution declares and which its measured workload used. */
   design?: DesignFingerprint;
+  /** What the harness fired of the app's cron triggers, when it declares any. */
+  cron?: CronRecord;
   evalDurationMs: number;
   attempts?: number;
   retried?: boolean;
