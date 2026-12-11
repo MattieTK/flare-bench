@@ -1,5 +1,6 @@
 import { TASK_CONTRACTS } from "./task-contracts.ts";
 import { PREVIEW_SAFE_ORDERS } from "./task-preview-safe-orders.ts";
+import { FLASH_SALE } from "./task-flash-sale.ts";
 import { USAGE_METERING, USAGE_METERING_PLAIN } from "./task-usage-metering.ts";
 import type { EvalTaskSpec } from "./types.ts";
 
@@ -433,6 +434,7 @@ Required HTTP API:
   PREVIEW_SAFE_ORDERS,
   USAGE_METERING,
   USAGE_METERING_PLAIN,
+  FLASH_SALE,
 ];
 
 export function getEvalTaskById(taskId: string): EvalTaskSpec | undefined {

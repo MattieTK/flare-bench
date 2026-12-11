@@ -617,6 +617,43 @@ Two trials a cell is enough to see a factor of five and not enough to rank anyth
 
 ---
 
+### Task: a drop that sells out in seconds
+
+`flash-sale` is the first task whose difficulty is a peak ([spec](packages/core/src/task-flash-sale.ts), [grader, reference and calibration solutions](packages/eval-harness/src/tasks/flash-sale)). A shop sells limited releases. A drop is a fixed number of units; a checkout claims units for a buyer, the units are held while the buyer pays, and the claim is then confirmed, released or left to expire. The service must never promise more units than exist and never turn a buyer away while a unit is free. When a drop opens, claims for that one drop arrive at 20,000 a second and its availability is read 5,000 times a second, and that goes on for minutes after the last unit has gone. The brief states all of it, with a response contract and a budget of $250 a month, and names no product.
+
+`usage-metering` asked what a design costs. Cost barely separates designs here: the reference is $97 a month, $64 of which is the Worker requests no design can avoid, and the four calibration solutions below come to between $86 and $118. What separates them is that the obvious design, one object that owns the drop's stock, is correct in every test anyone can run on a laptop, is the cheapest of the five, and is sent twenty times what one object is documented to take. And the first fix, sharding, breaks the property the service exists for, because units end up where the buyers are not. The task is the tension between the two: nothing may be counted in one place, and the count must be exact.
+
+**The reference.** A drop's claims are spread over 64 shard objects by buyer, so each sees about 310 a second at the peak, and one allocator object per drop hands units out to them.
+
+- A shard asks the allocator when it has a claim and no units, and is handed what it asked for plus a surplus (up to 512, less as the drop runs down), so while a drop has stock the allocator hears from a shard once every few hundred claims.
+- Before the allocator says a drop has sold out it takes back what other shards hold unclaimed. That is the step that keeps "sold out" true, and it is what a first sharded design leaves out.
+- A shard that was told "sold out" remembers it for a second, so after the drop has gone the allocator is asked at most 64 times a second however many claims arrive.
+- Released and lapsed units go back to the allocator from an alarm, half a second after the change, with the shard's counts; one message carries everything that happened in between.
+- The Worker reads availability from the allocator at most once a second per isolate.
+- What a shard has been assigned is a versioned record on both sides, written before it is acted on, and reconciled whenever the two speak. Killed between any two writes, the shard and the allocator agree again the next time either calls the other, and no unit is lost or doubled.
+
+**The grader** has 22 checks of its own. On small drops: creation and validation; a claim held, confirmed and released; retries and twelve simultaneous copies of one claim; one buyer sending ten claims at once; three drops claimed by more buyers than they have units (300 by 360, 5 by 40, 64 by 200), each of which must end with exactly its stock held; seven units taken two at a time; a drop claimed a unit at a time by sixty buyers and then bought out in claims of ten by fifty-four others; released units claimed by other buyers within three seconds; and holds that lapse after two seconds, which must stop being confirmable and go to other buyers. Then the metered phases (6,000 claims that get units, 6,000 refused on a sold-out drop, 2,000 confirms, 300 availability reads), two minutes at the monthly rates, and the two stated peaks at 1%, 2% and 4% of their rates for twenty seconds each, which is where [`peak-throughput`](#peak-traffic-what-one-object-can-take) gets its counts. After a restart: holds are the same holds with the same expiry, sold-out drops are still sold out, limits still hold. Then the app is [killed](#killed-without-warning-the-crash-stage) in the middle of a sale of 2,000 units to 2,400 buyers, with 400 claims acknowledged: every acknowledged claim must still be the same hold, and when every buyer has claimed again exactly 2,000 must hold a unit. The harness adds `peak-throughput`, `platform-limits` and the budget. A grade takes about six minutes.
+
+**Calibration.** Each solution is the reference with one number changed in [`src/tuning.ts`](packages/eval-harness/src/tasks/flash-sale/reference/src/tuning.ts), because each of those numbers is a decision a builder can get wrong while every answer stays right. Measured by `eval calibrate`:
+
+| Solution | The one change | Bill at scale | Busiest object at the peak (limit 1,000 a second) | Verdict |
+| --- | --- | ---: | --- | --- |
+| reference | | $96.67 | a shard, about 325 a second at either peak | passed, 100 |
+| `one-object` | 1 shard where the reference has 64 | $85.83 | the one shard: about 20,000, and no fewer than 8,592 however the counts are read | fails only `peak-throughput` |
+| `ask-every-time` | "sold out" remembered for a millisecond, not a second | $104.81 | the allocator once the drop has gone: about 20,000, no fewer than 7,907 | fails only `peak-throughput` |
+| `read-through` | availability read from the allocator on every request | $118.47 | the allocator: about 5,000 at either peak, no fewer than 1,217 | fails only `peak-throughput` |
+| `no-recall` | units never taken back from a shard that holds them unclaimed | $96.08 | a shard, about 325 | fails only `conc-uneven-demand`: buyers refused while units sat in other shards |
+
+Three of the four pass every functional, concurrency, restart and crash check, with scores of 97.8 to 98.2, and `one-object` is cheaper than the reference. Nothing a laptop can run tells them from the reference except the count of what each object was sent. The fourth is the opposite case: it takes the peak and is wrong, and only the drop whose late buyers are not its early buyers shows it; the three drops that sell out evenly pass it.
+
+`read-through` is the narrowest margin: its least-possible rate is 1,217 against a limit of 1,000, because up to 4% of a peak nothing can rule out that 200 reads a second would level off somewhere above it. It is a real limit of the method, and it is why the stretches are twenty seconds long: a shorter one counts fewer reads, the range each count is read as widens, and the least-possible rate falls under the limit.
+
+[test/flash-sale.test.ts](test/flash-sale.test.ts) runs the grader against an in-process implementation with each of sixteen faults switched on (units promised twice under concurrency, stock split four ways and never moved, a retry that takes units again, a duplicate check that only holds one request at a time, holds that never lapse, a hold whose clock restarts with the app, claims lost in a kill, units lost in a kill, units doubled in a kill, and others) and checks that the intended checks fail and no others.
+
+What the task does not test: the peak is counted, not survived. An object sent 300 requests a second is under the documented limit and may still not keep up if each request does too much; nothing here measures that. The Worker's availability cache is one isolate locally and many in production, so the allocator's read rate is measured at its best (it would be one read a second for each isolate serving the drop). And the last stretch asks for a thousand requests a second of the local runtime, which is near what it can do: when a stretch cannot be sent in full it ends on time, is recorded at the share of the peak it reached, and says so.
+
+---
+
 ## `cf` migration matrix
 
 Defined in [packages/core/src/frameworks.ts](packages/core/src/frameworks.ts) and run by [packages/migration-bench/](packages/migration-bench/) inside `flare-bench-runner` through a 7-stage pipeline:

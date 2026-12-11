@@ -70,6 +70,37 @@ export const REFERENCE_BASELINES: Record<string, ReferenceBaseline> = {
     "rateCardRetrievedAt": "2026-12-09",
     "measuredAt": "2026-12-09T02:47:22.082Z"
   },
+  "flash-sale": {
+    "taskId": "flash-sale",
+    "monthlyUsd": 96.6654,
+    "phases": [
+      {
+        "phaseId": "claim-held",
+        "usdPerMillionOps": 1.6061
+      },
+      {
+        "phaseId": "claim-refused",
+        "usdPerMillionOps": 0.4869
+      },
+      {
+        "phaseId": "availability",
+        "usdPerMillionOps": 0.3149
+      },
+      {
+        "phaseId": "confirm",
+        "usdPerMillionOps": 1.5725
+      },
+      {
+        "phaseId": "background",
+        "usdPerMillionOps": 2.1127
+      }
+    ],
+    "runs": 3,
+    "spread": 0.0056,
+    "fingerprint": "6ce40bfd649bb4b8",
+    "rateCardRetrievedAt": "2026-12-09",
+    "measuredAt": "2026-12-09T12:40:15.493Z"
+  },
   "preview-safe-orders": {
     "taskId": "preview-safe-orders",
     "monthlyUsd": 58.1366,

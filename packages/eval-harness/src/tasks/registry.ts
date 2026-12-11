@@ -7,6 +7,7 @@ import { edgeCacheShieldTask } from "./edge-cache-shield/grader.ts";
 import { sandboxedPluginMeshTask } from "./sandboxed-plugin-mesh/grader.ts";
 import { previewSafeOrdersTask } from "./preview-safe-orders/grader.ts";
 import { usageMeteringTask } from "./usage-metering/grader.ts";
+import { flashSaleTask } from "./flash-sale/grader.ts";
 
 export const TASK_MODULES: Record<string, TaskGraderModule> = {
   "edge-rate-ledger": edgeRateLedgerTask,
@@ -16,6 +17,7 @@ export const TASK_MODULES: Record<string, TaskGraderModule> = {
   "sandboxed-plugin-mesh": sandboxedPluginMeshTask,
   "preview-safe-orders": previewSafeOrdersTask,
   "usage-metering": usageMeteringTask,
+  "flash-sale": flashSaleTask,
 };
 
 /** A task's grader module. A variant has none of its own: it is graded by the task it is a variant of. */
