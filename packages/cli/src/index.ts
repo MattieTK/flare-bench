@@ -27,6 +27,9 @@ import {
   renderExperimentReport,
   renderHelpCheck,
   renderSessionSummaries,
+  gradingOf,
+  likeForLike,
+  verdictOf,
   summarizeHelpCheck,
   resolveModel,
   SKILLS_VARIANTS,
@@ -62,6 +65,8 @@ import {
   evaluateTasksInDocker,
   getHarnessAdapter,
   gradeHandoffCell,
+  planRegrade,
+  regradeCell,
   listHarnessAdapters,
   calibratedTaskIds,
   checkHelp,
@@ -107,6 +112,7 @@ Commands:
   matrix image [--build] [--rebuild] [--harnesses <ids>] [--check]    The cell image for this checkout: tag, pins, whether it exists
   matrix stage --plan <plan.json> --cell <id> [--work <dir>]          Stage a cell without running it (handoff)
   matrix grade --cell-dir <dir> [--wall-ms <n> --turns <n> --tool-calls <n> --total-tokens <n> --cost-usd <x> --driver <text> --summary-file <file>]
+  matrix regrade --work <dir> [--all [--until <n>]] [--only passed|not-passed] [--cell <text>]... [--limit <n>] [--budget-min <n>] [--dry-run]
   matrix collect --work <dir> [--out <results.json>]
   matrix report --in <results.json>... [--compare <axis>:<baseline>:<treatment>]... [--summaries] [--out <file>]
 
@@ -837,6 +843,124 @@ async function main(): Promise<void> {
               }
             : undefined,
           resultFile: join(cellDir, "result.json"),
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
+  if (group === "matrix" && sub === "regrade") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        work: { type: "string" },
+        all: { type: "boolean", default: false },
+        until: { type: "string" },
+        only: { type: "string" },
+        cell: { type: "string", multiple: true },
+        limit: { type: "string" },
+        "budget-min": { type: "string" },
+        "dry-run": { type: "boolean", default: false },
+        "cache-dir": { type: "string" },
+      },
+    });
+    if (!values.work) throw new Error("--work <dir> is required");
+    if (values.only !== undefined && values.only !== "passed" && values.only !== "not-passed") {
+      throw new Error(`--only expects passed or not-passed, got "${values.only}"`);
+    }
+    if (values.until !== undefined && !values.all) {
+      throw new Error("--until goes with --all: without it only cells the current grader has not graded are picked.");
+    }
+    const workRoot = resolve(values.work);
+    const plan = planRegrade(workRoot, {
+      which: values.all ? "all" : "stale",
+      only: values.only as "passed" | "not-passed" | undefined,
+      matching: values.cell,
+      until: values.until === undefined ? undefined : Number(values.until),
+    });
+    // A grading takes what the last one took, and a little to install and build.
+    const OVERHEAD_MS = 60_000;
+    const estimate = (c: (typeof plan)[number]) => c.lastGradeMs + OVERHEAD_MS;
+    const minutes = (ms: number) => `${Math.round(ms / 60_000)} min`;
+    const limit = values.limit === undefined ? plan.length : Number(values.limit);
+    const budgetMs =
+      values["budget-min"] === undefined ? Number.POSITIVE_INFINITY : Number(values["budget-min"]) * 60_000;
+    console.error(
+      `${plan.length} cell(s) to grade again, about ${minutes(plan.reduce((n, c) => n + estimate(c), 0))} one at a time${
+        values.all ? "" : " (those the current grader has not graded; --all for every graded cell)"
+      }`,
+    );
+    if (values["dry-run"]) {
+      for (const c of plan) {
+        const last = gradingOf(c.result);
+        console.log(`${c.result.cell.id}\t${verdictOf(last)}\tgraded ${last.gradedAt}\t~${minutes(estimate(c))}`);
+      }
+      return;
+    }
+    const began = Date.now();
+    const done: Array<Record<string, unknown>> = [];
+    let stoppedFor: "limit" | "budget" | undefined;
+    for (const c of plan) {
+      if (done.length >= limit) {
+        stoppedFor = "limit";
+        break;
+      }
+      // Not started unless it should finish inside the budget: a grading cut short is nothing.
+      if (Date.now() - began + estimate(c) > budgetMs) {
+        stoppedFor = "budget";
+        break;
+      }
+      const before = gradingOf(c.result);
+      console.error(
+        `=== ${c.result.cell.id} (${done.length + 1} of ${Math.min(plan.length, limit)}), was ${verdictOf(before)}`,
+      );
+      let result: CellResult;
+      try {
+        result = await regradeCell(c.cellDir, {
+          workRoot,
+          skillsOptions: { cacheDir: resolve(values["cache-dir"] ?? ".flare-bench-work/skills-cache") },
+          onEvent: logEvent,
+        });
+      } catch (err) {
+        // The grader itself failed: nothing was written, the cell keeps the result it had, and the rest go on.
+        const error = err instanceof Error ? err.message : String(err);
+        console.error(`=== ${c.result.cell.id}: not graded (${error})`);
+        done.push({ cell: c.result.cell.id, before: verdictOf(before), error });
+        process.exitCode = 1;
+        continue;
+      }
+      const after = gradingOf(result);
+      const same = verdictOf(before) === verdictOf(after);
+      const like = likeForLike(before, after);
+      console.error(
+        `=== ${c.result.cell.id}: ${verdictOf(after)}${after.monthlyUsd === undefined ? "" : `, $${after.monthlyUsd.toFixed(2)}/mo`}${
+          same
+            ? " (as before)"
+            : like
+              ? " (DIFFERS from the last grading, by the same grader on the same source)"
+              : " (differs from the last grading)"
+        }`,
+      );
+      done.push({
+        cell: result.cell.id,
+        gradings: (result.earlier?.length ?? 0) + 1,
+        before: verdictOf(before),
+        after: verdictOf(after),
+        same,
+        likeForLike: like,
+        monthlyUsd: after.monthlyUsd,
+      });
+    }
+    console.log(
+      JSON.stringify(
+        {
+          graded: done.length,
+          remaining: plan.length - done.length,
+          ...(stoppedFor ? { stoppedFor } : {}),
+          minutes: Math.round((Date.now() - began) / 6_000) / 10,
+          cells: done,
         },
         null,
         2,

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -8,16 +9,19 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, join, relative } from "node:path";
 import {
   describeEgress,
   getEvalTaskById,
   getHarnessSpec,
+  gradingOf,
+  gradingsOf,
   resolveModel,
   telemetryFromHandoff,
   type AgentProvider,
   type AgentTelemetry,
   type CellResult,
+  type ContainerProvenance,
   type EgressPolicy,
   type EgressRecord,
   type EvalTaskResult,
@@ -37,6 +41,7 @@ import {
   resolveSkillsVariant,
   type ResolveSkillsOptions,
 } from "./harnesses/skills.ts";
+import { referenceFingerprint } from "./baseline.ts";
 import { ensureWorkspaceDependencies, evaluateTask } from "./runner.ts";
 import { getTaskModule } from "./tasks/registry.ts";
 
@@ -54,7 +59,8 @@ import { getTaskModule } from "./tasks/registry.ts";
  *     cli.jsonl        every cf / wrangler invocation the agent made
  *     egress.jsonl     every host the session asked the network for (allowlist runs)
  *     handoff.json     what a handoff driver reported
- *     result.json      the graded CellResult
+ *     result.json      the graded CellResult: the latest grading
+ *     gradings/        each earlier grading's result.json in full, numbered from 1
  */
 export interface CellPaths {
   root: string;
@@ -68,6 +74,8 @@ export interface CellPaths {
   egressLog: string;
   handoffFile: string;
   resultFile: string;
+  /** Where a result is kept when the cell is graded again. */
+  gradingsDir: string;
   /** Scratch copy of the workspace that grading builds and serves. */
   gradeDir: string;
 }
@@ -85,6 +93,7 @@ export function cellPaths(workRoot: string, cellId: string): CellPaths {
     egressLog: join(root, "egress.jsonl"),
     handoffFile: join(root, "handoff.json"),
     resultFile: join(root, "result.json"),
+    gradingsDir: join(root, "gradings"),
     gradeDir: join(root, "grade"),
   };
 }
@@ -286,6 +295,50 @@ export interface GradeInput {
   sessionStartedAt?: string;
   valid?: boolean;
   invalidReasons?: string[];
+  /** The container the session ran in, when the cell is being graded again outside it. */
+  container?: ContainerProvenance;
+}
+
+/**
+ * A hash of a project's source: every file by path and content, leaving out
+ * what grading leaves out (installed packages, build output, local state).
+ */
+export function hashSource(dir: string): string {
+  const hash = createHash("sha256");
+  const walk = (at: string) => {
+    const entries = readdirSync(at, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const name of entries) {
+      if (NOT_SOURCE.has(name.name)) continue;
+      const path = join(at, name.name);
+      if (name.isDirectory()) walk(path);
+      else if (name.isFile()) {
+        hash.update(relative(dir, path));
+        hash.update("\0");
+        hash.update(readFileSync(path));
+        hash.update("\0");
+      }
+    }
+  };
+  walk(dir);
+  return hash.digest("hex").slice(0, 16);
+}
+
+/** What grades a task (`referenceFingerprint`), or nothing for a task this build of the harness has no grader for. */
+export function graderOf(taskId: string): string | undefined {
+  try {
+    return referenceFingerprint(taskId);
+  } catch {
+    return undefined;
+  }
+}
+
+function readResult(file: string): CellResult | null {
+  if (!existsSync(file)) return null;
+  try {
+    return JSON.parse(readFileSync(file, "utf8")) as CellResult;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -296,6 +349,11 @@ export interface GradeInput {
  * that. So the result does not depend on build output, local state or installed
  * packages the agent happened to leave behind, the workspace stays exactly as
  * the agent left it, and a cell can be graded again at any time.
+ *
+ * A cell that already has a result keeps it: the file moves to `gradings/`
+ * whole, and what it found travels in the new result's `earlier`. The result
+ * says what graded it and what source it graded, so two gradings can be seen
+ * to be like for like or not.
  */
 export async function gradeCell(
   staged: StagedCell,
@@ -306,12 +364,14 @@ export async function gradeCell(
   const emit = emitter(cell, options.onEvent);
   const evaluate = options.evaluate ?? evaluateTask;
 
+  let source: string | undefined;
   const result = await exclusive(async (): Promise<EvalTaskResult> => {
     rmSync(paths.gradeDir, { recursive: true, force: true });
     cpSync(paths.workspace, paths.gradeDir, {
       recursive: true,
       filter: (src) => !NOT_SOURCE.has(basename(src)),
     });
+    source = hashSource(paths.gradeDir);
     emit("info", "grade", `Grading a clean copy of ${paths.workspace}`);
     try {
       return await evaluate(cell.taskId, {
@@ -330,6 +390,9 @@ export async function gradeCell(
     }
   });
 
+  // Read after grading: the grading took minutes, and the file is the record.
+  const before = readResult(paths.resultFile);
+  const grader = graderOf(cell.taskId);
   const cellResult: CellResult = {
     cell,
     result: { ...result, id: `${cell.matrixId}:${cell.id}` },
@@ -340,10 +403,96 @@ export async function gradeCell(
       ? { valid: false, invalidReasons: input.invalidReasons ?? [] }
       : { valid: true }),
     artifactsDir: paths.root,
+    ...(input.container ? { container: input.container } : {}),
     ...(input.egress ? { egress: input.egress } : {}),
+    ...(grader ? { grader } : {}),
+    ...(source ? { source } : {}),
+    ...(before ? { earlier: gradingsOf(before) } : {}),
   };
+  if (before) {
+    // Numbered by which grading it was. A file already there is that grading, kept by a run that stopped before it wrote the next.
+    mkdirSync(paths.gradingsDir, { recursive: true });
+    const kept = join(paths.gradingsDir, `${gradingsOf(before).length}.json`);
+    if (!existsSync(kept)) copyFileSync(paths.resultFile, kept);
+  }
   writeFileSync(paths.resultFile, JSON.stringify(cellResult, null, 2));
   return cellResult;
+}
+
+/**
+ * Grades a graded cell again, as the session left it.
+ *
+ * What the session did is taken from the result already there (how long it
+ * ran, what it cost, whether it ran under its assigned conditions); only the
+ * grading is new. The earlier result is kept, see `gradeCell`.
+ */
+export async function regradeCell(cellDir: string, options: CellRunOptions): Promise<CellResult> {
+  const staged = loadStagedCell(cellDir);
+  const before = readResult(staged.paths.resultFile);
+  if (!before) throw new Error(`${cellDir} has no result.json: there is nothing to grade again.`);
+  return gradeCell(
+    staged,
+    {
+      agent: before.agent,
+      sessionStartedAt: before.startedAt,
+      valid: before.valid !== false,
+      invalidReasons: before.invalidReasons,
+      ...(before.egress ? { egress: before.egress } : {}),
+      ...(before.container ? { container: before.container } : {}),
+    },
+    options,
+  );
+}
+
+/** Which graded cells `planRegrade` picks. */
+export interface RegradeSelection {
+  /**
+   * `stale` (the default): cells whose latest grading was not by the grader
+   * this build of the harness has for their task. `all`: every graded cell.
+   */
+  which?: "stale" | "all";
+  /** Only cells whose latest grading passed, or did not. */
+  only?: "passed" | "not-passed";
+  /** Only cells whose id contains one of these. */
+  matching?: string[];
+  /** For `all`: only cells with fewer than this many gradings by the current grader. */
+  until?: number;
+}
+
+export interface RegradeCandidate {
+  cellDir: string;
+  result: CellResult;
+  /** The grader this build has for the cell's task. */
+  grader: string | undefined;
+  /** Gradings the cell already has from that grader. */
+  byCurrent: number;
+  /** How long its last grading took. */
+  lastGradeMs: number;
+}
+
+/** The graded, staged cells under a work root that a selection picks, in directory order. */
+export function planRegrade(workRoot: string, selection: RegradeSelection = {}): RegradeCandidate[] {
+  if (!existsSync(workRoot)) return [];
+  const graders = new Map<string, string | undefined>();
+  const out: RegradeCandidate[] = [];
+  for (const name of readdirSync(workRoot).sort()) {
+    const paths = cellPaths(workRoot, name);
+    const result = readResult(paths.resultFile);
+    // A cell with no staged workspace (a reference run) has nothing to grade again.
+    if (!result || !existsSync(paths.cellFile)) continue;
+    const taskId = result.cell.taskId;
+    if (!graders.has(taskId)) graders.set(taskId, graderOf(taskId));
+    const grader = graders.get(taskId);
+    const byCurrent = grader ? gradingsOf(result).filter((g) => g.grader === grader).length : 0;
+    if (selection.matching?.length && !selection.matching.some((m) => name.includes(m))) continue;
+    if (selection.only === "passed" && result.result.status !== "passed") continue;
+    if (selection.only === "not-passed" && result.result.status === "passed") continue;
+    if ((selection.which ?? "stale") === "stale") {
+      if (grader !== undefined && gradingOf(result).grader === grader) continue;
+    } else if (selection.until !== undefined && byCurrent >= selection.until) continue;
+    out.push({ cellDir: paths.root, result, grader, byCurrent, lastGradeMs: result.result.evalDurationMs ?? 0 });
+  }
+  return out;
 }
 
 /** Why a session's result must not count for its variant, if any reason exists. */
