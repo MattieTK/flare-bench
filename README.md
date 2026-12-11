@@ -238,6 +238,45 @@ What it does not do. A timer has to run at least twice in the stretch for its ca
 
 ---
 
+### The meter's ceiling, and a second witness
+
+The spans are the meter, and the meter turned out to have a ceiling. The local runtime hands an invocation's span events over when the invocation yields to the event loop. Between yields it buffers them, and past about 4.2 MB it drops the rest of that stretch without a marker. A storage span costs about 1 KB plus the length of its SQL, so one synchronous loop of Durable Object `sql.exec` calls is recorded up to a point that depends only on the statement text:
+
+| Statement length | Statements in the loop | Recorded |
+| ---: | ---: | ---: |
+| 46 characters | 12,000 | 3,829 |
+| 251 | 12,000 | 3,227 |
+| 1,051 | 12,000 | 2,001 |
+| 4,051 | 12,000 | 828 |
+
+The same loop with an `await` every hundred statements is recorded in full. Only synchronous APIs can run that long without yielding, which in practice means Durable Object storage: a totals table rewritten in one `transactionSync`, a log replayed in a constructor. Those are also the largest writes an app makes. The request still succeeds and the response gives nothing away; the bill is short by everything after the cut.
+
+Two things are done about it ([packages/core/src/span-ceiling.ts](packages/core/src/span-ceiling.ts), [packages/eval-harness/src/sqlite-witness.ts](packages/eval-harness/src/sqlite-witness.ts)):
+
+- **It is detected.** An invocation whose recorded storage events come to nine tenths of the buffer is reported as having reached the ceiling (`usage.ceiling`), with a warning on the result and a note on the bill.
+- **SQLite is asked.** Every Durable Object's connection keeps a count of the rows it has changed, `total_changes()`, and the Local Explorer can run a query on a live object. When an invocation is at the ceiling the harness asks each SQLite-backed object for its count, compares the sum with what the spans account for, and adds the difference to the invocations that were cut off, at the point each record stops, so the rows land in the phase or the timer run they belong to. The statement list of the result shows them as `-- rows SQLite changed that the runtime recorded no span for`.
+
+The two counts are not in the same unit, which decides how the comparison is made. `total_changes()` counts table rows. A span's rows written is what is billed: it also counts an entry in every index an insert or update touches, and the rows of a schema change. Measured statement by statement:
+
+| Statement (table with a text primary key, an index and a partial index) | Rows written, billed | `total_changes()` |
+| --- | ---: | ---: |
+| `CREATE TABLE`, `CREATE INDEX` | 3, 1 | 0 |
+| `INSERT` one row | 3 or 4 | 1 |
+| `INSERT … ON CONFLICT DO UPDATE`, row exists | 2 | 1 |
+| `INSERT OR IGNORE`, row exists | 0 | 0 |
+| `UPDATE` six rows, indexed column | 12 | 6 |
+| `DELETE` n rows | n | n |
+| `storage.put` of five keys | one span, counted as 1 | 5 |
+| An alarm firing | no span | 1 |
+
+Subtracting one total from the other would be wrong in the unsafe direction: a log with a unique index, written once per request, records two rows where SQLite counts one, and enough of those hide a dropped loop completely. So each recorded span is first turned into the most table rows it can stand for (one for a single-row insert, rows written divided by one plus the table's full indexes for a multi-row insert, zero for a schema change, rows written otherwise), and only what SQLite changed beyond that is treated as dropped. Dropped rows are billed at one each.
+
+That makes the correction a floor, and it is described as one wherever it appears. Index entries written by the dropped statements are not in it. The count restarts when an object is evicted, which can only lower it. With more than 200 objects the harness does not ask them all, and says the writes are a lower bound instead. Asking has a side effect, starting an object that had been evicted, so SQLite is asked only when an invocation is at the ceiling or the app uses key-value `put` and `delete`, whose spans do not say how many keys they wrote; in that second case a difference is reported and nothing is added, because there is no invocation to say the rows belong to. The explorer's own calls, and anything a constructor did because of them, are removed from the measurement.
+
+Two calibration solutions hold this in place, because a meter that has started to miss part of a bill does not fail anything by itself. `sync-fold` is the reference with its log folded into a row per customer by the request that crosses every 4,000th batch: 10,000 statements in one transaction, twice in the metered batches. Its spans account for 28,078 of the 41,041 rows SQLite changed; with the other 12,963 added it measures 4 rows a batch and 1.39 times the reference, and it is declared to measure between 1.3 and 1.5. `minute-save` does the same work in an alarm and is declared to measure 4 to 6 times the reference with the finding `timer-work`; it measures 4.88. If either part of the measurement stops working, `eval calibrate` fails.
+
+---
+
 ### Calibration: solutions with a known verdict
 
 A reference that passes shows a grader can say yes. It does not show that the grader can say no, or that it says yes to a sound design that is not the reference's. A task can carry calibration solutions for that ([packages/eval-harness/src/calibration.ts](packages/eval-harness/src/calibration.ts)): complete solutions, each with the verdict it must get, down to which checks fail.
@@ -246,7 +285,7 @@ A reference that passes shows a grader can say yes. It does not show that the gr
 pnpm bench:eval calibrate --task usage-metering     # exit 1 if the grader disagrees with a known verdict
 ```
 
-A solution is written as its difference from the reference: a list of directories laid over a copy of it, in order. What is not the point of the solution (the HTTP layer, the project files) is the reference's and cannot drift. The command grades each one through the same path as an agent's workspace and compares status and failing checks with what was declared; architecture checks are ignored, being evidence and not requirements. A grader change that lets a wasteful design through, or starts failing a sound one, shows up here before it shows up in a model's score. It is also how a budget is placed: between the bill of the dearest design that should pass and the cheapest that should not, both measured.
+A solution is written as its difference from the reference: a list of directories laid over a copy of it, in order. What is not the point of the solution (the HTTP layer, the project files) is the reference's and cannot drift. The command grades each one through the same path as an agent's workspace and compares status and failing checks with what was declared; architecture checks are ignored, being evidence and not requirements. A solution that is there for what it costs also declares the bill it must get, as a range of multiples of the reference's, and the findings it must carry: a verdict alone would not notice a meter that had started to miss part of a bill, as long as the bill stayed under the budget. A grader change that lets a wasteful design through, or starts failing a sound one, shows up here before it shows up in a model's score. It is also how a budget is placed: between the bill of the dearest design that should pass and the cheapest that should not, both measured.
 
 Two smaller additions serve the same purpose. A grader can define `afterRestart(ctx, carry)`: the harness stops the app, starts it again over the same local state and calls it with whatever `grade` returned as `carry`, so "survives a deploy" is tested against a real process restart. And a grader's workload sizes can be exported for its own tests, which run the real grader against an in-process implementation with one fault switched on at a time.
 
@@ -261,7 +300,7 @@ When a brief leaves the architecture open, the first question about a result is 
 - The **label** is the workload set, for example `d1 + durable-object`, or `worker only`. A product that is declared and never touched does not make it into the label; it is listed as declared and unused, which is how a design that binds one store and serves everything from another reads. A product used only outside the metered phases (a KV read during setup) is exercised and not part of the workload.
 - **Per operation**, for each phase: Worker requests, Durable Object requests, rows written, rows read, and KV, R2, queue and Workflow operations. These are the units the bill is made of, before any price is applied.
 
-`matrix report` groups cells by task and label under "Designs, as measured": how many cells chose each design, how many passed, how many went over budget, the median bill and its multiple of the reference, the range of rows written per operation of the task's hot phase, and which model and skills arm chose it. The range is there because the label does not decide the bill. In the calibration set for `usage-metering`, three of the four D1 solutions have the same label and bills of $119, $637 and $12,470.
+`matrix report` groups cells by task and label under "Designs, as measured": how many cells chose each design, how many passed, how many went over budget, the median bill and its multiple of the reference, the range of rows written per operation of the task's hot phase, and which model and skills arm chose it. The range is there because the label does not decide the bill. In the calibration set for `usage-metering`, three of the four D1 solutions have the same label and bills of $119, $637 and $111,270.
 
 The fingerprint is read from what ran. It does not parse source, and it cannot be argued with by a comment or a README in the workspace. It says which products carried the workload and in what quantity; it does not say why, and two designs with the same label and the same counts can still differ in ways that matter (what they keep in memory, what happens on restart), which is what the checks are for.
 
@@ -358,10 +397,12 @@ What decides the bill is how many rows a batch of 200 events writes, and what a 
 | reference | One Durable Object. A batch is one row: the batch summed by customer and month, keyed by its id, which is both the idempotency record and the log. Totals are held in memory and rebuilt on start from a snapshot plus the log after it | $26 / month | passed, 100 |
 | `counter-rows` | D1. A counter row per customer and month, upserted in one transaction with the batch id; an over-quota flag kept current on write, with a partial index over it | $119 / month | passed, 94.6 |
 | `scan-overages` | The same, with the overage list computed on each read by comparing every customer's usage with their quota | $637 / month | over budget |
-| `event-rows` | D1. A row per event, totals summed on read | $12,470 / month | over budget |
+| `event-rows` | D1. A row per event, totals summed on read | $111,270 / month | over budget; also answers only four in ten requests at the stated rates once two million events are stored, which fails three more checks on the machine this was measured on (declared `mayFail`: it depends on the machine) |
 | `memory-only` | The reference with the storage taken out | $16 / month | fails all four restart checks |
+| `minute-save` | The reference, plus a row per customer and month saved by an alarm a minute after a write: about 2,300 rows a minute at the stated rate | $127 / month | passed, 94.8; must measure 4 to 6 times the reference and carry `timer-work` |
+| `sync-fold` | The reference, with its log folded into a row per customer and month every 4,000 batches by the request that crosses the line | $36 / month | passed, 99; must measure 1.3 to 1.5 times the reference |
 
-The budget sits between the second row and the third. `scan-overages` is the one to watch: it differs from a passing solution by one query, returns identical answers, and costs five times as much because that query runs 26 million times a month over 10,000 customers.
+The budget sits between the second row and the third. The last two are there for how their cost is measured, not for their verdict: one does its writing on a timer, the other in a loop longer than the runtime records. `scan-overages` is the one to watch: it differs from a passing solution by one query, returns identical answers, and costs five times as much because that query runs 26 million times a month over 10,000 customers.
 
 The workload is built to the stated scale because the bill depends on it. All 10,000 customers have quotas and usage, so a scan is measured scanning 10,000 rows. The month is filled by 500 unmetered batches before the metered ones, so a design is billed for adding to a total and not for creating one. Then 10,000 batches (two million events) are sent as fast as the app takes them: enough that work done every few thousand requests happens several times inside the measurement. The overage list is polled at its real rate of ten a second, so a response cached for a second or two is credited with exactly the reads it would save. Last come four minutes with all three streams at their stated rates in real time (about two batches, ten overage reads and one usage read a second), which is where [work on a timer](#work-on-a-timer-measured-at-the-tasks-own-pace) is measured. A grade takes about four and a half minutes.
 
@@ -404,7 +445,20 @@ Where the measurement and the hand estimate still disagree, the measurement is s
 
 - **Opus with skills** saves hourly. Four minutes cannot see an hourly timer; the result says an alarm is set and did not run (`timer-not-seen`), and the $12 or so it would add is not in the bill.
 - **Opus without skills** prunes batch ids older than 48 hours, hourly. Same reason; about $5.
-- **Sonnet without skills** folds its log into the totals table every 4,000 batches, inside the request that crosses the line. That now happens twice in the metered batches and shows up as 2.7 rows a batch where the others write 1 or 2. It should be about 5. Each fold is one synchronous loop of some 10,000 statements, and the runtime keeps the spans of roughly the first 3,500 statements of a loop that does not yield, without marking that it stopped. This is a limit of the meter, not of the design, it affects only long synchronous Durable Object storage loops, and nothing in the result says it happened. Closing it is the next change.
+- **Sonnet without skills** folds its log into the totals table every 4,000 batches, inside the request that crosses the line. That now happens twice in the metered batches and shows up as 2.7 rows a batch where the others write 1 or 2. It should be about 5. Each fold is one synchronous loop of some 10,000 statements, and the runtime keeps the spans of roughly the first 3,500 statements of a loop that does not yield, without marking that it stopped. This is a limit of the meter, not of the design, it affects only long synchronous Durable Object storage loops, and nothing in that result says it happened.
+
+**Measured a third time, with a second witness.** The same four workspaces again, with [the ceiling detected and corrected from SQLite's own count](#the-meters-ceiling-and-a-second-witness):
+
+| Model | Skills | Invocations past the ceiling | Rows added back | Rows written per batch | Measured bill | vs reference | By hand |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Sonnet 5.5 | none | 2 requests, each a fold | 21,017 | 4.8 (was 2.7) | $39.88 | 1.54× | $43 |
+| Sonnet 5.5 | cloudflare | 3 alarm runs | 30,125 | 2 | $127.38 | 4.92× | $116 |
+| Opus 5.5 | none | none | 0 | 1 | $21.06 | 0.81× | $26 |
+| Opus 5.5 | cloudflare | 1 alarm run | 6,485 | 2 | $25.86 | 1.00× | $38 |
+
+Sonnet without skills is the one whose bill moves: from $29.37 to $39.88, with a cost score of 82, and each result now says how many rows were added and that the figure is a floor. The other three were also past the ceiling somewhere, which nobody had noticed, and their bills do not change, for a reason worth being clear about: the invocations were alarm runs that each saved every customer's total at once, before the four steady minutes or as the first run inside them, and a timer is billed from its second run in the steady stretch onward, where each run wrote about 2,400 rows and was recorded whole. The rows were added to the runs they belong to; those runs are not what the bill is made from.
+
+What is still missing is the two hourly timers, as above.
 
 Not measured: rows deleted when the reference prunes batch ids older than the retry window (the run is far shorter than the window), which would add about $5 a month to it; and stored bytes, as elsewhere.
 

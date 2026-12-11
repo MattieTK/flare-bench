@@ -362,8 +362,13 @@ describe("usage-metering task", () => {
 
   it("has calibration solutions for a sound alternative, for each way of being over budget, and for losing data", () => {
     const solutions = usageMeteringTask.calibration!;
-    expect(solutions.map((s) => s.id)).toEqual(["counter-rows", "scan-overages", "event-rows", "memory-only"]);
-    expect(solutions.filter((s) => s.expect.status === "passed").map((s) => s.id)).toEqual(["counter-rows"]);
+    expect(solutions.map((s) => s.id)).toEqual(["counter-rows", "scan-overages", "event-rows", "memory-only", "minute-save", "sync-fold"]);
+    // The two that pass and are there for what they cost say what that is.
+    expect(solutions.filter((s) => s.expect.status === "passed").map((s) => [s.id, s.expect.costRatio !== undefined])).toEqual([
+      ["counter-rows", false],
+      ["minute-save", true],
+      ["sync-fold", true],
+    ]);
     expect(solutions.filter((s) => s.expect.failing?.includes(BUDGET_CHECK_ID)).map((s) => s.id)).toEqual([
       "scan-overages",
       "event-rows",
@@ -423,6 +428,22 @@ describe("calibration", () => {
     ]);
   });
 
+  it("holds a solution to the bill and the findings it is there for", () => {
+    const billed = (costRatio: number | undefined, findings: string[]) =>
+      ({ ...result("passed", []), efficiency: { costRatio, report: { findings: findings.map((id) => ({ id })) } } }) as unknown as EvalTaskResult;
+    const expectation = { status: "passed" as const, costRatio: { min: 4, max: 6 }, findings: ["timer-work"] };
+    expect(calibrationProblems(expectation, billed(4.9, ["timer-work", "do-single-object-hot-path"]))).toEqual([]);
+    // The meter stopped seeing the timer: same verdict, a fifth of the bill.
+    expect(calibrationProblems(expectation, billed(1.02, []))).toEqual([
+      "bill is 1.02 times the reference's, expected 4 to 6",
+      "finding not reported: timer-work",
+    ]);
+    expect(calibrationProblems(expectation, billed(undefined, ["timer-work"]))).toEqual([
+      "no bill to compare with the reference's, expected 4 to 6 times it",
+    ]);
+    expect(calibrationProblems(expectation, result("passed", []))).toHaveLength(2);
+  });
+
   it("reports a sound solution the grader failed, and a solution failing for another reason", () => {
     expect(calibrationProblems({ status: "passed" }, result("partial", [["func-invoice", "functional"]]))).toEqual([
       "status is partial, expected passed",
@@ -437,6 +458,38 @@ describe("calibration", () => {
         ]),
       ),
     ).toEqual(["failed, but should pass: conc-parallel-batches-exact"]);
+  });
+
+  it("lets a check that depends on the machine go either way, and nothing else", () => {
+    const expectation = {
+      status: "partial" as const,
+      failing: [BUDGET_CHECK_ID],
+      mayFail: ["func-steady-traffic-exact"],
+    };
+    expect(calibrationProblems(expectation, result("partial", [[BUDGET_CHECK_ID, "efficiency"]]))).toEqual([]);
+    expect(
+      calibrationProblems(
+        expectation,
+        result("partial", [
+          [BUDGET_CHECK_ID, "efficiency"],
+          ["func-steady-traffic-exact", "functional"],
+        ]),
+      ),
+    ).toEqual([]);
+    expect(
+      calibrationProblems(
+        expectation,
+        result("partial", [
+          [BUDGET_CHECK_ID, "efficiency"],
+          ["func-steady-traffic-exact", "functional"],
+          ["func-invoice", "functional"],
+        ]),
+      ),
+    ).toEqual(["failed, but should pass: func-invoice"]);
+    // What must fail still must: being allowed to fail is not being expected to.
+    expect(calibrationProblems(expectation, result("partial", [["func-steady-traffic-exact", "functional"]]))).toEqual([
+      `passed, but should fail: ${BUDGET_CHECK_ID}`,
+    ]);
   });
 });
 

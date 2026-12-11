@@ -18,6 +18,7 @@ import {
   type PhaseMeasurement,
   type UsageCounters,
 } from "./usage.ts";
+import type { CeilingReport } from "./span-ceiling.ts";
 
 export interface ObservedSpan {
   traceId: string;
@@ -557,6 +558,11 @@ export interface MeasuredUsage {
   spans: number;
   /** Worker requests counted from their children; see `SpanUsage`. */
   inferredRequests?: number;
+  /**
+   * Present when an invocation wrote more than the runtime records spans
+   * for, or SQLite's own count of changed rows disagrees with the spans.
+   */
+  ceiling?: CeilingReport;
   /** Reasons the measurement may be incomplete. Empty means trusted. */
   warnings: string[];
 }

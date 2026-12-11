@@ -15,3 +15,4 @@ export * from "./config-eval.ts";
 export * from "./contract-observer.ts";
 export * from "./cell-container.ts";
 export * from "./paced.ts";
+export * from "./sqlite-witness.ts";

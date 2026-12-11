@@ -2,16 +2,20 @@ import { writeFileSync } from "node:fs";
 import {
   attributeSpansToPhases,
   emptyCounters,
+  findCeilingInvocations,
   measureBackground,
+  recoverDroppedWrites,
   splitScheduled,
   STEADY_PHASE_ID,
   usageFromSpans,
+  withoutIntrospection,
   type MeasuredUsage,
   type ObservedSpan,
   type PhaseMeasurement,
   type PhaseWindow,
   type UsageCounters,
 } from "@flare-bench/core";
+import { readSqliteChanges } from "./sqlite-witness.ts";
 
 /**
  * Client for the Local Explorer API that the Cloudflare Vite plugin serves
@@ -233,11 +237,23 @@ export async function collectUsage(
 ): Promise<MeasuredUsage> {
   const warnings: string[] = [];
   await explorer.settle();
-  const spans = await explorer.spans();
+  const recorded = withoutIntrospection(await explorer.spans());
   // Debugging aid: the raw spans behind a measurement, for when a counter
   // does not add up.
   const dumpPath = process.env.FLARE_BENCH_SPAN_DUMP;
-  if (dumpPath) writeFileSync(dumpPath, JSON.stringify(spans));
+  if (dumpPath) writeFileSync(dumpPath, JSON.stringify(recorded));
+
+  // The runtime stops recording an invocation's storage operations past a
+  // certain size, silently. SQLite's own count of changed rows is the second
+  // witness. Asking for it starts any object that had been evicted, so it is
+  // asked only when it can change the answer: an invocation at the ceiling,
+  // or key-value puts, whose spans do not say how many keys they wrote.
+  const needsWitness =
+    findCeilingInvocations(recorded).length > 0 ||
+    recorded.some((s) => s.name === "durable_object_storage_put" || s.name === "durable_object_storage_delete");
+  const sqlite = needsWitness ? await readSqliteChanges(explorer.apiBase) : null;
+  const { spans, report: ceiling } = recoverDroppedWrites(recorded, sqlite);
+  warnings.push(...ceiling.warnings);
   const workflows = await explorer.workflows();
   const workflowServices = workflows.map((w) => w.name);
   const options = { workflowServices, ancestry: spans };
@@ -318,8 +334,9 @@ export async function collectUsage(
     total: whole.counters,
     topQueries: whole.topQueries,
     unpriced: whole.unpriced,
-    spans: spans.length,
+    spans: recorded.length,
     ...(whole.inferredRequests > 0 ? { inferredRequests: whole.inferredRequests } : {}),
+    ...(ceiling.invocations > 0 || ceiling.warnings.length > 0 ? { ceiling } : {}),
     warnings,
   };
 }

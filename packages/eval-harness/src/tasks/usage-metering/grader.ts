@@ -3,6 +3,7 @@ import { getEvalTaskById, SECONDS_PER_MONTH, STEADY_PHASE_ID, type CheckResult }
 import { computeLatencyHistogram } from "../../metrics.ts";
 import { pacedCount, runPaced } from "../../paced.ts";
 import type { GraderContext, GraderResult, TaskGraderModule } from "../../types.ts";
+import { usageMeteringCalibration } from "./calibration-solutions.ts";
 
 const TASK_ID = "usage-metering";
 
@@ -209,46 +210,11 @@ const describeWrong = (wrong: Array<{ id: string; want: number; got: number }>) 
         .map((w) => `${w.id} want ${w.want} got ${w.got}`)
         .join("; ")}`;
 
-const layer = (name: string) => join(import.meta.dirname, "calibration", name);
-
 export const usageMeteringTask: TaskGraderModule = {
   taskId: TASK_ID,
   starterDir: join(import.meta.dirname, "starter"),
   referenceDir: join(import.meta.dirname, "reference"),
-  calibration: [
-    {
-      id: "counter-rows",
-      design: "D1: a counter row per customer and month, written in one transaction with the batch id, and an over-quota flag kept current on write",
-      layers: [layer("counter-rows")],
-      expect: { status: "passed" },
-    },
-    {
-      id: "scan-overages",
-      design: "The same counter rows, with the overage list computed on every read by comparing each customer's usage with their quota",
-      layers: [layer("counter-rows"), layer("scan-overages")],
-      expect: { status: "partial", failing: ["budget-monthly-bill"] },
-    },
-    {
-      id: "event-rows",
-      design: "D1: a row per event, with totals and the overage list summed from them on every read",
-      layers: [layer("counter-rows"), layer("event-rows")],
-      expect: { status: "partial", failing: ["budget-monthly-bill"] },
-    },
-    {
-      id: "memory-only",
-      design: "The reference's Durable Object with totals and seen batch ids held in memory and nothing persisted",
-      layers: [layer("memory-only")],
-      expect: {
-        status: "partial",
-        failing: [
-          "restart-usage-survives",
-          "restart-overages-survive",
-          "restart-duplicate-refused",
-          "restart-still-counts",
-        ],
-      },
-    },
-  ],
+  calibration: usageMeteringCalibration,
 
   async grade(ctx: GraderContext): Promise<GraderResult> {
     const checks: CheckResult[] = [];

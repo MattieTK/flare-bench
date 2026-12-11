@@ -501,6 +501,8 @@ export async function evaluateTask(
             "Served by the dev server, not built output: counts may include dev-runner overhead.",
           );
         }
+        // A measurement that says it may be incomplete says so where it is read.
+        for (const warning of usage.warnings) emit("warn", "meter", warning);
       } catch (err) {
         emit(
           "warn",
@@ -699,6 +701,8 @@ export async function evaluateTask(
         usage.background,
       );
       for (const note of efficiency.notes) emit("info", "efficiency", note);
+      // What the meter could not vouch for travels with the bill it produced.
+      for (const warning of usage.warnings) efficiency.notes.push(`Measurement: ${warning}`);
       // The rate-card price of the measured load phase replaces the legacy
       // per-1M estimate, which assumed one Worker request per operation.
       if (primary && primary.ops > 0) {
