@@ -298,6 +298,27 @@ async function startLocalServer(
 }
 
 /**
+ * Copies a stopped app's local state to where another will be served,
+ * without the runtime's record of what the first one did (its spans and
+ * logs, which the runtime keeps in the same directory).
+ *
+ * The record is left behind and not cleared afterwards, because a clear
+ * cannot be timed. The harness learns that an app is serving from a request
+ * the app answers, and an app may start work on that request. A clear sent
+ * the moment the answer arrives takes effect only after the spans already
+ * on their way have been written: measured on an app that begins moving
+ * 11,000 accounts on its first request, it removed half of what the move
+ * recorded in one run and all of it in another. Starting from no record
+ * keeps everything from the first request on.
+ */
+export function copyStateWithoutRecord(from: string, to: string): void {
+  rmSync(to, { recursive: true, force: true });
+  mkdirSync(join(to, ".."), { recursive: true });
+  const record = join(from, "v3", "observability");
+  cpSync(from, to, { recursive: true, filter: (source) => source !== record });
+}
+
+/**
  * Runs the app that is live before the candidate is deployed, lets the task
  * put data in through its API, stops it, and leaves its local state where
  * the candidate will be served: `persistDir`. Whatever was there (a
@@ -343,9 +364,7 @@ async function loadPredecessor(
     await new Promise((r) => setTimeout(r, 1500));
     const state = join(dir, ".cloudflare", "state");
     if (!existsSync(state)) throw new Error("the predecessor left no local state");
-    rmSync(into.persistDir, { recursive: true, force: true });
-    mkdirSync(join(into.persistDir, ".."), { recursive: true });
-    cpSync(state, into.persistDir, { recursive: true });
+    copyStateWithoutRecord(state, into.persistDir);
     return inherited;
   } finally {
     killProcessGroup(pid);
@@ -623,6 +642,8 @@ export async function evaluateTask(
     let recordStarted = false;
     if (taskModule.predecessor) {
       inherited = await loadPredecessor(taskModule.predecessor, { workDir, persistDir }, spec, sandboxEnv, emit);
+      // The predecessor's record did not come with its data, so the candidate's starts with its first request.
+      recordStarted = true;
       if (taskModule.afterUpgrade) {
         upgradeChecks.push(
           ...(await servedStage(
@@ -636,15 +657,7 @@ export async function evaluateTask(
                 category: "fault",
               },
             },
-            async (ctx) => {
-              const record = new LocalExplorer(ctx.baseUrl);
-              if (await record.available()) {
-                // The state came with the predecessor's record; it is not the candidate's.
-                await record.clear();
-                recordStarted = true;
-              }
-              return taskModule.afterUpgrade!(ctx);
-            },
+            (ctx) => taskModule.afterUpgrade!(ctx),
           )),
         );
       }

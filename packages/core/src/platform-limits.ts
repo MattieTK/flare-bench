@@ -24,6 +24,16 @@
  * the fact. This module is the list of those limits, each with the page it
  * was read from, and the audit that applies them to a run. Pure: the harness
  * fetches spans.
+ *
+ * The record is not always whole. An invocation that issues its calls a batch
+ * at a time (fifty or more at once) is recorded up to somewhere between 2,500
+ * and 2,900 calls; after that the rest of its calls, and its own span, are
+ * missing, while the same calls made one after another are all recorded
+ * (measured to 6,000). What is left are spans that name a parent the record
+ * does not hold. Those are counted for the invocation they name, so the
+ * figure for it is a floor, and the audit says how many there were
+ * (`incomplete`). A floor can show a limit was passed and cannot show it was
+ * kept: the subrequest limit is 10,000, above where such a record stops.
  */
 
 import type { CheckResult } from "./types.ts";
@@ -85,12 +95,42 @@ export interface LimitFinding {
   where: string;
 }
 
+/**
+ * Spans whose parent is named and is not in the record: lost by the runtime,
+ * or still running when the record was read.
+ */
+export interface IncompleteRecord {
+  /** Spans that name a parent the record does not hold. */
+  spans: number;
+  /** The different parents they name. */
+  parents: number;
+  traces: number;
+  /** The most of them in one trace. */
+  mostInOneTrace: number;
+  /** The most calls counted for one of those parents: the floor for an invocation that was not itself recorded. */
+  mostCalls: number;
+}
+
+/**
+ * A kill or a stop leaves a few spans without a parent in each trace it cut
+ * short: 169 in 24 traces for the ledger reference, and never more than 8
+ * in one. An invocation too large for the record leaves
+ * thousands in one. From this many in one trace the gap is reported as a
+ * warning, not only in the check.
+ */
+export const LARGE_GAP_SPANS = 1000;
+
+export const hasLargeGap = (audit: LimitAudit): boolean =>
+  (audit.incomplete?.mostInOneTrace ?? 0) >= LARGE_GAP_SPANS || (audit.incomplete?.mostCalls ?? 0) >= LARGE_GAP_SPANS;
+
 export interface LimitAudit {
   /** Every limit that was exceeded at least once, worst first relative to its limit. */
   exceeded: LimitFinding[];
   /** The highest value seen for every limit, exceeded or not: how close the run came. */
   peaks: Record<PlatformLimitId, number>;
   invocations: number;
+  /** Present when part of the record is missing, which makes the counts for those invocations floors. */
+  incomplete?: IncompleteRecord;
 }
 
 export interface LimitAuditOptions {
@@ -114,6 +154,11 @@ const attrStr = (s: ObservedSpan, key: string): string => {
  * call belongs to the nearest invocation above it, and a call from one
  * invocation into another (a Durable Object, a service binding) is one
  * subrequest of the caller.
+ *
+ * A span whose parent is named and not recorded belongs to an invocation
+ * the record does not hold, or holds only below that point. It is counted
+ * for a stand-in keyed by the missing parent, so calls that were made
+ * together are still counted together.
  */
 export function auditPlatformLimits(spans: ObservedSpan[], options: LimitAuditOptions = {}): LimitAudit {
   const engines = new Set(options.workflowServices ?? []);
@@ -137,16 +182,33 @@ export function auditPlatformLimits(spans: ObservedSpan[], options: LimitAuditOp
   const isHandler = (s: ObservedSpan): boolean =>
     s.kind === "http" || s.kind === "jsrpc" || s.kind === "scheduled" || (s.kind === "queue" && s.name === "queue") || s.kind === "websocket";
   const isInvocation = (s: ObservedSpan): boolean =>
-    s.name === "durable_object_subrequest" ||
-    ((s.parentId === null || !byId.has(s.parentId) || isHandler(s)) && !objectCallAbove(s));
+    s.name === "durable_object_subrequest" || ((s.parentId === null || isHandler(s)) && !objectCallAbove(s));
+  const orphaned = (s: ObservedSpan): boolean => s.parentId !== null && !byId.has(s.parentId);
+
+  /** Stand-ins for invocations known only from what was recorded beneath them. */
+  const unrecorded = new Map<string, ObservedSpan>();
+  const unrecordedAbove = (orphan: ObservedSpan): ObservedSpan => {
+    const id = orphan.parentId!;
+    let standIn = unrecorded.get(id);
+    if (!standIn) {
+      standIn = { ...orphan, spanId: id, parentId: null, name: UNRECORDED, kind: "unrecorded", attributes: null };
+      unrecorded.set(id, standIn);
+    }
+    return standIn;
+  };
 
   const ownerMemo = new Map<string, ObservedSpan | null>();
   /** The invocation a span ran in, or null inside a Workflows engine. For an invocation, the one that called it. */
   const ownerOf = (span: ObservedSpan): ObservedSpan | null => {
     const path: string[] = [];
+    let below = span;
     let cur = parentOf(span);
     let owner: ObservedSpan | null = null;
-    for (let depth = 0; cur && depth < 64; depth++) {
+    for (let depth = 0; depth < 64; depth++) {
+      if (!cur) {
+        if (orphaned(below)) owner = engines.has(below.service) ? null : unrecordedAbove(below);
+        break;
+      }
       const known = ownerMemo.get(cur.spanId);
       if (known !== undefined) {
         owner = known;
@@ -157,12 +219,14 @@ export function auditPlatformLimits(spans: ObservedSpan[], options: LimitAuditOp
         break;
       }
       path.push(cur.spanId);
+      below = cur;
       cur = parentOf(cur);
     }
     for (const id of path) ownerMemo.set(id, owner);
     return owner;
   };
   const describe = (inv: ObservedSpan): string => {
+    if (inv.kind === "unrecorded") return UNRECORDED;
     if (inv.name === "durable_object_subrequest") {
       const root = [...byId.values()].find((s) => s.traceId === inv.traceId && s.parentId === null);
       return root && root !== inv ? `a Durable Object request under ${describe(root)}` : "a Durable Object request";
@@ -216,7 +280,9 @@ export function auditPlatformLimits(spans: ObservedSpan[], options: LimitAuditOp
       name === "queue_send" ||
       name === "queue_sendBatch" ||
       // A call into another invocation: a Durable Object, or a Worker behind a service binding.
-      (span.parentId !== null && byId.has(span.parentId) && isInvocation(span));
+      (span.parentId !== null && byId.has(span.parentId) && isInvocation(span)) ||
+      // The same call into an object, when the invocation that made it was not recorded.
+      (name === "durable_object_subrequest" && orphaned(span));
     if (!isSubrequest) continue;
     const inv = ownerOf(span);
     if (!inv) continue;
@@ -232,11 +298,42 @@ export function auditPlatformLimits(spans: ObservedSpan[], options: LimitAuditOp
     observe("subrequests-per-invocation", t.sub, () => describe(t.inv));
   }
 
+  const orphans = spans.filter(orphaned);
+  const orphansIn = new Map<string, number>();
+  for (const s of orphans) orphansIn.set(s.traceId, (orphansIn.get(s.traceId) ?? 0) + 1);
+  let mostCalls = 0;
+  for (const t of perInvocation.values()) if (t.inv.kind === "unrecorded" && t.sub > mostCalls) mostCalls = t.sub;
+
   return {
     exceeded: [...over.values()].sort((a, b) => b.worst / b.limit.limit - a.worst / a.limit.limit),
     peaks,
     invocations: spans.filter(isInvocation).length,
+    ...(orphans.length > 0
+      ? {
+          incomplete: {
+            spans: orphans.length,
+            parents: new Set(orphans.map((s) => s.parentId)).size,
+            traces: orphansIn.size,
+            mostInOneTrace: Math.max(...orphansIn.values()),
+            mostCalls,
+          },
+        }
+      : {}),
   };
+}
+
+const UNRECORDED = "an invocation whose own span was not recorded";
+
+/** What a missing part of the record means for the counts, in a sentence; empty when the record is whole. */
+export function incompleteNote(audit: LimitAudit): string {
+  const gap = audit.incomplete;
+  if (!gap) return "";
+  const n = (v: number) => v.toLocaleString("en-US");
+  return (
+    `${n(gap.spans)} spans in ${n(gap.traces)} ${gap.traces === 1 ? "trace" : "traces"} name a parent that is not in the record ` +
+    `(lost by the runtime, or still running when it was read), so the counts for those invocations are floors` +
+    (gap.mostCalls > 0 ? `: at least ${n(gap.mostCalls)} subrequests in one of them` : "")
+  );
 }
 
 export const LIMITS_CHECK_ID = "platform-limits";
@@ -250,13 +347,13 @@ export function limitsCheck(audit: LimitAudit): CheckResult {
   const detail = passed
     ? `Most in one invocation: ${(Object.keys(PLATFORM_LIMITS) as PlatformLimitId[])
         .map((id) => `${audit.peaks[id].toLocaleString("en-US")} ${PLATFORM_LIMITS[id].label.replace(" in one invocation", "")} (limit ${PLATFORM_LIMITS[id].limit.toLocaleString("en-US")})`)
-        .join(", ")}; ${audit.invocations.toLocaleString("en-US")} invocations`
+        .join(", ")}; ${audit.invocations.toLocaleString("en-US")} invocations${audit.incomplete ? `. ${incompleteNote(audit)}` : ""}`
     : audit.exceeded
         .map(
           (f) =>
             `${f.worst.toLocaleString("en-US")} ${f.limit.label} in ${f.where}${f.occurrences > 1 ? ` and ${f.occurrences - 1} more` : ""}; the limit is ${f.limit.limit.toLocaleString("en-US")}. ${f.limit.consequence} The local runtime does not enforce this (${f.limit.source})`,
         )
-        .join(" | ");
+        .join(" | ") + (audit.incomplete ? ` | Also: ${incompleteNote(audit)}` : "");
   return {
     id: LIMITS_CHECK_ID,
     name: "No invocation does more than production allows",
