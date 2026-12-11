@@ -1,4 +1,5 @@
 import type { CliUsabilityReport } from "./cli-usability.ts";
+import type { TaskConfigSpec } from "./built-config.ts";
 import type { EfficiencyResult } from "./efficiency-score.ts";
 import type { ScaleProfile } from "./usage.ts";
 import type { MeasuredUsage } from "./usage-spans.ts";
@@ -64,6 +65,11 @@ export interface EvalTaskSpec {
     concurrency: number;
     faultTolerance: number;
   };
+  /**
+   * Requirements on the project's evaluated configuration (Build Output),
+   * optionally across several build contexts such as a mode or a Preview.
+   */
+  config?: TaskConfigSpec;
   /**
    * The production scale the task is designed for. Phase ids match the phases
    * the task's grader meters; projecting measured usage onto it gives the bill

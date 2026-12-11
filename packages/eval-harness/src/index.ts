@@ -10,3 +10,4 @@ export * from "./sandbox.ts";
 export * from "./usage-meter.ts";
 export * from "./baseline.ts";
 export * from "./cells.ts";
+export * from "./config-eval.ts";
