@@ -234,6 +234,21 @@ Two smaller additions serve the same purpose. A grader can define `afterRestart(
 
 ---
 
+### Designs, as measured
+
+When a brief leaves the architecture open, the first question about a result is what was built. Each graded result carries a `design` ([packages/core/src/design.ts](packages/core/src/design.ts)), put together from two things the harness already has: the configuration the build evaluated to, and the runtime spans of the workload.
+
+- **Declared** is every product the build output binds, exports or triggers on: `d1`, `kv`, `r2`, `queue`, `durable-object`, `cron`, `service-binding` and so on. Plain values and secrets are left out.
+- **Exercised** is every product the spans show in use at any point in the run. **Workload** is the subset used inside the metered phases, which is what the bill is projected from.
+- The **label** is the workload set, for example `d1 + durable-object`, or `worker only`. A product that is declared and never touched does not make it into the label; it is listed as declared and unused, which is how a design that binds one store and serves everything from another reads. A product used only outside the metered phases (a KV read during setup) is exercised and not part of the workload.
+- **Per operation**, for each phase: Worker requests, Durable Object requests, rows written, rows read, and KV, R2, queue and Workflow operations. These are the units the bill is made of, before any price is applied.
+
+`matrix report` groups cells by task and label under "Designs, as measured": how many cells chose each design, how many passed, how many went over budget, the median bill and its multiple of the reference, the range of rows written per operation of the task's hot phase, and which model and skills arm chose it. The range is there because the label does not decide the bill. In the calibration set for `usage-metering`, three of the four D1 solutions have the same label and bills of $119, $637 and $12,470.
+
+The fingerprint is read from what ran. It does not parse source, and it cannot be argued with by a comment or a README in the workspace. It says which products carried the workload and in what quantity; it does not say why, and two designs with the same label and the same counts can still differ in ways that matter (what they keep in memory, what happens on restart), which is what the checks are for.
+
+---
+
 ### Response contracts: the grader reads only what the brief defines
 
 A grader that tests `balance === 93` grades a guess unless the brief says what `balance` is. The first pilot (four sessions, Sonnet and Opus, with and without skills, on `edge-rate-ledger`) found exactly that: every session returned `balance` as units consumed, the grader meant units left, and the balance endpoint was read for `usedUnits` and `settledUnits`, names the prompt never mentioned. All four lost the same two checks. Auditing the other tasks found the same defect in three more: WebSocket `ack` and `sync` message shapes, `opLogCount`, `prunedOps` and `matches[].doc_id` in the CRDT task; the purge request's `originId` and where tags come from in the cache task; and in the plugin task the whole plugin calling convention, including `env.CAPABILITIES`. Only the ETL task's prompt named everything its grader read.
@@ -333,6 +348,28 @@ The budget sits between the second row and the third. `scan-overages` is the one
 The workload is built to the stated scale because the bill depends on it. All 10,000 customers have quotas and usage, so a scan is measured scanning 10,000 rows. The month is filled by an unmetered pass before the metered one, so a design is billed for adding to a total and not for creating one. The overage list is polled at its real rate of ten a second, so a response cached for a second or two is credited with exactly the reads it would save.
 
 Correctness is 17 checks: UTC month boundaries (including a timestamp written in another zone), invalid batches refused whole without using up their id, a retry after success, twelve simultaneous copies of one batch, forty simultaneous batches for the same five customers, the overage list following usage and quota changes within five seconds and in order, the invoice, exact totals after 200,000 events, and four checks after a restart. [test/usage-metering.test.ts](test/usage-metering.test.ts) runs the grader against an in-process implementation with each of eleven faults switched on and checks that the intended checks fail.
+
+**What four sessions built (pilot 5).** Sonnet 5.5 and Opus 5.5, each with and without the Cloudflare skills, one trial each, through the handoff harness. All four passed every check with a score of 100, in 3.4 to 6.0 minutes.
+
+| Model | Skills | Wall | Design, as measured | Rows written per batch | Measured bill | vs reference |
+| --- | --- | ---: | --- | ---: | ---: | ---: |
+| Sonnet 5.5 | none | 3.4 min | `durable-object` | 2 | $25.87 | 1.00× |
+| Sonnet 5.5 | cloudflare | 6.0 min | `durable-object` | 2 | $22.27 | 0.86× |
+| Opus 5.5 | none | 4.1 min | `durable-object` | 1 | $20.88 | 0.81× |
+| Opus 5.5 | cloudflare | 4.5 min | `durable-object` | 2 | $25.89 | 1.00× |
+
+Nobody chose the $119 design, let alone the $637 one. Every session arrived at the reference's shape (one SQLite Durable Object, a batch stored as one log entry, totals in memory, a periodic save) and each said why in the same terms: a counter row per customer would be about 20 rows written per batch, about $100 a month. With the volumes and a budget in the brief, both models do this arithmetic unprompted and get it right. Opus without skills beat the reference by keying its table on the batch id instead of carrying a second unique index, one row per batch instead of two; Sonnet with skills cached the overage list in the Worker for a second and cut Durable Object requests on that path by 90%. The skills arm changed nothing that was measured.
+
+**What the measurement missed.** The four designs differ most in when they save totals, and none of that work ran inside the metered workload, which sends 500 batches in under a second. Read from the source and worked out at the stated rate:
+
+| Session | Deferred work | Would add, per month |
+| --- | --- | ---: |
+| Opus, none | Every 30 seconds, one row holding the month's totals; hourly, delete batch ids older than 48 hours | about $5 |
+| Opus, cloudflare | Hourly, upsert every customer whose total changed; delete log rows after 7 days | about $12 |
+| Sonnet, none | Every 4,000 batches, upsert every changed customer and delete the 4,000 log rows | about $18 |
+| Sonnet, cloudflare | 60 seconds after a write, upsert every changed customer (about 2,100 a minute at the stated rate) and delete the log rows | about $94 |
+
+So the bills are nearer $26, $38, $43 and $116 than the $21 to $26 measured: all still under the budget, but a spread of more than four times where the benchmark reported none. Work done on a timer, or on every Nth request with N larger than the workload, is not in the bill. The fingerprint could not show it either: all four have the same label and the same per-operation counts.
 
 Not measured: rows deleted when the reference prunes batch ids older than the retry window (the run is far shorter than the window), which would add about $5 a month to it; and stored bytes, as elsewhere.
 
