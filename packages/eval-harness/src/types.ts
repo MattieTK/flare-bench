@@ -54,6 +54,13 @@ export interface TaskGraderModule {
   starterDir: string;
   referenceDir: string;
   grade(ctx: GraderContext): Promise<GraderResult>;
+  /**
+   * Checks the app as built for another context (a mode, a Preview), served
+   * locally at `ctx.baseUrl`. Called once for each of the task's contexts
+   * marked `probe`. Local state is shared with the production run, so use
+   * ids that cannot collide with it.
+   */
+  probeContext?(contextId: string, ctx: GraderContext): Promise<CheckResult[]>;
 }
 
 export interface EvaluateTaskOptions {

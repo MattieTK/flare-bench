@@ -48,6 +48,29 @@ const d1 = (op: string, sql: string, read: number, written: number, batch?: numb
   });
 
 describe("usageFromSpans", () => {
+  it("counts a request whose own span was never stored, once, from its children", () => {
+    const kept = span("http", "POST");
+    const child = (parentId: string, traceId: string) =>
+      span("kv", "kv_get", { parentId, traceId });
+    const usage = usageFromSpans([
+      kept,
+      child(kept.spanId, kept.traceId),
+      child("lost-1", "trace-a"),
+      child("lost-1", "trace-a"),
+      child("lost-2", "trace-b"),
+    ]);
+    expect(usage.inferredRequests).toBe(2);
+    expect(usage.counters.workerRequests).toBe(3);
+  });
+
+  it("does not infer a request when the parent is in another phase's spans", () => {
+    const root = span("http", "POST");
+    const late = span("kv", "kv_get", { parentId: root.spanId, traceId: root.traceId });
+    const usage = usageFromSpans([late], { ancestry: [root, late] });
+    expect(usage.inferredRequests).toBe(0);
+    expect(usage.counters.workerRequests).toBe(0);
+  });
+
   it("counts Worker requests at the root only", () => {
     const root = span("http", "GET", { attrs: { "http.response.status_code": 200 } });
     const viaBinding = span("http", "GET", { parentId: root.spanId, service: "other" });

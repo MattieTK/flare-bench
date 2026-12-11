@@ -185,7 +185,7 @@ describe("count assertions", () => {
         kind: "count",
         of: "bindings",
         type: ["d1", "r2"],
-        where: { name: { matches: "^(LEDGER|AUDIT)_" } },
+        where: { key: { matches: "^(LEDGER|AUDIT)_" } },
         min: 2,
         max: 2,
       }).passed,
@@ -193,6 +193,18 @@ describe("count assertions", () => {
     expect(
       run({ id: "b", description: "", kind: "count", of: "triggers", where: { maxBatchSize: { atLeast: 100 } } }).passed,
     ).toBe(false);
+  });
+
+  it("separates a binding's key from the name of the resource it binds", () => {
+    const by = (where: Record<string, string>) =>
+      run({ id: "x", description: "", kind: "count", of: "bindings", where, min: 1, max: 1 }).passed;
+    // AUDIT_R2 binds the bucket "audit-r2".
+    expect(by({ key: "AUDIT_R2" })).toBe(true);
+    expect(by({ name: "audit-r2" })).toBe(true);
+    expect(by({ name: "AUDIT_R2" })).toBe(false);
+    // TIER_KV names no resource, so its name is its key.
+    expect(by({ name: "TIER_KV" })).toBe(true);
+    expect(by({ key: "LEDGER_DB", id: "11111111-1111-1111-1111-111111111111" })).toBe(true);
   });
 
   it("counts Workers and restricts to one Worker", () => {

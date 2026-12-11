@@ -1,4 +1,5 @@
 import { TASK_CONTRACTS } from "./task-contracts.ts";
+import { PREVIEW_SAFE_ORDERS } from "./task-preview-safe-orders.ts";
 import type { EvalTaskSpec } from "./types.ts";
 
 export const EVAL_TASKS: EvalTaskSpec[] = [
@@ -428,6 +429,7 @@ Required HTTP API:
    - If tenant circuit breaker is open, return 503 JSON { ok: false, error: "circuit_open" }.
 6. GET /v1/tenants/:tenantId/audit -> returns recent execution audit log + R2/cache metrics.`,
   },
+  PREVIEW_SAFE_ORDERS,
 ];
 
 export function getEvalTaskById(taskId: string): EvalTaskSpec | undefined {

@@ -1,0 +1,79 @@
+{
+  "rootConfig": {
+    "producer": {
+      "name": "@cloudflare/vite-plugin",
+      "version": "2.0.0-rc.10"
+    },
+    "buildContext": {
+      "isPreview": false,
+      "mode": "staging"
+    }
+  },
+  "workers": [
+    {
+      "dir": "default",
+      "config": {
+        "name": "orders-staging",
+        "compatibilityDate": "2026-12-03",
+        "compatibilityFlags": [
+          "nodejs_compat"
+        ],
+        "triggers": [
+          {
+            "type": "queue",
+            "name": "order-events-staging",
+            "maxBatchSize": 10,
+            "maxBatchTimeout": 1
+          },
+          {
+            "type": "scheduled",
+            "schedule": "0 3 * * *"
+          }
+        ],
+        "observability": {
+          "enabled": true
+        },
+        "env": {
+          "BILLING": {
+            "type": "worker",
+            "worker": "billing-staging"
+          },
+          "ORDERS_DB": {
+            "type": "d1",
+            "name": "orders-staging",
+            "id": "33333333-3333-4333-8333-333333333333"
+          },
+          "SETTINGS_KV": {
+            "type": "kv",
+            "id": "33333333333333333333333333333333"
+          },
+          "RECEIPTS": {
+            "type": "r2",
+            "name": "order-receipts-staging"
+          },
+          "ORDER_EVENTS": {
+            "type": "queue",
+            "name": "order-events-staging"
+          },
+          "RUNTIME": {
+            "type": "json",
+            "value": {
+              "preview": false
+            }
+          }
+        },
+        "exports": {
+          "InventoryDO": {
+            "type": "durable-object",
+            "storage": "sqlite"
+          }
+        },
+        "manifest": {
+          "type": "partial",
+          "mainModule": "index.js",
+          "modules": {}
+        }
+      }
+    }
+  ]
+}

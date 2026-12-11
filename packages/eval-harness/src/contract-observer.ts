@@ -18,13 +18,18 @@ import {
  */
 export class ContractObserver {
   private readonly reads = new Map<string, ContractRead>();
-  private readonly origin: string;
+  private readonly origins = new Set<string>();
 
   constructor(
     baseUrl: string,
     private readonly contract: ApiContract | undefined,
   ) {
-    this.origin = new URL(baseUrl).origin;
+    this.watch(baseUrl);
+  }
+
+  /** Also observes responses from another server running the same app (another build context). */
+  watch(baseUrl: string): void {
+    this.origins.add(new URL(baseUrl).origin);
   }
 
   private record(endpoint: string, kind: ContractRead["kind"], path: string, present: boolean): void {
@@ -101,7 +106,7 @@ export class ContractObserver {
       try {
         const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
         // The runtime's own endpoints are the harness talking to workerd, not to the app.
-        if (url.origin !== this.origin || url.pathname.startsWith("/cdn-cgi/")) return res;
+        if (!this.origins.has(url.origin) || url.pathname.startsWith("/cdn-cgi/")) return res;
         const method = init?.method ?? (typeof input === "object" && "method" in input ? input.method : "GET");
         return this.observeResponse(res, this.endpointFor(method, url.pathname));
       } catch {

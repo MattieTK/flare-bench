@@ -70,6 +70,21 @@ export const REFERENCE_BASELINES: Record<string, ReferenceBaseline> = {
     "rateCardRetrievedAt": "2026-12-09",
     "measuredAt": "2026-12-09T02:47:22.082Z"
   },
+  "preview-safe-orders": {
+    "taskId": "preview-safe-orders",
+    "monthlyUsd": 58.1366,
+    "phases": [
+      {
+        "phaseId": "order",
+        "usdPerMillionOps": 19.3789
+      }
+    ],
+    "runs": 3,
+    "spread": 0.0004,
+    "fingerprint": "f315cf30603ae5ce",
+    "rateCardRetrievedAt": "2026-12-09",
+    "measuredAt": "2026-12-09T03:38:43.028Z"
+  },
   "sandboxed-plugin-mesh": {
     "taskId": "sandboxed-plugin-mesh",
     "monthlyUsd": 85.1176,

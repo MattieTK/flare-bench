@@ -53,6 +53,11 @@ export interface SpanUsage {
   topQueries: QueryStat[];
   /** Span names the mapper does not recognise, so gaps are visible. */
   unmapped: Record<string, number>;
+  /**
+   * Worker requests counted from their children because the request's own
+   * span was never stored. Included in `counters.workerRequests`.
+   */
+  inferredRequests: number;
   spans: number;
 }
 
@@ -236,8 +241,17 @@ export function usageFromSpans(
   let upgrades = 0;
   let hibernatableEvents = 0;
 
+  // The local runtime does not always store the span of the invocation
+  // itself: a request that calls a service binding with nothing behind it
+  // keeps its children and loses its root (seen with cf 1.0.0-rc.9). Each
+  // parent that is referenced and absent is one such invocation.
+  const lostParents = new Set<string>();
+
   for (const span of spans) {
     const { name, kind } = span;
+    if (span.parentId !== null && !byId.has(span.parentId)) {
+      lostParents.add(`${span.traceId}:${span.parentId}`);
+    }
 
     // ---- invocations -------------------------------------------------
     if (kind === "http") {
@@ -387,7 +401,16 @@ export function usageFromSpans(
     .sort((a, b) => b.rowsRead + b.rowsWritten - (a.rowsRead + a.rowsWritten))
     .slice(0, options.topQueries ?? 8);
 
-  return { counters, unpriced, topQueries, unmapped, spans: spans.length };
+  counters.workerRequests += lostParents.size;
+
+  return {
+    counters,
+    unpriced,
+    topQueries,
+    unmapped,
+    inferredRequests: lostParents.size,
+    spans: spans.length,
+  };
 }
 
 export interface PhaseWindow {
@@ -445,6 +468,8 @@ export interface MeasuredUsage {
   topQueries: QueryStat[];
   unpriced: Record<string, number>;
   spans: number;
+  /** Worker requests counted from their children; see `SpanUsage`. */
+  inferredRequests?: number;
   /** Reasons the measurement may be incomplete. Empty means trusted. */
   warnings: string[];
 }
