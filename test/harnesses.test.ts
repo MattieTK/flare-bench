@@ -28,8 +28,10 @@ import {
   resolveSkillBundle,
   resolveSkillsVariant,
   runHarnessSession,
+  sessionInvalidReasons,
   SKILL_BUNDLES,
   SKILLS_REF_MARKER,
+  type HarnessSessionResult,
   type ResolvedSkillBundle,
 } from "@flare-bench/eval-harness";
 
@@ -170,6 +172,42 @@ describe("Claude Code transcript", () => {
     });
     const res = parseClaudeCodeTranscript(read);
     expect(res.skillFilesRead).toEqual(["durable-objects/references/rules.md"]);
+  });
+});
+
+describe("a Claude Code session that never reached its model", () => {
+  // The pinned CLI (2.1.337) run in a cell container with a key that is not
+  // one: a start event, the CLI's own error as an assistant message, a result.
+  const parsed = parseClaudeCodeTranscript(fixture("claude-code-invalid-key.jsonl"));
+
+  it("is an error that says why", () => {
+    expect(parsed.telemetry.exit).toBe("error");
+    expect(parsed.telemetry.errorMessage).toBe("Invalid API key · Fix external API key");
+    expect(parsed.session.hasInit).toBe(true);
+    expect(parsed.session.authSource).toBe("ANTHROPIC_API_KEY");
+  });
+
+  it("counts no turn: the message in it is the harness's, not the model's", () => {
+    // The CLI itself reports num_turns: 1 for this.
+    expect(parsed.reportedTurns).toBe(1);
+    expect(parsed.telemetry.turns).toBe(0);
+    expect(parsed.telemetry.toolCalls).toBe(0);
+  });
+
+  it("is not counted for its variant", () => {
+    const reasons = sessionInvalidReasons({
+      audit: { ok: true, audited: true, problems: [] },
+      telemetry: parsed.telemetry,
+    } as unknown as HarnessSessionResult);
+    expect(reasons).toEqual(["The session produced no model turn (Invalid API key · Fix external API key)."]);
+  });
+
+  it("still counts the turns a session had before its provider failed", () => {
+    const lines = fixture("claude-code-skills-on.jsonl").trimEnd().split("\n");
+    const error = fixture("claude-code-invalid-key.jsonl").trimEnd().split("\n")[1];
+    const result = lines.pop()!;
+    const withError = parseClaudeCodeTranscript([...lines, error, result].join("\n"));
+    expect(withError.telemetry.turns).toBe(2);
   });
 });
 
