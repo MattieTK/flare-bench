@@ -46,6 +46,20 @@ export const SWEEP: "due" | "every" = "due";
  */
 export const AHEAD_MS = 75_000;
 
+/**
+ * How a sweep finds an account whose alarm was lost for a time still to
+ * come. `"looks-ahead"`: it does not have to find it. It wakes every account
+ * due before the sweep after it, whether or not its alarm is there. The
+ * other two wake the accounts that are already late, and every account when
+ * they judge that the build before this one has been back. `"on-start"`
+ * judges it by the feed's object having started since it last swept. An
+ * object starts again under new code, and also whenever it has been idle:
+ * every minute of a quiet night. A number of milliseconds judges it by no
+ * sweep having run for that long. That is right about a rollback that lasts
+ * past a trigger and wrong about one that does not.
+ */
+export const LOST_ALARMS: "looks-ahead" | "on-start" | number = "looks-ahead";
+
 /** How many accounts the feed wakes together. */
 export const SWEEP_PAGE = 50;
 

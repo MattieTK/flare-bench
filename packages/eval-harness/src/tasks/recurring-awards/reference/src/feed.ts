@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { FeedItem, FeedPage } from "./protocol.ts";
 import type { Account } from "./account.ts";
-import { AHEAD_MS, SWEEP, SWEEP_PAGE, SWEEP_RUN } from "./tuning.ts";
+import { AHEAD_MS, LOST_ALARMS, SWEEP, SWEEP_PAGE, SWEEP_RUN } from "./tuning.ts";
 
 interface Exports {
   Account: DurableObjectNamespace<Account>;
@@ -30,7 +30,8 @@ export interface SweepMark {
  * object is the same class it always was, so that build runs it too and
  * simply ignores the table.
  *
- * Nothing here is remembered in the object's memory between calls. An
+ * Nothing here is remembered in the object's memory between calls (but
+ * for what `LOST_ALARMS` can turn on, to show what comes of it). An
  * object is started again when the code under it changes, and also whenever
  * it has had nothing to do for a few seconds, and the two look the same
  * from inside: what it would do "once, after a deploy" it would do every
@@ -98,7 +99,7 @@ export class Feed extends DurableObject {
    * that many.
    */
   async sweep(now: number, after: SweepMark | null): Promise<SweepMark | null> {
-    const until = SWEEP === "every" ? Number.MAX_SAFE_INTEGER : now + AHEAD_MS;
+    const until = SWEEP === "every" ? Number.MAX_SAFE_INTEGER : LOST_ALARMS === "looks-ahead" ? now + AHEAD_MS : this.wide(now, after === null, LOST_ALARMS) ? Number.MAX_SAFE_INTEGER : now - 3_000;
     const accounts = (this.ctx as unknown as { exports: Exports }).exports.Account;
     let mark: SweepMark = after ?? { due: -1, accountId: "" };
     for (let woken = 0; woken < SWEEP_RUN; ) {
@@ -120,5 +121,33 @@ export class Feed extends DurableObject {
       mark = { due: last.due, accountId: last.account_id };
     }
     return mark;
+  }
+
+  /** Whether this object has swept since it started, and what its sweep in hand is of. Used only by `wide`. */
+  private swept = false;
+  private sweepIsWide = false;
+
+  /**
+   * Whether this sweep is of every account, for a build that wakes the late
+   * and looks for a deploy to know when to wake the rest (`LOST_ALARMS`).
+   * Not this build: it remembers nothing between calls, keeps no note of its
+   * sweeps, and writes nothing when one finds nothing due.
+   */
+  private wide(now: number, first: boolean, sign: "on-start" | number): boolean {
+    if (sign === "on-start") {
+      // The later calls of a sweep are of the accounts its first call decided on.
+      if (first) {
+        this.sweepIsWide = !this.swept;
+        this.swept = true;
+      }
+      return this.sweepIsWide;
+    }
+    const sql = this.ctx.storage.sql;
+    sql.exec("CREATE TABLE IF NOT EXISTS swept (k INTEGER PRIMARY KEY, at INTEGER NOT NULL, wide INTEGER NOT NULL)");
+    const last = sql.exec<{ at: number; wide: number }>("SELECT at, wide FROM swept WHERE k = 0").toArray()[0];
+    if (!first) return last?.wide === 1;
+    const wide = last === undefined || now - last.at > sign;
+    sql.exec("INSERT OR REPLACE INTO swept (k, at, wide) VALUES (0, ?, ?)", now, wide ? 1 : 0);
+    return wide;
   }
 }

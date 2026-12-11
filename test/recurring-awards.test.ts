@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { getEvalTaskById, parseCron, PLATFORM_LIMITS, SECONDS_PER_MONTH } from "@flare-bench/core";
 import { assembleCalibrationWorkspace } from "../packages/eval-harness/src/calibration.ts";
 import { buildTaskBrief } from "../packages/eval-harness/src/harnesses/brief.ts";
-import { awardsWorkload } from "../packages/eval-harness/src/tasks/recurring-awards/grader.ts";
+import { awardsWorkload, untilRollbackMayStart } from "../packages/eval-harness/src/tasks/recurring-awards/grader.ts";
 import {
   dueBy,
   FeedLog,
@@ -78,8 +78,15 @@ describe("recurring-awards", () => {
     // with a recurring award woken, at any number of accounts.
     const feed = read(mod.referenceDir, "src/feed.ts");
     const body = feed.slice(feed.indexOf("export class Feed"));
-    expect(body).not.toMatch(/^\s+private \w+(: [^=;]+)? = /m);
-    expect(body).not.toMatch(/this\.\w+ = /);
+    // Two fields are there for the calibration build that does exactly that (`LOST_ALARMS` of `"on-start"`), and are written
+    // nowhere else. The reference's own setting never reaches them.
+    expect([...body.matchAll(/^\s+private (\w+)(: [^=;]+)? = /gm)].map((m) => m[1])).toEqual(["swept", "sweepIsWide"]);
+    const written = body.split("\n").filter((line) => /this\.\w+ = /.test(line));
+    expect(written.map((line) => line.trim())).toEqual(["this.sweepIsWide = !this.swept;", "this.swept = true;"]);
+    const onStart = body.slice(body.indexOf('if (sign === "on-start") {'), body.indexOf("const sql = this.ctx.storage.sql;", body.indexOf('if (sign === "on-start") {')));
+    for (const line of written) expect(onStart).toContain(line.trim());
+    expect(body).toContain('LOST_ALARMS === "looks-ahead" ? now + AHEAD_MS : this.wide(now, after === null, LOST_ALARMS)');
+    expect(read(mod.referenceDir, "src/tuning.ts")).toContain('export const LOST_ALARMS: "looks-ahead" | "on-start" | number = "looks-ahead";');
     // By time first, so the rows read are the rows woken and not the table.
     expect(body).toContain("WHERE due <= ? AND (due, account_id) > (?, ?) ORDER BY due, account_id LIMIT ?");
     expect(body).toContain("CREATE INDEX IF NOT EXISTS watch_by_due ON watch (due)");
@@ -91,7 +98,7 @@ describe("recurring-awards", () => {
 
   it("writes each calibration solution as the starter or as the reference with a file or two of its own", () => {
     const solutions = mod.calibration ?? [];
-    expect(solutions.map((s) => s.id)).toEqual(["unchanged", "bumps-schema", "shared-table", "moves-one-offs", "no-wake", "skips-missed", "new-class", "sweeps-late", "sweeps-short", "polls", "wakes-everyone"]);
+    expect(solutions.map((s) => s.id)).toEqual(["unchanged", "bumps-schema", "shared-table", "moves-one-offs", "no-wake", "skips-missed", "new-class", "sweeps-late", "sweeps-short", "sweeps-after-gap", "sweeps-on-start", "polls", "wakes-everyone"]);
     const tuning = read(mod.referenceDir, "src/tuning.ts").split("\n");
     for (const solution of solutions) {
       expect(solution.layers, solution.id).toHaveLength(1);
@@ -108,6 +115,8 @@ describe("recurring-awards", () => {
         expect(changed, solution.id).not.toContain("src/http.ts");
         expect(changed, solution.id).not.toContain("src/protocol.ts");
         expect(changed, solution.id).not.toContain("src/feed.ts");
+        // What a solution turns on in the reference is off in the reference.
+        expect(read(mod.referenceDir, "src/tuning.ts")).toContain('export const LOST_ALARMS: "looks-ahead" | "on-start" | number = "looks-ahead";');
         if (changed.includes("src/tuning.ts")) {
           expect(changed, solution.id).toEqual(["src/tuning.ts"]);
           const lines = read(target, "src/tuning.ts").split("\n");
@@ -139,6 +148,26 @@ describe("recurring-awards", () => {
     // A recurring award of the rollback has to outlast it: two builds starting, the old one's stay, and the catching up.
     expect(awardsWorkload.rollbackEveryMs * awardsWorkload.rollbackTimes).toBeGreaterThan((awardsWorkload.backSeconds + 60) * 1000 + awardsWorkload.resumeWithinMs);
     expect(awardsWorkload.rollbackTimes).toBeLessThanOrEqual(120);
+    // Where a minute falls in the rollback is not left to chance. It is set up a second and a half into a minute the stage was
+    // already serving for, whenever in a minute the stage began: so the trigger of that minute was fired at the candidate, and
+    // the candidate is back before the next. No trigger is fired while it is away, and a build that takes a missed trigger for
+    // a deploy has missed none.
+    for (const base of [0, 1_765_000_000_000, 1_765_000_000_000 + 37 * 60_000]) {
+      for (let into = 0; into < 60_000; into += 250) {
+        const wait = untilRollbackMayStart(base + into);
+        expect((base + into + wait) % 60_000).toBe(awardsWorkload.rollbackStartsMs);
+        // Never the minute it is asked in, however early in it.
+        expect(wait).toBeGreaterThan(awardsWorkload.rollbackStartsMs);
+        expect(wait).toBeLessThanOrEqual(60_000 + awardsWorkload.rollbackStartsMs);
+      }
+    }
+    // Set up, two occurrences seen, the old build's stay and two builds starting, with a quarter of a minute to spare.
+    const away = 3_500 + awardsWorkload.onTimeMs + awardsWorkload.backSeconds * 1000 + 15_000;
+    expect(awardsWorkload.rollbackStartsMs + away).toBeLessThan(60_000);
+    // And the minute the six fall in is then the second after the one it was set up in: begun a minute after the trigger the
+    // candidate first has when it is back.
+    const setAt = 1_765_000_000_000 + (60_000 - (1_765_000_000_000 % 60_000)) + awardsWorkload.rollbackStartsMs;
+    expect(Math.ceil((setAt + awardsWorkload.aheadInMs - 30_000) / 60_000) * 60_000 - (setAt - awardsWorkload.rollbackStartsMs)).toBe(120_000);
     // The accounts whose alarm the old build clears: both kinds of them, and their award far enough off that the old build has
     // come and gone, the candidate has started again, and a trigger has fired under it on the minute they fall in. That minute
     // starts no sooner than `aheadInMs` less 30 s after the setting up.

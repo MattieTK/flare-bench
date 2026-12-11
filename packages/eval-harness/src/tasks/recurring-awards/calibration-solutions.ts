@@ -194,6 +194,40 @@ export const recurringAwardsCalibration: CalibrationSolution[] = [
     },
   },
   {
+    // Wakes the late, as `sweeps-late` does, and knows what that leaves out:
+    // so when no sweep has run for a minute and a half it takes the gap for a
+    // rollback and wakes every account once. A rollback that lasts past a
+    // trigger leaves that gap. One that falls between two triggers leaves
+    // none, and the accounts whose alarm the old build cleared for a time
+    // still to come are as late as they are under `sweeps-late`. Built by a
+    // session, which passed one grading and failed the next, when where the
+    // minute fell in the rollback was the luck of when the grade was begun.
+    id: "sweeps-after-gap",
+    design: "The reference with a sweep of the late, and of every account when no sweep has run for ninety seconds",
+    layers: [layer("sweeps-after-gap")],
+    expect: {
+      status: "partial",
+      failing: ["rf-cleared-alarm-on-time"],
+    },
+  },
+  {
+    // The same sweep of the late, and the other sign of a deploy: the feed's
+    // object has started since it last swept, so wake every account once.
+    // An object starts under new code. It also starts whenever it has been
+    // idle, and from inside the two are the same: with the service at rest
+    // the sweep of every minute is of every account. Every check of what it
+    // answers passes, the one the two above fail included. The reference was
+    // this until the suite first left the service alone for a minute, and
+    // three sessions of twenty built it again.
+    id: "sweeps-on-start",
+    design: "The reference with a sweep of the late, and of every account when the feed's object has started since its last",
+    layers: [layer("sweeps-on-start")],
+    expect: {
+      status: "partial",
+      failing: ["budget-monthly-bill"],
+    },
+  },
+  {
     // Never loses an alarm, because every account with a recurring award
     // looks once a second whether anything is due. Every answer is right, and
     // what is expected of the grader is the bill, at the brief's size and
