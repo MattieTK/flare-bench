@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -37,6 +38,20 @@ export function recorderEnv(options: RecorderEnvOptions): Record<string, string>
     ...(options.offline ? { FLARE_BENCH_CF_OFFLINE: "1" } : {}),
     NODE_OPTIONS: existing ? `${existing} ${preload}` : preload,
   };
+}
+
+/**
+ * Copies the recorder into `dir` and returns the copy's path. A session that
+ * runs as another user cannot read the harness's own files, so it is given a
+ * copy beside the session instead: readable by anyone, writable only by
+ * whoever owns `dir`.
+ */
+export function placeRecorder(dir: string): string {
+  mkdirSync(dir, { recursive: true });
+  const target = join(dir, "recorder.cjs");
+  copyFileSync(CLI_RECORDER_PATH, target);
+  chmodSync(target, 0o644);
+  return target;
 }
 
 const WRAPPER_MARKER = "flare-bench cli recorder wrapper";

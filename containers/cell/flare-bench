@@ -1,0 +1,3 @@
+#!/bin/sh
+# The harness CLI inside the cell image.
+cd /opt/flare-bench && exec tsx packages/cli/src/index.ts "$@"

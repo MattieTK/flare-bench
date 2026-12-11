@@ -1,10 +1,18 @@
 #!/usr/bin/env node
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   analyzeCliUsage,
   auditArm,
+  CELL_AGENT_USER,
+  CELL_IMAGE_PINS,
+  cellImageTag,
+  DEFAULT_CELL_LIMITS,
+  dockerRunArgs,
+  harnessPackages,
   compareAxis,
   EVAL_TASKS,
   expandMatrix,
@@ -28,7 +36,17 @@ import {
 } from "@flare-bench/core";
 import {
   armExpectationFor,
+  cellPaths,
   collectCellResults,
+  cellImageContextDigest,
+  cellImageContextFiles,
+  checkSessionIsolation,
+  containerCellRunner,
+  dockerAvailable,
+  dockerExec,
+  ensureCellImage,
+  exportCell,
+  taskDepsManifest,
   evaluateAllTasks,
   evaluateTasksInDocker,
   getHarnessAdapter,
@@ -40,6 +58,7 @@ import {
   recorderEnv,
   renderBaselinesModule,
   resolveSkillsVariant,
+  runCell,
   runHarnessSession,
   runMatrix,
   SKILL_BUNDLES,
@@ -65,6 +84,9 @@ Commands:
   matrix axes
   matrix plan [--id <name>] [--tasks <ids|all>] [--harnesses <ids>] [--models <ids|aliases>] [--skills <ids>] [--trials <n>] [--seed <n>] [--max-minutes <n>] [--out <file>]
   matrix run --plan <plan.json> [--work <dir>] [--only <text>] [--cell <id>]... [--concurrency <n>] [--limit <n>] [--isolation auto|home|flags]
+             [--container [--cpus <n>] [--memory-mb <n>] [--network <name>] [--pass-env <NAME>]... [--mount <src>:<dst>]... [--rebuild-image]]
+             [--bin <harness>=<path>]... [--session-env <KEY>=<VALUE>]...
+  matrix image [--build] [--rebuild] [--harnesses <ids>] [--check]    The cell image for this checkout: tag, pins, whether it exists
   matrix stage --plan <plan.json> --cell <id> [--work <dir>]          Stage a cell without running it (handoff)
   matrix grade --cell-dir <dir> [--wall-ms <n> --turns <n> --tool-calls <n> --total-tokens <n> --cost-usd <x> --driver <text>]
   matrix collect --work <dir> [--out <results.json>]
@@ -92,6 +114,27 @@ function csv(value: string | undefined): string[] {
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
+}
+
+/** The checkout this CLI is running from. */
+const REPO_ROOT = resolve(import.meta.dirname, "..", "..", "..");
+
+/** Parses repeated `key=value` flags. */
+function parsePairs(values: string[] | undefined, flag: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const item of values ?? []) {
+    const eq = item.indexOf("=");
+    if (eq <= 0) throw new Error(`${flag} takes <name>=<value>, got "${item}"`);
+    out[item.slice(0, eq)] = item.slice(eq + 1);
+  }
+  return out;
+}
+
+function parseHarnessList(value: string | undefined): HarnessId[] | undefined {
+  if (!value) return undefined;
+  const ids = value.split(",").map((s) => s.trim()).filter(Boolean) as HarnessId[];
+  harnessPackages(ids); // throws on a harness with no pinned CLI
+  return ids;
 }
 
 function logEvent(ev: LiveRunEvent): void {
@@ -321,6 +364,16 @@ async function main(): Promise<void> {
         isolation: { type: "string", default: "auto" },
         "cache-dir": { type: "string" },
         out: { type: "string" },
+        bin: { type: "string", multiple: true },
+        "session-env": { type: "string", multiple: true },
+        container: { type: "boolean", default: false },
+        cpus: { type: "string" },
+        "memory-mb": { type: "string" },
+        network: { type: "string" },
+        "pass-env": { type: "string", multiple: true },
+        mount: { type: "string", multiple: true },
+        "image-harnesses": { type: "string" },
+        "rebuild-image": { type: "boolean", default: false },
       },
     });
     if (!values.plan) throw new Error("--plan <plan.json> is required (see `matrix plan --out`)");
@@ -343,6 +396,10 @@ async function main(): Promise<void> {
       },
       isolation: values.isolation as "auto" | "home" | "flags",
       onEvent: logEvent,
+      bins: parsePairs(values.bin, "--bin") as Partial<Record<HarnessId, string>>,
+      // Not for secrets: these values are visible in process listings. A
+      // credential the harness needs is passed by name with --pass-env.
+      sessionEnv: parsePairs(values["session-env"], "--session-env"),
     };
 
     if (sub === "stage") {
@@ -368,7 +425,39 @@ async function main(): Promise<void> {
     }
 
     const concurrency = Number.parseInt(values.concurrency ?? "1", 10) || 1;
-    if (concurrency > 1) {
+    let containerRunner: ReturnType<typeof containerCellRunner> | undefined;
+    if (values.container) {
+      if (!dockerAvailable()) throw new Error("--container needs a running Docker daemon");
+      const image = await ensureCellImage({
+        repoRoot: REPO_ROOT,
+        harnesses: parseHarnessList(values["image-harnesses"]),
+        rebuild: values["rebuild-image"],
+        onLine: (line) => console.error(`[image] ${line}`),
+      });
+      console.error(`${image.built ? "Built" : "Using"} cell image ${image.tag}`);
+      const mounts = (values.mount ?? []).map((m) => {
+        const [source, target, mode] = m.split(":");
+        if (!source || !target) throw new Error(`--mount takes <host path>:<container path>[:rw], got "${m}"`);
+        return { source: resolve(source), target, readonly: mode !== "rw" };
+      });
+      containerRunner = containerCellRunner({
+        image,
+        planFile: resolve(values.plan),
+        limits: {
+          ...(values.cpus ? { cpus: Number(values.cpus) } : {}),
+          ...(values["memory-mb"] ? { memoryMb: Number.parseInt(values["memory-mb"], 10) } : {}),
+        },
+        network: values.network,
+        passEnv: values["pass-env"],
+        mounts,
+        innerArgs: [
+          ...(values.bin ?? []).flatMap((b) => ["--bin", b]),
+          ...(values["session-env"] ?? []).flatMap((e) => ["--session-env", e]),
+        ],
+        onLine: (cell, line) => console.error(`[${cell.id}] ${line}`),
+      });
+    }
+    if (concurrency > 1 && !containerRunner) {
       // Seen in the first pilot: two sessions took the same port, and one ran
       // `pkill -f workerd`, stopping every other cell's server.
       console.error(
@@ -377,6 +466,7 @@ async function main(): Promise<void> {
     }
     const summary = await runMatrix(cells, {
       ...options,
+      ...(containerRunner ? { runCell: containerRunner } : {}),
       concurrency,
       ...(values.limit ? { limit: Number.parseInt(values.limit, 10) } : {}),
       onCell: (o) => {
@@ -400,6 +490,180 @@ async function main(): Promise<void> {
       `${summary.results.length} graded (${summary.resumed} reused), ${summary.staged.length} awaiting handoff, ${summary.failed.length} failed, ${summary.remaining} not started. Results: ${outFile}`,
     );
     if (summary.failed.length > 0) process.exitCode = 1;
+    return;
+  }
+
+  if (group === "matrix" && sub === "run-cell") {
+    // What a cell container runs: one cell, start to graded result, on the
+    // container's own filesystem, then an export of the cell directory.
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        plan: { type: "string" },
+        cell: { type: "string" },
+        work: { type: "string" },
+        export: { type: "string" },
+        "run-as": { type: "string" },
+        "cache-dir": { type: "string" },
+        bin: { type: "string", multiple: true },
+        "session-env": { type: "string", multiple: true },
+      },
+    });
+    if (!values.plan || !values.cell || !values.work) {
+      throw new Error("matrix run-cell needs --plan, --cell and --work");
+    }
+    const plan = JSON.parse(readFileSync(resolve(values.plan), "utf8")) as { cells: ExperimentCell[] };
+    const cell = plan.cells.find((c) => c.id === values.cell);
+    if (!cell) throw new Error(`No cell "${values.cell}" in the plan`);
+    const workRoot = resolve(values.work);
+    mkdirSync(workRoot, { recursive: true });
+    const paths = cellPaths(workRoot, cell.id);
+
+    let exported = false;
+    const exportOnce = () => {
+      if (exported || !values.export) return;
+      exported = true;
+      const target = resolve(values.export);
+      const files = exportCell(paths.root, target);
+      // On a Linux host the export directory belongs to the operator; hand
+      // the files to that user so they are not left owned by root.
+      const owner = statSync(target);
+      if (process.getuid?.() === 0 && owner.uid !== 0) {
+        spawnSync("chown", ["-R", "-h", `${owner.uid}:${owner.gid}`, target]);
+      }
+      console.error(`Exported ${files} entries of ${cell.id}`);
+    };
+    process.once("SIGTERM", () => {
+      try {
+        exportOnce();
+      } finally {
+        process.exit(143);
+      }
+    });
+
+    try {
+      const outcome = await runCell(cell, {
+        workRoot,
+        skillsOptions: {
+          cacheDir: resolve(values["cache-dir"] ?? ".flare-bench-work/skills-cache"),
+        },
+        isolation: "home",
+        runAs: values["run-as"],
+        bins: parsePairs(values.bin, "--bin") as Partial<Record<HarnessId, string>>,
+        sessionEnv: parsePairs(values["session-env"], "--session-env"),
+        onEvent: logEvent,
+      });
+      if (outcome.kind !== "graded") {
+        throw new Error(`${cell.harness} cells are staged for an outside driver and cannot be run here`);
+      }
+      const r = outcome.result;
+      console.error(`${r.valid === false ? "INVALID" : r.result.status.toUpperCase()} ${cell.id} score=${r.result.score.total}`);
+    } catch (err) {
+      console.error(`run-cell failed: ${err instanceof Error ? err.message : String(err)}`);
+      process.exitCode = 3;
+    } finally {
+      exportOnce();
+    }
+    return;
+  }
+
+  if (group === "matrix" && sub === "check-isolation") {
+    const { values } = parseArgs({
+      args: rest,
+      options: { "run-as": { type: "string", default: CELL_AGENT_USER } },
+    });
+    const report = checkSessionIsolation(values["run-as"] ?? CELL_AGENT_USER);
+    console.log(JSON.stringify(report, null, 2));
+    if (!report.ok) process.exitCode = 1;
+    return;
+  }
+
+  if (group === "matrix" && sub === "image") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        build: { type: "boolean", default: false },
+        rebuild: { type: "boolean", default: false },
+        harnesses: { type: "string" },
+        check: { type: "boolean", default: false },
+      },
+    });
+    const harnesses = parseHarnessList(values.harnesses);
+    const digest = cellImageContextDigest(REPO_ROOT);
+    const tag = cellImageTag(digest, harnesses);
+    const exec = dockerExec();
+    let image: { tag: string; imageId: string | null; built: boolean } | null = null;
+    if (values.build || values.rebuild) {
+      image = await ensureCellImage({
+        repoRoot: REPO_ROOT,
+        harnesses,
+        rebuild: values.rebuild,
+        onLine: (line) => console.error(`[image] ${line}`),
+      });
+    } else if (dockerAvailable()) {
+      const res = await exec(["image", "inspect", "--format", "{{.Id}}", tag]);
+      if (res.code === 0) image = { tag, imageId: res.stdout.trim(), built: false };
+    }
+
+    let isolation: unknown;
+    if (values.check) {
+      if (!image) throw new Error(`Image ${tag} does not exist; add --build`);
+      // Run the self-check under exactly the flags a cell gets.
+      const scratch = mkdtempSync(join(tmpdir(), "flare-bench-check-"));
+      try {
+        const planFile = join(scratch, "plan.json");
+        const outDir = join(scratch, "out");
+        const skillsDir = join(scratch, "skills");
+        writeFileSync(planFile, "{}");
+        mkdirSync(outDir);
+        mkdirSync(skillsDir);
+        const res = await exec(
+          dockerRunArgs({
+            image: tag,
+            name: `fb-check-${digest.slice(0, 10)}-${process.pid}`,
+            cellId: "check",
+            outDir,
+            planFile,
+            skillsCacheDir: skillsDir,
+            limits: DEFAULT_CELL_LIMITS,
+            network: "none",
+            passEnv: [],
+            command: ["flare-bench", "matrix", "check-isolation", "--run-as", CELL_AGENT_USER],
+          }),
+          { timeoutMs: 120_000 },
+        );
+        try {
+          isolation = JSON.parse(res.stdout);
+        } catch {
+          throw new Error(`Isolation check produced no report (exit ${res.code}): ${res.stderr.slice(-800)}`);
+        }
+        if (res.code !== 0) process.exitCode = 1;
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    }
+
+    console.log(
+      JSON.stringify(
+        {
+          tag,
+          exists: image !== null,
+          imageId: image?.imageId ?? null,
+          ...(image?.built ? { built: true } : {}),
+          pins: {
+            node: CELL_IMAGE_PINS.node,
+            tsx: CELL_IMAGE_PINS.tsx,
+            harnesses: harnessPackages(harnesses),
+          },
+          defaultLimits: DEFAULT_CELL_LIMITS,
+          contextFiles: cellImageContextFiles(REPO_ROOT).length,
+          taskDependencySets: taskDepsManifest().map((e) => ({ fingerprint: e.fingerprint, tasks: e.tasks })),
+          ...(isolation ? { isolation } : {}),
+        },
+        null,
+        2,
+      ),
+    );
     return;
   }
 

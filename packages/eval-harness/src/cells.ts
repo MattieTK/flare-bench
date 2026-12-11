@@ -23,7 +23,7 @@ import {
   type HarnessId,
   type LiveRunEvent,
 } from "@flare-bench/core";
-import { installRecorderWrapper, recorderEnv } from "./cli-recorder/index.ts";
+import { installRecorderWrapper, placeRecorder, recorderEnv } from "./cli-recorder/index.ts";
 import { buildTaskBrief, type PortRange } from "./harnesses/brief.ts";
 import { runHarnessSession, type HarnessSessionResult } from "./harnesses/session.ts";
 import {
@@ -89,6 +89,8 @@ export interface CellRunOptions {
   bins?: Partial<Record<HarnessId, string>>;
   /** Extra variables for agent sessions. */
   sessionEnv?: Record<string, string>;
+  /** Run agent sessions as this user (see `HarnessSessionOptions.runAs`). */
+  runAs?: string;
   graceMs?: number;
   onEvent?: (ev: LiveRunEvent) => void;
   /** Keep the grading copy of the workspace (for debugging a grader). */
@@ -446,13 +448,19 @@ export async function runCell(cell: ExperimentCell, options: CellRunOptions): Pr
     prompt: staged.brief,
     budget: cell.budget,
     env: {
-      ...recorderEnv({ logFile: paths.cliLog, offline: true }),
+      ...recorderEnv({
+        logFile: paths.cliLog,
+        offline: true,
+        // Another user cannot read the harness's files, the recorder included.
+        ...(options.runAs ? { recorderPath: placeRecorder(paths.session) } : {}),
+      }),
       ...(options.sessionEnv ?? {}),
     },
     skillsOptions: options.skillsOptions,
     isolation: options.isolation,
     bin: options.bins?.[cell.harness],
     graceMs: options.graceMs,
+    runAs: options.runAs,
   });
   for (const w of session.warnings) emit("warn", "agent", w);
   emit(
@@ -481,6 +489,11 @@ export interface MatrixRunOptions extends CellRunOptions {
   /** Stop starting new cells after this many have been graded in this invocation. */
   limit?: number;
   onCell?: (outcome: CellOutcome | { kind: "failed"; cell: ExperimentCell; error: string }) => void;
+  /**
+   * How one cell is run. Defaults to `runCell` in this process; the container
+   * runner replaces it with one that runs the cell in its own container.
+   */
+  runCell?: (cell: ExperimentCell, options: CellRunOptions) => Promise<CellOutcome>;
 }
 
 export interface MatrixRunSummary {
@@ -533,7 +546,7 @@ export async function runMatrix(
       const cell = todo[next++];
       started++;
       try {
-        const outcome = await runCell(cell, options);
+        const outcome = await (options.runCell ?? runCell)(cell, options);
         if (outcome.kind === "graded") summary.results.push(outcome.result);
         else summary.staged.push(outcome.staged);
         options.onCell?.(outcome);
@@ -548,6 +561,33 @@ export async function runMatrix(
   await Promise.all(Array.from({ length: Math.min(width, Math.max(1, todo.length)) }, worker));
   summary.remaining = todo.length - started;
   return summary;
+}
+
+/** Directory names that are never part of an exported cell. */
+const NOT_EXPORTED = new Set(["node_modules", ".git"]);
+
+/**
+ * Copies a cell's directory to another place, leaving out what can be
+ * recreated: installed dependencies and the grading scratch copy. This is
+ * what a container hands back to the host, so a cell that ran on Linux does
+ * not leave Linux binaries (or a few hundred megabytes) in the host's work
+ * root, and the host can still grade it again from source.
+ */
+export function exportCell(cellRoot: string, targetDir: string): number {
+  if (!existsSync(cellRoot)) return 0;
+  const gradeDir = join(cellRoot, "grade");
+  let files = 0;
+  mkdirSync(targetDir, { recursive: true });
+  cpSync(cellRoot, targetDir, {
+    recursive: true,
+    verbatimSymlinks: true,
+    filter: (src) => {
+      if (src === gradeDir || NOT_EXPORTED.has(basename(src))) return false;
+      files++;
+      return true;
+    },
+  });
+  return files;
 }
 
 /** Reads every graded cell under a work root, in directory order. */

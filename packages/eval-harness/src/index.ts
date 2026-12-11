@@ -12,3 +12,4 @@ export * from "./baseline.ts";
 export * from "./cells.ts";
 export * from "./config-eval.ts";
 export * from "./contract-observer.ts";
+export * from "./cell-container.ts";
