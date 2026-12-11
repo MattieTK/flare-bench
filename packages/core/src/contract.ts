@@ -178,9 +178,10 @@ export function renderContract(contract: ApiContract): string {
 
 /** A task's full prompt: its description followed by its response contract. */
 export function renderTaskPrompt(
-  spec: Pick<EvalTaskSpec, "prompt" | "contract" | "budget" | "scale" | "peakSection">,
+  spec: Pick<EvalTaskSpec, "prompt" | "contract" | "budget" | "scale" | "peakSection" | "testing" | "testingSection">,
 ): string {
   const parts = [spec.prompt.trim()];
+  if (spec.testing && spec.testingSection !== false) parts.push(spec.testing.trim());
   if (spec.contract) parts.push(renderContract(spec.contract));
   if (spec.scale?.peaks?.length && spec.peakSection !== false) parts.push(renderPeaks(spec.scale.peaks));
   if (spec.budget && spec.scale && spec.budget.stated !== false) {

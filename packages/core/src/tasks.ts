@@ -1,7 +1,7 @@
 import { TASK_CONTRACTS } from "./task-contracts.ts";
 import { PREVIEW_SAFE_ORDERS } from "./task-preview-safe-orders.ts";
 import { FLASH_SALE, FLASH_SALE_PLAIN } from "./task-flash-sale.ts";
-import { LEDGER_MIGRATION } from "./task-ledger-migration.ts";
+import { LEDGER_MIGRATION, LEDGER_MIGRATION_PLAIN } from "./task-ledger-migration.ts";
 import { USAGE_METERING, USAGE_METERING_PLAIN } from "./task-usage-metering.ts";
 import type { EvalTaskSpec } from "./types.ts";
 
@@ -438,6 +438,7 @@ Required HTTP API:
   FLASH_SALE,
   FLASH_SALE_PLAIN,
   LEDGER_MIGRATION,
+  LEDGER_MIGRATION_PLAIN,
 ];
 
 export function getEvalTaskById(taskId: string): EvalTaskSpec | undefined {
@@ -479,6 +480,7 @@ export function variantProblems(tasks: EvalTaskSpec[] = EVAL_TASKS): string[] {
       "sla",
       "workloadOps",
       "prompt",
+      "testing",
       "checkWeights",
       "requiredBindings",
       "requiredExports",
@@ -495,6 +497,9 @@ export function variantProblems(tasks: EvalTaskSpec[] = EVAL_TASKS): string[] {
   for (const task of tasks) {
     if (task.peakSection === false && !task.scale?.peaks?.length) {
       problems.push(`${task.id}: leaves out a peak section it would not have had: the task has no peaks`);
+    }
+    if (task.testingSection === false && !task.testing) {
+      problems.push(`${task.id}: leaves out what the brief says of the suite, and the task says nothing of it`);
     }
   }
   return problems;

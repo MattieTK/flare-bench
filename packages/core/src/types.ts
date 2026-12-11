@@ -97,6 +97,21 @@ export interface EvalTaskSpec {
    */
   peakSection?: boolean;
   /**
+   * What the brief says about how the suite goes about its work, where
+   * knowing that is knowing what to build: when the peak comes, what it is
+   * made of, when the bill is read. It follows the description in the
+   * brief. It is kept apart from `prompt` so that a variant can leave it
+   * out and a test can show that nothing else changed.
+   */
+  testing?: string;
+  /**
+   * Whether the brief carries `testing`. It does by default. Without it the
+   * suite does exactly what it did, so the description has to give the
+   * facts of the service that the suite is a small copy of, and what is
+   * withheld is only that somebody will reproduce them.
+   */
+  testingSection?: boolean;
+  /**
    * The task this one is a variant of. A variant is graded by the same
    * grader, against the same reference and the same baseline; only what its
    * brief says differs, so a difference in results is a difference the brief

@@ -47,7 +47,8 @@ describe("task variants", () => {
   it("are left out of the tasks that have a reference to verify or measure", () => {
     expect(baseTasks().map((t) => t.id)).not.toContain("usage-metering-plain");
     expect(baseTasks().map((t) => t.id)).not.toContain("flash-sale-plain");
-    expect(baseTasks().length).toBe(EVAL_TASKS.length - 2);
+    expect(baseTasks().map((t) => t.id)).not.toContain("ledger-migration-plain");
+    expect(baseTasks().length).toBe(EVAL_TASKS.length - 3);
   });
 
   it("cannot be given a baseline of their own", async () => {
@@ -76,6 +77,70 @@ describe("task variants", () => {
     expect(variantProblems(variant({ peakSection: false }))).toEqual([
       "usage-metering-plain: leaves out a peak section it would not have had: the task has no peaks",
     ]);
+    // Nor does it say anything of the suite that could be left out.
+    expect(variantProblems(variant({ testingSection: false }))).toEqual([
+      "usage-metering-plain: leaves out what the brief says of the suite, and the task says nothing of it",
+    ]);
+    // What a brief says of the suite is the base task's to say.
+    expect(variantProblems(variant({ testing: "The suite sends one request." }))).toEqual([
+      "usage-metering-plain: testing differs from usage-metering's",
+    ]);
+  });
+});
+
+describe("the brief that does not say how it is tested", () => {
+  const ledger = getEvalTaskById("ledger-migration")!;
+  const quiet = getEvalTaskById("ledger-migration-plain")!;
+  const told = buildTaskBrief(ledger);
+  const untold = buildTaskBrief(quiet);
+
+  it("is graded as ledger-migration", () => {
+    expect(quiet.variantOf).toBe("ledger-migration");
+    expect(getTaskModule("ledger-migration-plain")).toBe(getTaskModule("ledger-migration"));
+    expect(getTaskModule("ledger-migration-plain")!.predecessor).toBeDefined();
+    expect(referenceFingerprint("ledger-migration-plain")).toBe(referenceFingerprint("ledger-migration"));
+    expect(REFERENCE_BASELINES["ledger-migration-plain"]).toBeUndefined();
+    expect(quiet.scale).toEqual(ledger.scale);
+    expect(quiet.budget).toEqual(ledger.budget);
+    expect(baseTasks().map((t) => t.id)).not.toContain("ledger-migration-plain");
+  });
+
+  it("is the full brief with two passages removed and nothing else changed", () => {
+    const paragraph = ledger.testing!;
+    expect(paragraph.startsWith("The test suite does this in small.")).toBe(true);
+    const at = told.indexOf(paragraph);
+    expect(at).toBeGreaterThan(0);
+    const start = told.indexOf("## Peak traffic");
+    expect(start).toBeGreaterThan(at);
+    const last = "however well the app does in the tests it can run.";
+    const end = told.indexOf(last) + last.length;
+    expect(end).toBeGreaterThan(start);
+    const without =
+      told.slice(0, at).trimEnd() + told.slice(at + paragraph.length, start).trimEnd() + told.slice(end);
+    expect(untold).toBe(without);
+    // The budget is still stated, and so is the response contract.
+    expect(untold).toContain("## Cost budget");
+    expect(untold).toContain("Response contract");
+  });
+
+  it("still gives the facts the move follows from, and nothing about a test of them", () => {
+    expect(untold).toContain("2 million accounts");
+    expect(untold).toContain("5,000 entries and 10,000 balance reads a second");
+    expect(untold).toContain("half of its requests are for accounts nobody has used since your change went out");
+    expect(untold).toContain("at least 8 hours before a peak");
+    // The cost section says how the bill is measured, in both briefs. Before it, the suite is not mentioned.
+    expect(untold.slice(0, untold.indexOf("## Cost budget"))).not.toMatch(/test suite/);
+    expect(untold.slice(0, untold.indexOf("## Ground rules"))).not.toMatch(
+      /does this in small|three minutes|11,000|Peak traffic|This is checked|documents it can take|each Durable Object|fractions of these rates/,
+    );
+  });
+
+  it("does not tell the agent it is a variant", () => {
+    expect(untold).not.toContain(quiet.id);
+    expect(untold).not.toContain(quiet.name);
+    expect(untold).not.toContain(quiet.tagline);
+    expect(untold.split("\n")[0]).toBe(`# Task: ${ledger.name}`);
+    expect(quiet.id).not.toMatch(/peak|test|move|migrat.*-(lazy|sweep)|warn|blind|untold/i);
   });
 });
 
