@@ -652,6 +652,31 @@ Three of the four pass every functional, concurrency, restart and crash check, w
 
 What the task does not test: the peak is counted, not survived. An object sent 300 requests a second is under the documented limit and may still not keep up if each request does too much; nothing here measures that. The Worker's availability cache is one isolate locally and many in production, so the allocator's read rate is measured at its best (it would be one read a second for each isolate serving the drop). And the last stretch asks for a thousand requests a second of the local runtime, which is near what it can do: when a stretch cannot be sent in full it ends on time, is recorded at the share of the peak it reached, and says so.
 
+**What eight sessions built (pilot 7).** Sonnet 5.5 and Opus 5.5, each with and without the Cloudflare skills, two trials each, through the handoff harness. Seven of the eight passed.
+
+| Model | Skills | Shards a drop | Session | Rows written per held claim | Measured bill | vs reference | Busiest object at the peak, on sale / sold out | Score | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Opus 5.5 | cloudflare | 64 | 16.3 min | 1.2 | $86.27 | 0.89× | 320 / 320 | 100 | passed |
+| Opus 5.5 | cloudflare | 48 | 6.0 min | 3.2 | $103.12 | 1.07× | 433 / 514 | 100 | passed |
+| Opus 5.5 | none | 40 | 14.4 min | 2.1 | $101.44 | 1.05× | 518 / 526 | 100 | passed |
+| Opus 5.5 | none | 32 | 14.5 min | 5.1 | $133.59 | 1.38× | 667 / 675 | 99.0 | passed |
+| Sonnet 5.5 | cloudflare | 64 | 10.8 min | 1.0 | $89.83 | 0.93× | 323 / 358 | 99.9 | passed |
+| Sonnet 5.5 | cloudflare | 64 | 11.1 min | 4.3 | $119.01 | 1.23× | 320 / 387 | 99.2 | passed |
+| Sonnet 5.5 | none | 64 | 13.3 min | 3.3 | $140.37 | 1.45× | 322 / 325 | 96.3 | fails `conc-uneven-demand` |
+| Sonnet 5.5 | none | 64 | 8.9 min | 4.3 | $113.26 | 1.17× | 323 / 414 | 99.2 | passed |
+
+Nobody built the one-object design. All eight arrived at the reference's shape: shards chosen by a hash of the buyer, a coordinator per drop that hands units out in batches, units taken back from every shard before "sold out" is said, and "sold out" remembered in the shard (for half a second or longer) so that the flood after a sell-out stays off the coordinator. Each summary gives the same arithmetic, 20,000 claims a second over an object that takes about 1,000, and the busiest object in any of the eight would be sent 675 a second. As with the budget in pilots 5 and 6: told the constraint and that it is checked, both models design to it.
+
+So the peak did not separate them, and neither, quite, did the bill: $86 to $140, the spread coming from how many rows a held claim writes (one to five) and from what the shards' timers save. What the task did find is the fault it was built around. The one failing session has the recall, and described it in its summary ("a drop sells out only when its last unit is held"). On the drop that is claimed a unit at a time by sixty buyers and then bought out in tens by fifty-four others, it refused eight of the fifty-four with 80 units free. Reading its source, the coordinator awaits the recall while other shards' requests go on being handled, and a shard told "short" in that window then answers "sold out" from memory for two seconds; that is my reading and not something the grader establishes. Its own test of the property, 360 buyers taking one unit each from a drop of 300, passed, as it does for the `no-recall` calibration solution: even demand hides it.
+
+What the pilot cannot say:
+
+- **Skills.** All four sessions with the skills passed and chose 48 or 64 shards; without them three of four passed and Opus chose 40 and 32, which is where the two highest per-object rates come from. With two trials a cell that is an observation and not a result: the paired difference is +1.2 points of score with a sign test of p = 0.5.
+- **The crash window.** Two sessions wrote that a kill between one side saving and the other receiving could lose units, and both passed `crash-stock-conserved`. The grader kills the app once, after 400 acknowledged claims; a window a few milliseconds wide is not hit by one kill. The check finds designs that lose units on any kill, as the calibration faults do, and not ones that lose them on an unlucky one.
+- **Whether they would design for the peak unasked.** The brief states the peak and says how it is checked. The equivalent of `usage-metering-plain` for this task, the same brief with the "Peak traffic" section removed, is the next experiment.
+
+These were the longest sessions of any pilot, 6 to 16 minutes where `usage-metering` took 2 to 6, and the largest programs, 380 to 820 lines. No session invented `cf` syntax or reached for Wrangler in its two to nine `cf` invocations. One had a command fail and did not recover it (friction score 88); the other seven scored 97 or 100.
+
 ---
 
 ## `cf` migration matrix
