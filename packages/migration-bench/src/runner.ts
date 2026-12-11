@@ -67,8 +67,10 @@ interface ExecResult {
   timedOut: boolean;
 }
 
-function resolveCfBin(explicit?: string): string {
+export function resolveCfBin(explicit?: string): string {
   if (explicit) return explicit;
+  const envBin = process.env.FLARE_BENCH_CF_BIN?.trim();
+  if (envBin) return envBin;
   let cur = resolve(import.meta.dirname);
   while (true) {
     const cand = join(cur, "node_modules", ".bin", "cf");
@@ -82,8 +84,9 @@ function resolveCfBin(explicit?: string): string {
 
 function getCfVersion(cfBin: string): string {
   const proc = spawnSync(cfBin, ["--version"], {
+    cwd: tmpdir(),
     encoding: "utf8",
-    env: cfSandboxEnv(),
+    env: { ...cfSandboxEnv(), CF_DELEGATION: "1" },
     timeout: 15_000,
   });
   const text = `${proc.stdout ?? ""}\n${proc.stderr ?? ""}`;
@@ -113,6 +116,7 @@ async function execCommand(
   cwd: string,
   timeoutMs: number,
   shell = false,
+  extraEnv?: Record<string, string>,
 ): Promise<ExecResult> {
   const start = Date.now();
   return new Promise((res) => {
@@ -131,6 +135,7 @@ async function execCommand(
         DO_NOT_TRACK: "1",
         EXPO_NO_TELEMETRY: "1",
         WRANGLER_SEND_METRICS: "false",
+        ...extraEnv,
       },
     });
 
@@ -326,7 +331,7 @@ async function runSmokeTest(
       cwd: projectDir,
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
-      env: cfSandboxEnv(),
+      env: { ...cfSandboxEnv(), CF_DELEGATION: "1" },
     });
 
     let logs = "";
@@ -642,7 +647,9 @@ export async function runFrameworkMigration(
     } else {
       const migArgs = hasWrangler ? ["migrate", "--force"] : ["init", "."];
       emit("info", "migrate", `Running ${cfBin} ${migArgs.join(" ")}...`);
-      const migRes = await execCommand(cfBin, migArgs, projectDir, timeoutMs);
+      const migRes = await execCommand(cfBin, migArgs, projectDir, timeoutMs, false, {
+        CF_DELEGATION: "1",
+      });
       migPassed = migRes.exitCode === 0;
       gitDiffSummary = parseGitDiffSummary(projectDir);
 
@@ -697,7 +704,9 @@ export async function runFrameworkMigration(
 
     // Stage 4: cf build
     emit("info", "build", `Running ${cfBin} build...`);
-    const buildRes = await execCommand(cfBin, ["build"], projectDir, timeoutMs);
+    const buildRes = await execCommand(cfBin, ["build"], projectDir, timeoutMs, false, {
+      CF_DELEGATION: "1",
+    });
     const artifacts = inspectBuildArtifacts(projectDir);
     bundleRawBytes = artifacts.bundleRawBytes;
     bundleGzipBytes = artifacts.bundleGzipBytes;
@@ -735,6 +744,8 @@ export async function runFrameworkMigration(
         ["deploy", "--prebuilt", "--dry-run"],
         projectDir,
         90_000,
+        false,
+        { CF_DELEGATION: "1" },
       );
       if (dryRes.exitCode !== 0) {
         dryRes = await execCommand(
@@ -742,6 +753,8 @@ export async function runFrameworkMigration(
           ["deploy", "--dry-run"],
           projectDir,
           90_000,
+          false,
+          { CF_DELEGATION: "1" },
         );
       }
       stages.push({
@@ -782,6 +795,8 @@ export async function runFrameworkMigration(
           ],
           projectDir,
           60_000,
+          false,
+          { CF_DELEGATION: "1" },
         );
         const chkOut = `${chkRes.stdout}\n${chkRes.stderr}`;
         try {

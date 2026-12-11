@@ -8,7 +8,9 @@ import type {
   LatencyHistogram,
   LeaderboardRow,
   MigrationFrameworkResult,
+  MigrationResultLite,
   MigrationRunSummary,
+  MigrationRunWithLiteResults,
   ResourceMetrics,
 } from "@flare-bench/core";
 
@@ -620,6 +622,79 @@ export async function listMigrationRuns(
     .all<Record<string, unknown>>();
 
   return (results ?? []).map(mapMigrationRunRow);
+}
+
+/**
+ * Loads completed migration runs paired with lightweight per-framework scalar
+ * results (omitting heavy JSON stage/audit/diff blobs) for trend & diff charts.
+ */
+export async function listMigrationRunsSlim(
+  db: D1Database,
+  limit = 50,
+): Promise<MigrationRunWithLiteResults[]> {
+  await ensureSchema(db);
+  const clampedLimit = Math.max(1, Math.min(50, Math.floor(limit)));
+  const { results: runRows } = await db
+    .prepare(
+      `SELECT * FROM migration_runs WHERE status = 'completed' ORDER BY started_at DESC LIMIT ?`,
+    )
+    .bind(clampedLimit)
+    .all<Record<string, unknown>>();
+
+  if (!runRows || runRows.length === 0) {
+    return [];
+  }
+
+  const runs = runRows.map(mapMigrationRunRow);
+  const runIds = runs.map((r) => r.id);
+  const placeholders = runIds.map(() => "?").join(", ");
+
+  const { results: itemRows } = await db
+    .prepare(
+      `SELECT run_id, framework_id, framework_name, generator_version,
+              framework_version, cf_version, status, failed_stage,
+              failure_class, bundle_gzip_bytes, startup_ms, smoke_ttfb_ms
+       FROM migration_results
+       WHERE run_id IN (${placeholders})`,
+    )
+    .bind(...runIds)
+    .all<Record<string, unknown>>();
+
+  const byRunId = new Map<string, MigrationResultLite[]>();
+  for (const row of itemRows ?? []) {
+    const rId = String(row.run_id);
+    let bucket = byRunId.get(rId);
+    if (!bucket) {
+      bucket = [];
+      byRunId.set(rId, bucket);
+    }
+    bucket.push({
+      frameworkId: String(row.framework_id),
+      frameworkName: String(row.framework_name),
+      generatorVersion: row.generator_version
+        ? String(row.generator_version)
+        : null,
+      frameworkVersion: row.framework_version
+        ? String(row.framework_version)
+        : null,
+      cfVersion: String(row.cf_version),
+      status: String(row.status) as MigrationResultLite["status"],
+      failedStage: row.failed_stage
+        ? (String(row.failed_stage) as MigrationResultLite["failedStage"])
+        : null,
+      failureClass: String(
+        row.failure_class,
+      ) as MigrationResultLite["failureClass"],
+      bundleGzipBytes: Number(row.bundle_gzip_bytes ?? 0),
+      startupMs: Number(row.startup_ms ?? 0),
+      smokeTtfbMs: Number(row.smoke_ttfb_ms ?? 0),
+    });
+  }
+
+  return runs.map((run) => ({
+    ...run,
+    results: byRunId.get(run.id) ?? [],
+  }));
 }
 
 export async function getMigrationRunDetail(

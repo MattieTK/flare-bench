@@ -4,7 +4,14 @@ export type AppRoute =
   | { page: "overview"; hash: string }
   | { page: "evals"; runId?: string; sort?: string; hash: string }
   | { page: "eval-task"; taskId: string; runId?: string; hash: string }
-  | { page: "migrations"; runId?: string; tier?: string; sort?: string; hash: string }
+  | {
+      page: "migrations";
+      runId?: string;
+      base?: string;
+      tier?: string;
+      sort?: string;
+      hash: string;
+    }
   | {
       page: "migration-framework";
       frameworkId: string;
@@ -82,11 +89,13 @@ export function parseAppUrl(
 
   if (parts[0] === "migrations") {
     if (parts.length === 1) {
+      const base = params.get("base")?.trim() || undefined;
       const tier = params.get("tier")?.trim() || undefined;
       const sort = params.get("sort")?.trim() || undefined;
       return {
         page: "migrations",
         ...(runId ? { runId } : {}),
+        ...(base ? { base } : {}),
         ...(tier ? { tier } : {}),
         ...(sort ? { sort } : {}),
         hash: cleanHash,
@@ -141,6 +150,7 @@ export function buildAppUrl(route: AppRoute): string {
     case "migrations":
       pathname = "/migrations";
       if (route.runId) params.set("run", route.runId);
+      if (route.base) params.set("base", route.base);
       if (route.tier) params.set("tier", route.tier);
       if (route.sort) params.set("sort", route.sort);
       break;
@@ -375,16 +385,16 @@ export function getRouteTitle(
 ): string {
   switch (route.page) {
     case "overview":
-      return "flare-bench — Overview";
+      return "flare-bench";
     case "evals":
-      return "Agent Benchmarks — flare-bench";
+      return "Evals — flare-bench";
     case "eval-task":
-      return `${labels?.taskName ?? route.taskId} · Agent Benchmarks — flare-bench`;
+      return `${labels?.taskName ?? route.taskId} — flare-bench`;
     case "migrations":
-      return "cf Migration Matrix — flare-bench";
+      return "Migrations — flare-bench";
     case "migration-framework":
-      return `${labels?.frameworkName ?? route.frameworkId} · cf Migration Matrix — flare-bench`;
+      return `${labels?.frameworkName ?? route.frameworkId} — flare-bench`;
     case "launch":
-      return "Run & Live Logs — flare-bench";
+      return "Run — flare-bench";
   }
 }

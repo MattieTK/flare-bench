@@ -1,19 +1,33 @@
 import { useEffect, useMemo, useState } from "react";
 import type {
   AudienceTier,
+  FrameworkMigrationDelta,
   FrameworkMigrationSpec,
   FrameworkPopularityMeta,
+  MigrationHistoryResponse,
+  MigrationRunDiff,
   MigrationRunSummary,
   MigrationStageName,
 } from "@flare-bench/core";
 import { api } from "../api.ts";
-import type { RouterControls } from "../hooks/useRouter.ts";
+import {
+  useScrollToElement,
+  type RouterControls,
+} from "../hooks/useRouter.ts";
 import { buildAppUrl, type AppRoute } from "../utils/router.ts";
 import { InfoTooltip, type TooltipOutcomes } from "./InfoTooltip.tsx";
+import { MigrationDiffCard } from "./MigrationDiffCard.tsx";
 import { MigrationFrameworkDetail } from "./MigrationFrameworkDetail.tsx";
+import { MigrationTrendChart } from "./MigrationTrendChart.tsx";
 import { ShareLinkButton } from "./ShareButton.tsx";
 
-type MatrixFilter = "all" | AudienceTier | "cf-registry" | "non-npm";
+type MatrixFilter =
+  | "all"
+  | AudienceTier
+  | "cf-registry"
+  | "non-npm"
+  | "improved"
+  | "regressed";
 type MatrixSort = "popularity" | "generator" | "core" | "status";
 
 const VALID_MATRIX_FILTERS = new Set<string>([
@@ -25,6 +39,8 @@ const VALID_MATRIX_FILTERS = new Set<string>([
   "T5",
   "cf-registry",
   "non-npm",
+  "improved",
+  "regressed",
 ]);
 
 const VALID_MATRIX_SORTS = new Set<string>([
@@ -55,6 +71,7 @@ interface MigrationMatrixProps {
   onRefreshPopularity?: () => Promise<void>;
   runs: MigrationRunSummary[];
   latestRun: MigrationRunSummary | null;
+  history: MigrationHistoryResponse | null;
   route: AppRoute;
   loading: boolean;
   externalHashSeq: number;
@@ -74,88 +91,88 @@ const STAGES: Array<{
   {
     key: "generate",
     label: "Gen",
-    title: "Stage 1 · Framework Project Generation",
+    title: "1 · Project scaffold",
     command: "npx create-<framework>@latest ... (+ npm install)",
     description:
-      "Scaffolds a fresh project inside an isolated container using the framework's latest upstream CLI generator and installs its packages before baseline git commit.",
+      "Scaffolds a fresh project in an isolated container with the upstream CLI and installs dependencies.",
     outcomes: {
-      pass: "Upstream CLI created the project directory and installed dependencies cleanly (exit 0).",
-      fail: "Upstream CLI generator or initial npm install crashed, exited non-zero, or timed out (no later stages run).",
+      pass: "Project scaffolded and dependencies installed (exit 0).",
+      fail: "Upstream CLI or npm install failed or timed out.",
     },
   },
   {
     key: "migrate",
     label: "Mig",
-    title: "Stage 2 · cf CLI Autoconfig or Wrangler Migrate",
+    title: "2 · cf setup",
     command: "cf init .   (or: cf migrate --force)",
     description:
-      "Runs `cf init .` on framework projects to wire adapters/plugins and `cloudflare.config.ts`, or `cf migrate --force` on existing Wrangler apps. Skips cleanly if the upstream generator natively ships `cloudflare.config.ts`.",
+      "Runs `cf init .` (or `cf migrate --force` on Wrangler apps) to add adapters and `cloudflare.config.ts`. Skips if native.",
     outcomes: {
-      pass: "cf CLI configured the project for Workers (or verified native `cloudflare.config.ts`).",
-      fail: "`cf` rejected the framework as unsupported yet, failed detection, or exited non-zero.",
+      pass: "Configured for Workers or already had native `cloudflare.config.ts`.",
+      fail: "Framework unsupported, detection failed, or non-zero exit.",
     },
   },
   {
     key: "audit",
     label: "Aud",
-    title: "Stage 3 · Transfer Completeness Audit",
-    command: "flare-bench static audit (package.json, cloudflare.config.ts, adapter)",
+    title: "3 · Config audit",
+    command: "flare-bench static audit",
     description:
-      "Verifies `cloudflare.config.ts` presence, valid compatibilityDate, ESM `\"type\": \"module\"`, `cf` scripts, `.gitignore`, expected framework Cloudflare adapter, zero unresolved TODO markers, and no conflicting non-Cloudflare adapters.",
+      "Checks `cloudflare.config.ts`, `compatibilityDate`, `\"type\": \"module\"`, `cf` scripts, `.gitignore`, expected adapter, TODOs, and conflicting adapters.",
     outcomes: {
-      pass: "All required static transfer checks passed.",
-      fail: "One or more required config, module-type, or adapter checks failed (counts toward Partial unless critical build fails).",
+      pass: "All required static checks passed.",
+      fail: "Missing config, module type, or adapter (marks Partial if build succeeds).",
     },
   },
   {
     key: "build",
     label: "Bld",
-    title: "Stage 4 · Production Build & Output v1",
+    title: "4 · Production build",
     command: "cf build",
     description:
-      "Compiles the migrated app into Cloudflare Build Output Specification v1 (`.cloudflare/output/v1/config.json`), measuring gzip bundle size and static asset weight.",
+      "Builds Build Output v1 (`.cloudflare/output/v1/config.json`) and records gzip bundle and asset sizes.",
     outcomes: {
-      pass: "`cf build` exited 0 and emitted valid Build Output v1 manifests and bundles.",
-      fail: "Framework or bundler failed to compile or did not emit `.cloudflare/output/v1/config.json`.",
+      pass: "`cf build` exited 0 with valid Build Output v1.",
+      fail: "Build failed or did not emit `.cloudflare/output/v1/config.json`.",
     },
   },
   {
     key: "deploy_dry_run",
     label: "Dry",
-    title: "Stage 5 · Offline Deploy Dry-Run",
+    title: "5 · Deploy dry-run",
     command: "cf deploy --prebuilt --dry-run",
     description:
-      "Validates the built Worker bundle, asset directory, bindings, Durable Object exports, and compatibility flags offline without hitting Cloudflare production APIs.",
+      "Validates bundle, assets, bindings, DO exports, and compatibility flags offline.",
     outcomes: {
-      pass: "Worker bundle and deployment manifest passed offline preflight checks.",
-      fail: "`cf deploy --dry-run` rejected the bundle, config, or Worker entrypoint.",
-      skip: "Build stage failed, so offline deploy validation could not run.",
+      pass: "Passed offline preflight checks.",
+      fail: "Rejected bundle, config, or entrypoint.",
+      skip: "Skipped because build failed.",
     },
   },
   {
     key: "workers_check",
     label: "Chk",
-    title: "Stage 6 · Worker Startup CPU Profile",
+    title: "6 · Startup check",
     command: "cf workers check --prebuilt",
     description:
-      "Boots the compiled Worker bundle in `workerd` V8 isolate profiler to verify top-level initialization succeeds within startup CPU budgets.",
+      "Boots the Worker bundle in `workerd` to check top-level startup and CPU time.",
     outcomes: {
-      pass: "Worker isolate initialized cleanly and reported `activeTimeMs` startup profile.",
-      fail: "Isolate crashed on boot (top-level error / incompatible Node API) or exceeded startup limits.",
-      skip: "Assets-only static build (`bundleRawBytes == 0`, no server Worker JS) or earlier `build` failed.",
+      pass: "Isolate booted cleanly within startup limits.",
+      fail: "Boot error, incompatible API, or exceeded startup CPU.",
+      skip: "Assets-only static build or earlier build failure.",
     },
   },
   {
     key: "smoke_test",
     label: "Smk",
-    title: "Stage 7 · Live `cf dev` Runtime Smoke Test",
-    command: "cf dev --port <port> + HTTP GET checks",
+    title: "7 · Dev smoke test",
+    command: "cf dev --port <port> + HTTP GET",
     description:
-      "Starts `cf dev` against the migrated app, waits for HTTP readiness, fetches each configured smoke route, verifies HTTP 200 status and expected body markers, and measures average TTFB.",
+      "Starts `cf dev`, checks each smoke route for HTTP 200 and expected markers, and records TTFB.",
     outcomes: {
-      pass: "Local `workerd` served HTTP 200 and expected markers on all smoke routes.",
-      fail: "`cf dev` crashed, timed out waiting to listen, or returned 5xx / empty / wrong content.",
-      skip: "Build stage failed, so live dev runtime smoke could not run.",
+      pass: "All smoke routes returned 200 with expected content.",
+      fail: "`cf dev` crashed, timed out, or returned wrong content.",
+      skip: "Skipped because build failed.",
     },
   },
 ];
@@ -166,6 +183,7 @@ export function MigrationMatrix({
   onRefreshPopularity,
   runs,
   latestRun,
+  history,
   route,
   loading,
   externalHashSeq,
@@ -177,6 +195,7 @@ export function MigrationMatrix({
     route.page === "migrations" || route.page === "migration-framework"
       ? route.runId
       : undefined;
+  const urlBaseRunId = route.page === "migrations" ? route.base : undefined;
   const selectedRunId = urlRunId || latestRun?.id || runs[0]?.id || "";
   const filter: MatrixFilter =
     route.page === "migrations" ? parseMatrixFilter(route.tier) : "all";
@@ -185,9 +204,18 @@ export function MigrationMatrix({
   const selectedFrameworkId =
     route.page === "migration-framework" ? route.frameworkId : null;
 
+  const scrollTarget =
+    route.page === "migrations" &&
+    (route.hash === "trend" || route.hash === "diff")
+      ? route.hash
+      : null;
+  useScrollToElement(scrollTarget, externalHashSeq);
+
   const [runDetail, setRunDetail] = useState<MigrationRunSummary | null>(
     latestRun,
   );
+  const [diff, setDiff] = useState<MigrationRunDiff | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
   const [refreshingPop, setRefreshingPop] = useState(false);
 
   useEffect(() => {
@@ -211,14 +239,63 @@ export function MigrationMatrix({
     };
   }, [selectedRunId, latestRun]);
 
+  useEffect(() => {
+    if (!selectedRunId || selectedFrameworkId) return;
+    if (
+      !urlBaseRunId &&
+      history?.latestDiff &&
+      history.latestDiff.headRun.id === selectedRunId
+    ) {
+      setDiff(history.latestDiff);
+      setDiffLoading(false);
+      return;
+    }
+
+    let active = true;
+    setDiffLoading(true);
+    api
+      .getMigrationDiff({
+        ...(urlBaseRunId ? { base: urlBaseRunId } : {}),
+        head: selectedRunId,
+      })
+      .then((res) => {
+        if (!active) return;
+        setDiff(res.diff);
+      })
+      .catch(() => {
+        if (active) setDiff(null);
+      })
+      .finally(() => {
+        if (active) setDiffLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [selectedRunId, urlBaseRunId, selectedFrameworkId, history?.latestDiff]);
+
   const resultsById = useMemo(
     () => new Map((runDetail?.results ?? []).map((r) => [r.frameworkId, r])),
     [runDetail],
   );
 
+  const deltaById = useMemo(
+    () =>
+      new Map<string, FrameworkMigrationDelta>(
+        (diff?.deltas ?? []).map((d) => [d.frameworkId, d]),
+      ),
+    [diff],
+  );
+
   const visibleFrameworks = useMemo(() => {
     const filtered = frameworks.filter((f) => {
       if (filter === "all") return true;
+      if (filter === "improved") {
+        return deltaById.get(f.id)?.change === "improved";
+      }
+      if (filter === "regressed") {
+        return deltaById.get(f.id)?.change === "regressed";
+      }
       if (filter === "cf-registry") {
         return (
           f.cfRegistryStatus !== undefined &&
@@ -266,7 +343,7 @@ export function MigrationMatrix({
       }
       return rankNum(a) - rankNum(b);
     });
-  }, [frameworks, filter, sortBy, resultsById]);
+  }, [frameworks, filter, sortBy, resultsById, deltaById]);
 
   const selectedSpec = selectedFrameworkId
     ? frameworks.find((f) => f.id === selectedFrameworkId) ?? null
@@ -291,13 +368,13 @@ export function MigrationMatrix({
         <div className="card">
           <div className="card-header">
             <div>
-              <h3 className="card-title">Framework Not Found</h3>
+              <h3 className="card-title">Framework not found</h3>
               <div className="card-sub mono">
-                Unknown framework ID: {selectedFrameworkId}
+                Unknown framework: {selectedFrameworkId}
               </div>
             </div>
             <a className="btn btn-sm" {...linkProps(backRoute)}>
-              ← Back to Matrix
+              ← Matrix
             </a>
           </div>
         </div>
@@ -369,11 +446,18 @@ export function MigrationMatrix({
       key: "cf-registry",
       label: `In cf registry (${frameworks.filter((f) => f.cfRegistryStatus !== undefined && f.cfRegistryStatus !== "unregistered").length})`,
     },
+    ...(diff && (diff.improvedCount > 0 || filter === "improved")
+      ? [{ key: "improved" as const, label: `Improved (${diff.improvedCount})` }]
+      : []),
+    ...(diff && (diff.regressedCount > 0 || filter === "regressed")
+      ? [{ key: "regressed" as const, label: `Regressed (${diff.regressedCount})` }]
+      : []),
   ];
 
   const shareUrl = buildAppUrl({
     page: "migrations",
     ...(selectedRunId ? { runId: selectedRunId } : {}),
+    ...(urlBaseRunId ? { base: urlBaseRunId } : {}),
     ...(filter !== "all" ? { tier: filter } : {}),
     ...(sortBy !== "popularity" ? { sort: sortBy } : {}),
     hash: route.hash,
@@ -390,111 +474,163 @@ export function MigrationMatrix({
   };
 
   return (
-    <div className="card">
-      <div className="card-header">
-        <div>
-          <h3 className="card-title">
-            Direction 2 · Framework Generator &amp;{" "}
-            <code className="inline-code">cf</code> Migration Matrix
-          </h3>
-          <div className="card-sub">
-            Sorted by 30-day npm downloads (60% core/weighted deps + 40% greenfield generator CLI). Hover{" "}
-            <code className="mono">?</code> for methodology &amp; stage criteria.
+    <>
+      <MigrationTrendChart
+        history={history}
+        selectedRunId={selectedRunId}
+        onSelectRun={(runId) =>
+          navigate({
+            page: "migrations",
+            runId,
+            ...(filter !== "all" ? { tier: filter } : {}),
+            ...(sortBy !== "popularity" ? { sort: sortBy } : {}),
+            hash: "diff",
+          })
+        }
+        id="trend"
+        hash="trend"
+        onSetHash={setHash}
+      />
+
+      <MigrationDiffCard
+        diff={diff}
+        loading={diffLoading}
+        runs={runs}
+        selectedRunId={selectedRunId}
+        baseRunId={urlBaseRunId}
+        onChangeBaseRun={(nextBase) =>
+          navigate(
+            {
+              page: "migrations",
+              ...(selectedRunId ? { runId: selectedRunId } : {}),
+              ...(nextBase ? { base: nextBase } : {}),
+              ...(filter !== "all" ? { tier: filter } : {}),
+              ...(sortBy !== "popularity" ? { sort: sortBy } : {}),
+              hash: "diff",
+            },
+            { replace: true },
+          )
+        }
+        onSetHash={setHash}
+        linkProps={linkProps}
+        shareUrl={buildAppUrl({
+          page: "migrations",
+          ...(selectedRunId ? { runId: selectedRunId } : {}),
+          ...(diff?.baseRun.id
+            ? { base: diff.baseRun.id }
+            : urlBaseRunId
+              ? { base: urlBaseRunId }
+              : {}),
+          hash: "diff",
+        })}
+      />
+
+      <div className="card">
+        <div className="card-header">
+          <div>
+            <h3 className="card-title">
+              Migration matrix
+            </h3>
+            <div className="card-sub">
+              Ranked by 30-day npm downloads (60% core + 40% generator CLI). Hover{" "}
+              <code className="mono">?</code> for stage details.
+            </div>
           </div>
-        </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          <select
-            aria-label="Sort frameworks"
-            value={sortBy}
-            onChange={(e) => {
-              const nextSort = parseMatrixSort(e.target.value);
-              navigate(
-                {
-                  page: "migrations",
-                  ...(urlRunId ? { runId: urlRunId } : {}),
-                  ...(filter !== "all" ? { tier: filter } : {}),
-                  ...(nextSort !== "popularity" ? { sort: nextSort } : {}),
-                  hash: route.hash,
-                },
-                { replace: true },
-              );
-            }}
-            style={{ width: "auto" }}
-          >
-            <option value="popularity">Sort: npm Popularity</option>
-            <option value="generator">Sort: Generator 30d DLs</option>
-            <option value="core">Sort: Core / Attr 30d DLs</option>
-            <option value="status">Sort: Migration Status</option>
-          </select>
-          {runs.length > 0 && (
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
             <select
-              value={selectedRunId}
+              aria-label="Sort frameworks"
+              value={sortBy}
               onChange={(e) => {
+                const nextSort = parseMatrixSort(e.target.value);
                 navigate(
                   {
                     page: "migrations",
-                    runId: e.target.value || undefined,
+                    ...(urlRunId ? { runId: urlRunId } : {}),
+                    ...(urlBaseRunId ? { base: urlBaseRunId } : {}),
                     ...(filter !== "all" ? { tier: filter } : {}),
-                    ...(sortBy !== "popularity" ? { sort: sortBy } : {}),
+                    ...(nextSort !== "popularity" ? { sort: nextSort } : {}),
                     hash: route.hash,
                   },
                   { replace: true },
                 );
               }}
-              style={{ width: 290 }}
+              style={{ width: "auto" }}
             >
-              {runs.map((r) => (
-                <option key={r.id} value={r.id}>
-                  cf {r.cfVersion} · {r.passed}/{r.totalFrameworks} pass · {r.id}
-                </option>
-              ))}
+              <option value="popularity">Sort: npm rank</option>
+              <option value="generator">Sort: Generator DLs</option>
+              <option value="core">Sort: Core DLs</option>
+              <option value="status">Sort: Status</option>
             </select>
-          )}
-          {popularityMeta && (
-            <span
-              className="chip mono"
-              title={`Fetched ${popularityMeta.fetchedAt} (${popularityMeta.rankedCount}/${popularityMeta.totalCount} npm-ranked)`}
-            >
-              npm 30d · {popularityMeta.source === "live-npm" ? "live" : "snapshot"}
-            </span>
-          )}
-          {onRefreshPopularity && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={handleRefreshPopularity}
-              disabled={refreshingPop}
-            >
-              {refreshingPop ? "Refreshing npm..." : "Refresh npm"}
-            </button>
-          )}
-          <ShareLinkButton url={shareUrl} label="Share View" />
+            {runs.length > 0 && (
+              <select
+                value={selectedRunId}
+                onChange={(e) => {
+                  navigate(
+                    {
+                      page: "migrations",
+                      runId: e.target.value || undefined,
+                      ...(filter !== "all" ? { tier: filter } : {}),
+                      ...(sortBy !== "popularity" ? { sort: sortBy } : {}),
+                      hash: route.hash,
+                    },
+                    { replace: true },
+                  );
+                }}
+                style={{ width: 270 }}
+              >
+                {runs.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    cf {r.cfVersion} · {r.passed}/{r.totalFrameworks} pass · {r.id}
+                  </option>
+                ))}
+              </select>
+            )}
+            {popularityMeta && (
+              <span
+                className="chip mono"
+                title={`Fetched ${popularityMeta.fetchedAt} (${popularityMeta.rankedCount}/${popularityMeta.totalCount} npm-ranked)`}
+              >
+                npm 30d · {popularityMeta.source === "live-npm" ? "live" : "snapshot"}
+              </span>
+            )}
+            {onRefreshPopularity && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={handleRefreshPopularity}
+                disabled={refreshingPop}
+              >
+                {refreshingPop ? "Refreshing…" : "Refresh npm"}
+              </button>
+            )}
+            <ShareLinkButton url={shareUrl} label="Copy link" />
+          </div>
         </div>
-      </div>
 
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }}>
-        {filterOptions.map((opt) => (
-          <button
-            key={opt.key}
-            type="button"
-            className={`btn btn-sm ${filter === opt.key ? "btn-primary" : ""}`}
-            onClick={() => {
-              navigate(
-                {
-                  page: "migrations",
-                  ...(urlRunId ? { runId: urlRunId } : {}),
-                  ...(opt.key !== "all" ? { tier: opt.key } : {}),
-                  ...(sortBy !== "popularity" ? { sort: sortBy } : {}),
-                  hash: "",
-                },
-                { replace: true },
-              );
-            }}
-          >
-            {opt.label}
-          </button>
-        ))}
-      </div>
+        <div className="filter-bar">
+          {filterOptions.map((opt) => (
+            <button
+              key={opt.key}
+              type="button"
+              className={`filter-btn ${filter === opt.key ? "active" : ""}`}
+              onClick={() => {
+                navigate(
+                  {
+                    page: "migrations",
+                    ...(urlRunId ? { runId: urlRunId } : {}),
+                    ...(urlBaseRunId ? { base: urlBaseRunId } : {}),
+                    ...(opt.key !== "all" ? { tier: opt.key } : {}),
+                    ...(sortBy !== "popularity" ? { sort: sortBy } : {}),
+                    hash: "",
+                  },
+                  { replace: true },
+                );
+              }}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
 
       <div className="table-wrap">
         <table>
@@ -503,13 +639,13 @@ export function MigrationMatrix({
               <th>Framework</th>
               <th>
                 <InfoTooltip
-                  label="npm Rank & Score"
-                  title="30-Day npm Downloads Popularity Scale (T1–T5)"
-                  description="Pure npm popularity score (0–100): 60% Core Runtime 30d downloads + 40% Greenfield Generator 30d downloads (devDependency CLIs discounted 25× for CI installs). Composite stacks like Create T3 App use generator downloads + proportional weighted dependency share vs `create-next-app` (`next`, `@trpc/server`, `@t3-oss/env-nextjs`, `tailwindcss`). Non-npm (`hugo`) and fixtures are unranked."
+                  label="npm rank"
+                  title="30-day npm popularity (T1–T5)"
+                  description="0–100 score from 60% core package downloads + 40% generator CLI downloads (devDep CLIs discounted 25×). Composite stacks like T3 use weighted dependency share. Non-npm targets and fixtures are unranked."
                 />
               </th>
               <th>Mode</th>
-              <th>Gen / FW Ver</th>
+              <th>Version</th>
               {STAGES.map((st) => (
                 <th key={st.key} style={{ textAlign: "center" }}>
                   <InfoTooltip
@@ -524,33 +660,33 @@ export function MigrationMatrix({
               <th>
                 <InfoTooltip
                   label="Status"
-                  title="Overall Matrix Status"
-                  description="Combined outcome across the 7 stages and static transfer audit."
+                  title="Overall result"
+                  description="Combined outcome across the 7 stages and static config audit."
                   outcomes={{
-                    pass: "All executed stages and required transfer audit checks passed.",
-                    fail: "A critical pipeline stage failed (Generate, Migrate, Build, or Deploy Dry-Run).",
-                    skip: "Not yet executed in this sweep; Partial means build succeeded but Aud/Chk/Smk failed.",
+                    pass: "All executed stages and required audit checks passed.",
+                    fail: "Generate, Migrate, Build, or Deploy Dry-Run failed.",
+                    skip: "Not run in this sweep; Partial means build passed but Aud/Chk/Smk failed.",
                   }}
                 />
               </th>
               <th>
                 <InfoTooltip
-                  label="Attempts"
-                  title="Container Execution Attempts"
-                  description="Failing or partial frameworks automatically rerun at least once inside a fresh isolated Container Durable Object after a 15s cooldown."
+                  label="Runs"
+                  title="Container attempts"
+                  description="Failing or partial targets rerun at least once in a fresh container after a 15s cooldown."
                   outcomes={{
-                    pass: "Passed cleanly on attempt 1 (or recovered on rerun as `2 · recovered`).",
-                    fail: "Failed across all attempted container runs (reproduced deterministically).",
+                    pass: "Passed on attempt 1 (or recovered on retry).",
+                    fail: "Failed across all attempts.",
                   }}
                 />
               </th>
               <th>Bundle</th>
-              <th>Smoke TTFB</th>
+              <th>TTFB</th>
               <th>
                 <InfoTooltip
-                  label="Failure Class"
-                  title="Normalized Failure Classification"
-                  description="Categorizes root causes across generator bugs, unsupported frameworks (`cf does not support ... yet`), install/detection failures, bundler errors, startup checks, and live smoke errors."
+                  label="Failure"
+                  title="Failure reason"
+                  description="Root cause category across generator errors, unsupported frameworks, build errors, startup checks, and smoke failures."
                 />
               </th>
               <th></th>
@@ -629,26 +765,57 @@ export function MigrationMatrix({
                     if (!s) {
                       return (
                         <td key={st.key} style={{ textAlign: "center" }}>
-                          <span className="card-sub">—</span>
+                          <span
+                            className="stage-dot empty"
+                            title={`${st.label}: not run`}
+                          />
                         </td>
                       );
                     }
                     return (
                       <td key={st.key} style={{ textAlign: "center" }}>
-                        <span className={`pill ${s.status}`} title={s.summary}>
-                          {s.status}
-                        </span>
+                        <span
+                          className={`stage-dot ${s.status}`}
+                          title={`${st.label} (${s.status}): ${s.summary}`}
+                        />
                       </td>
                     );
                   })}
                   <td>
                     {res ? (
-                      <span className={`pill ${res.status}`}>{res.status}</span>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        <span className={`status-text ${res.status}`}>{res.status}</span>
+                        {(() => {
+                          const delta = deltaById.get(fw.id);
+                          if (!delta) return null;
+                          if (delta.change === "improved") {
+                            return <span className="pill pass">↑ improved</span>;
+                          }
+                          if (delta.change === "regressed") {
+                            return <span className="pill fail">↓ regressed</span>;
+                          }
+                          if (delta.change === "stage_improved") {
+                            return (
+                              <span className="pill info" title={`${delta.basePassedStages}/7 -> ${delta.headPassedStages}/7 stages`}>
+                                stage ↑
+                              </span>
+                            );
+                          }
+                          if (delta.change === "stage_regressed") {
+                            return (
+                              <span className="pill partial" title={`${delta.basePassedStages}/7 -> ${delta.headPassedStages}/7 stages`}>
+                                stage ↓
+                              </span>
+                            );
+                          }
+                          return null;
+                        })()}
+                      </div>
                     ) : (
-                      <span className="card-sub">not run</span>
+                      <span className="status-text skip">not run</span>
                     )}
                   </td>
-                  <td className="mono" style={{ fontSize: 11 }}>
+                  <td className="mono" style={{ fontSize: 11.5 }}>
                     {res ? (
                       res.flakyRecovered ? (
                         <span className="pill partial">
@@ -673,8 +840,8 @@ export function MigrationMatrix({
                       ? `${res.smokeTtfbMs.toFixed(0)} ms`
                       : "—"}
                   </td>
-                  <td className="mono" style={{ fontSize: 11 }}>
-                    {res ? res.failureClass : "—"}
+                  <td className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                    {res && res.failureClass !== "none" ? res.failureClass : "—"}
                   </td>
                   <td
                     className="mono"
@@ -688,7 +855,7 @@ export function MigrationMatrix({
                       }}
                       style={{ color: "var(--accent)", textDecoration: "none" }}
                     >
-                      Inspect →
+                      Details →
                     </a>
                   </td>
                 </tr>
@@ -698,5 +865,6 @@ export function MigrationMatrix({
         </table>
       </div>
     </div>
+    </>
   );
 }

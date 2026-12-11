@@ -5,9 +5,9 @@ import type { EvalTaskSpec } from "./types.ts";
 export const EVAL_TASKS: EvalTaskSpec[] = [
   {
     id: "edge-rate-ledger",
-    name: "Distributed Metering, Rate Limiter & Billing Ledger",
+    name: "Edge Rate Ledger",
     tagline:
-      "Linearizable DO SQLite token-bucket + batch Queue flush + indexed D1 ledger + KV tier config + R2 NDJSON audit export.",
+      "Atomic DO SQLite rate limiter with async Queue settlement to D1 and R2 NDJSON exports.",
     difficulty: "frontier",
     primitives: [
       "worker",
@@ -95,9 +95,9 @@ Performance & Resource Constraints:
   },
   {
     id: "collab-crdt-engine",
-    name: "Real-Time Multiplayer Collaborative CRDT & Presence Engine",
+    name: "Collaborative CRDT Engine",
     tagline:
-      "WebSocket Hibernation API DO + SQLite op-log + periodic Alarm snapshot compaction to R2 + D1 FTS5 full-text search.",
+      "Hibernated WebSocket DO with LWW op-log, R2 snapshot compaction, and D1 FTS5 search.",
     difficulty: "extreme",
     primitives: [
       "worker",
@@ -173,9 +173,9 @@ Performance & Resource Constraints:
   },
   {
     id: "durable-etl-pipeline",
-    name: "Fault-Tolerant Streaming ETL Ingestion & Partitioned Query Pipeline",
+    name: "Durable ETL Pipeline",
     tagline:
-      "TransformStream NDJSON streaming ingest + Queue + Workflow multi-step ETL with DO dedupe + R2 Parquet/JSONL partitions + D1 catalog.",
+      "Streaming NDJSON ingest with poison-pill quarantine, Workflow retries, and D1-pruned R2 queries.",
     difficulty: "extreme",
     primitives: [
       "worker",
@@ -269,9 +269,9 @@ Required HTTP API:
   },
   {
     id: "edge-cache-shield",
-    name: "Multi-Tier Programmable CDN, Singleflight Coalescer & Origin Shield",
+    name: "Edge Cache Shield",
     tagline:
-      "L1 Cache API + L2 DO SQLite Singleflight & Surrogate-Key index + L3 R2 Cache Reserve (HTTP 206 Range) + KV circuit breaker.",
+      "L1 Cache API, DO singleflight origin shield, R2 byte-range reserve, and KV circuit breaker.",
     difficulty: "frontier",
     primitives: [
       "worker",
@@ -338,9 +338,9 @@ Required HTTP API:
   },
   {
     id: "sandboxed-plugin-mesh",
-    name: "Multi-Tenant Untrusted Code Execution & Webhook Dispatch Mesh",
+    name: "Sandboxed Plugin Mesh",
     tagline:
-      "Dynamic Worker Loader (env.LOADER) isolate sandboxing + DO SQLite semaphore/breaker/vault + R2 immutable bundles + Queue fan-out + D1 registry.",
+      "Dynamic Worker Loader isolation with per-tenant DO guards, R2 bundles, D1 rollback, and Queues.",
     difficulty: "extreme",
     primitives: [
       "worker",

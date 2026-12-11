@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type {
   CfReleaseRecord,
   EvalTaskSpec,
   FrameworkMigrationSpec,
   LeaderboardRow,
+  MigrationHistoryResponse,
   MigrationRunSummary,
+  MigrationStageName,
 } from "@flare-bench/core";
 import { scoreToGrade } from "@flare-bench/core";
 import {
@@ -17,7 +19,18 @@ import {
   useScrollToElement,
   type RouterControls,
 } from "../hooks/useRouter.ts";
+import { MigrationTrendChart } from "./MigrationTrendChart.tsx";
 import { SectionHashAnchor } from "./ShareButton.tsx";
+
+const STAGE_KEYS: readonly MigrationStageName[] = [
+  "generate",
+  "migrate",
+  "audit",
+  "build",
+  "deploy_dry_run",
+  "workers_check",
+  "smoke_test",
+];
 
 interface OverviewProps {
   health: HealthInfo | null;
@@ -25,10 +38,12 @@ interface OverviewProps {
   tasks: EvalTaskSpec[];
   frameworks: FrameworkMigrationSpec[];
   latestMigration: MigrationRunSummary | null;
+  migrationHistory: MigrationHistoryResponse | null;
   releases: CfReleaseRecord[];
   totalEvalRuns: number;
   routeHash: string;
   externalHashSeq: number;
+  navigate: RouterControls["navigate"];
   onSetHash: (hash: string, opts?: { replace?: boolean }) => void;
   linkProps: RouterControls["linkProps"];
   onRefresh: () => Promise<void> | void;
@@ -40,16 +55,22 @@ export function Overview({
   tasks,
   frameworks,
   latestMigration,
+  migrationHistory,
   releases,
   totalEvalRuns,
   routeHash,
   externalHashSeq,
+  navigate,
   onSetHash,
   linkProps,
   onRefresh,
 }: OverviewProps) {
   const scrollTarget =
-    routeHash === "probe" || routeHash === "releases" ? routeHash : null;
+    routeHash === "probe" ||
+    routeHash === "releases" ||
+    routeHash === "migration-trend"
+      ? routeHash
+      : null;
   useScrollToElement(scrollTarget, externalHashSeq);
   const [probe, setProbe] = useState<DynamicProbeResult | null>(null);
   const [probing, setProbing] = useState(false);
@@ -71,6 +92,19 @@ export function Overview({
           (latestMigration.passed / latestMigration.totalFrameworks) * 100,
         )
       : null;
+
+  const resultsById = useMemo(
+    () =>
+      new Map(
+        (latestMigration?.results ?? []).map((r) => [r.frameworkId, r]),
+      ),
+    [latestMigration],
+  );
+
+  const previewFrameworks = useMemo(
+    () => frameworks.slice(0, 6),
+    [frameworks],
+  );
 
   const triggerProbe = async () => {
     setProbing(true);
@@ -99,34 +133,15 @@ export function Overview({
     }
   };
 
-  // Build 7-stage funnel counts from latestMigration
-  const stageNames = [
-    "generate",
-    "migrate",
-    "audit",
-    "build",
-    "deploy_dry_run",
-    "workers_check",
-    "smoke_test",
-  ] as const;
-
-  const stageCounts = stageNames.map((st) => {
-    const results = latestMigration?.results ?? [];
-    const passed = results.filter((r) =>
-      r.stages.some((s) => s.stage === st && s.status === "pass"),
-    ).length;
-    return { stage: st, passed, total: results.length };
-  });
-
   return (
     <>
-      <div className="grid-4">
-        <div className="card">
-          <div className="kpi-label">Top Frontier Score</div>
+      <section className="kpi-band">
+        <div className="kpi-cell">
+          <div className="kpi-label">Top eval score</div>
           <div className="kpi-val mono">
             {topModel ? (
               <>
-                {topModel.compositeScore.toFixed(1)}{" "}
+                {topModel.compositeScore.toFixed(1)}
                 <span
                   className={`grade-badge grade-${scoreToGrade(topModel.compositeScore)}`}
                 >
@@ -139,31 +154,31 @@ export function Overview({
           </div>
           <div className="kpi-foot">
             {topModel
-              ? `${topModel.model} (${topModel.tasksPassed}/${topModel.tasksAttempted} passed)`
-              : "No eval runs ingested yet"}
+              ? `${topModel.model} · ${topModel.tasksPassed}/${topModel.tasksAttempted} passed`
+              : "No eval runs yet"}
           </div>
         </div>
 
-        <div className="card">
-          <div className="kpi-label">Best Edge Cost / 1M Ops</div>
+        <div className="kpi-cell">
+          <div className="kpi-label">Lowest cost / 1M ops</div>
           <div className="kpi-val mono">
             {lowestCost ? `$${lowestCost.avgCostPer1M.toFixed(3)}` : "—"}
           </div>
           <div className="kpi-foot">
             {lowestCost
-              ? `${lowestCost.model} · ${lowestCost.avgP99Ms.toFixed(1)}ms avg p99`
-              : `${tasks.length} frontier multi-primitive suites ready`}
+              ? `${lowestCost.model} · ${lowestCost.avgP99Ms.toFixed(1)}ms p99`
+              : `${tasks.length} eval tasks configured`}
           </div>
         </div>
 
-        <div className="card">
-          <div className="kpi-label">cf Migration Matrix</div>
+        <div className="kpi-cell">
+          <div className="kpi-label">Migration pass rate</div>
           <div className="kpi-val mono">
             {latestMigration ? (
               <>
-                {latestMigration.passed}/{latestMigration.totalFrameworks}{" "}
-                <span style={{ fontSize: 16, color: "var(--emerald)" }}>
-                  ({migPassRate}%)
+                {latestMigration.passed}/{latestMigration.totalFrameworks}
+                <span style={{ fontSize: 13, fontWeight: 500, color: "var(--emerald)" }}>
+                  {migPassRate}%
                 </span>
               </>
             ) : (
@@ -172,352 +187,345 @@ export function Overview({
           </div>
           <div className="kpi-foot">
             {latestMigration
-              ? `cf v${latestMigration.cfVersion} · ${latestMigration.partial} partial, ${latestMigration.failed} fail`
-              : `${frameworks.length} framework & Wrangler generators tracked`}
+              ? `cf ${latestMigration.cfVersion} · ${latestMigration.partial} partial, ${latestMigration.failed} fail`
+              : `${frameworks.length} frameworks tracked`}
           </div>
         </div>
 
-        <div className="card">
-          <div className="kpi-label">Platform Telemetry Runs</div>
+        <div className="kpi-cell">
+          <div className="kpi-label">Eval runs</div>
           <div className="kpi-val mono">{totalEvalRuns}</div>
           <div className="kpi-foot">
-            Backed by Cloudflare D1 + R2 + KV + DO + Workflows
+            {tasks.length} tasks · {releases.length} cf releases tracked
           </div>
         </div>
-      </div>
+      </section>
 
-      <div className="grid-2">
-        <div className="card">
+      <section className="split-band">
+        <div className="band-pane">
+          <MigrationTrendChart
+            history={migrationHistory}
+            selectedRunId={latestMigration?.id}
+            onSelectRun={(runId) =>
+              navigate({ page: "migrations", runId, hash: "diff" })
+            }
+            id="migration-trend"
+            hash="migration-trend"
+            onSetHash={onSetHash}
+            compact
+            embedded
+          />
+        </div>
+
+        <div className="band-pane">
           <div className="card-header">
             <div>
-              <h3 className="card-title">
-                Direction 1 · Frontier Score vs Resource Cost
-              </h3>
+              <h3 className="card-title">Eval scores</h3>
               <div className="card-sub">
-                Correctness-gated score (0–100) vs normalized USD per 1M edge ops
+                Correctness-gated score (0–100) and $/1M ops
               </div>
             </div>
             <a
-              className="btn btn-sm"
+              className="link-subtle"
               {...linkProps({ page: "evals", hash: "" })}
             >
-              View Leaderboard →
+              Leaderboard →
             </a>
           </div>
           {leaderboard.length === 0 ? (
             <div className="empty-box">
-              No model evaluations recorded yet. Run{" "}
-              <code className="mono">pnpm bench:eval verify-reference</code> or
-              trigger an eval workflow.
+              No eval runs yet. Run{" "}
+              <code className="mono">pnpm bench:eval verify-reference</code>.
             </div>
           ) : (
-            <svg viewBox="0 0 540 210" style={{ width: "100%", height: 210 }}>
-              <line
-                x1="44"
-                y1="16"
-                x2="44"
-                y2="176"
-                stroke="rgba(255,255,255,0.14)"
-              />
-              <line
-                x1="44"
-                y1="176"
-                x2="520"
-                y2="176"
-                stroke="rgba(255,255,255,0.14)"
-              />
-              {[25, 50, 75, 100].map((v) => {
-                const y = 176 - (v / 100) * 150;
+            <div className="eval-rows">
+              {leaderboard.slice(0, 6).map((row) => {
+                const isRef = row.provider === "reference";
                 return (
-                  <g key={v}>
-                    <line
-                      x1="44"
-                      y1={y}
-                      x2="520"
-                      y2={y}
-                      stroke="rgba(255,255,255,0.06)"
-                      strokeDasharray="3 3"
-                    />
-                    <text
-                      x="38"
-                      y={y + 4}
-                      textAnchor="end"
-                      fill="#64748b"
-                      fontSize="10"
-                      fontFamily="monospace"
-                    >
-                      {v}
-                    </text>
-                  </g>
+                  <div
+                    key={`${row.provider}:${row.model}`}
+                    className="eval-row"
+                    style={{ cursor: "pointer" }}
+                    onClick={() =>
+                      navigate({
+                        page: "evals",
+                        runId: row.latestRunId,
+                        hash: "",
+                      })
+                    }
+                  >
+                    <div className="eval-model" title={row.model}>
+                      {row.model}
+                    </div>
+                    <div className="eval-track">
+                      <div
+                        className={`eval-fill ${isRef ? "ref" : ""}`}
+                        style={{ width: `${Math.min(100, row.compositeScore)}%` }}
+                      />
+                    </div>
+                    <div className="eval-meta mono">
+                      <strong>{row.compositeScore.toFixed(1)}</strong>
+                      <span className="cost">${row.avgCostPer1M.toFixed(2)}</span>
+                    </div>
+                  </div>
                 );
               })}
-              {leaderboard.slice(0, 8).map((row, idx) => {
-                const barW = Math.min(44, 420 / Math.max(1, leaderboard.slice(0, 8).length) - 10);
-                const x = 60 + idx * (barW + 14);
-                const h = (row.compositeScore / 100) * 150;
-                const y = 176 - h;
-                return (
-                  <g key={`${row.provider}:${row.model}`}>
-                    <rect
-                      x={x}
-                      y={y}
-                      width={barW}
-                      height={Math.max(2, h)}
-                      rx="4"
-                      fill="#f38020"
-                      opacity="0.9"
-                    />
-                    <text
-                      x={x + barW / 2}
-                      y={y - 5}
-                      textAnchor="middle"
-                      fill="#eef2f6"
-                      fontSize="10"
-                      fontFamily="monospace"
-                    >
-                      {row.compositeScore.toFixed(0)}
-                    </text>
-                    <text
-                      x={x + barW / 2}
-                      y="194"
-                      textAnchor="middle"
-                      fill="#94a3b8"
-                      fontSize="10"
-                    >
-                      {row.model.slice(0, 9)}
-                    </text>
-                  </g>
-                );
-              })}
-            </svg>
+            </div>
           )}
         </div>
+      </section>
 
-        <div className="card">
-          <div className="card-header">
-            <div>
-              <h3 className="card-title">
-                Direction 2 · cf CLI 7-Stage Transfer Funnel
-              </h3>
-              <div className="card-sub">
-                Framework generator pass counts from scaffold through cf deploy --dry-run & smoke
-              </div>
-            </div>
-            <a
-              className="btn btn-sm"
-              {...linkProps({ page: "migrations", hash: "" })}
-            >
-              Open Matrix →
-            </a>
-          </div>
-          {!latestMigration ? (
-            <div className="empty-box">
-              No migration sweep recorded yet. Run{" "}
-              <code className="mono">pnpm bench:migrate run --docker</code> to
-              populate the {frameworks.length}-framework matrix.
-            </div>
-          ) : (
-            <svg viewBox="0 0 540 210" style={{ width: "100%", height: 210 }}>
-              {stageCounts.map((item, idx) => {
-                const y = 14 + idx * 27;
-                const pct =
-                  item.total > 0 ? Math.round((item.passed / item.total) * 100) : 0;
-                const barMax = 300;
-                const fillW = (pct / 100) * barMax;
-                return (
-                  <g key={item.stage}>
-                    <text
-                      x="118"
-                      y={y + 14}
-                      textAnchor="end"
-                      fill="#94a3b8"
-                      fontSize="11"
-                      fontFamily="monospace"
-                    >
-                      {item.stage}
-                    </text>
-                    <rect
-                      x="128"
-                      y={y + 3}
-                      width={barMax}
-                      height="14"
-                      rx="4"
-                      fill="#161c2a"
-                    />
-                    <rect
-                      x="128"
-                      y={y + 3}
-                      width={fillW}
-                      height="14"
-                      rx="4"
-                      fill={pct === 100 ? "#10b981" : pct >= 60 ? "#f38020" : "#f43f5e"}
-                    />
-                    <text
-                      x="438"
-                      y={y + 14}
-                      fill="#eef2f6"
-                      fontSize="11"
-                      fontFamily="monospace"
-                    >
-                      {item.passed}/{item.total} ({pct}%)
-                    </text>
-                  </g>
-                );
-              })}
-            </svg>
-          )}
-        </div>
-      </div>
-
-      <div className="card" id="probe">
+      <section className="section-band">
         <div className="card-header">
           <div>
-            <h3 className="card-title">
-              Live Cloudflare Worker Loader Self-Probe (`env.LOADER`)
-              <SectionHashAnchor
-                hash="probe"
-                title="Copy direct link to Dynamic Worker Probe"
-                onSetHash={onSetHash}
-              />
-            </h3>
+            <h3 className="card-title">Migration matrix</h3>
             <div className="card-sub">
-              Spawns an untrusted isolated Dynamic Worker directly inside this Worker with{" "}
-              <code className="mono">globalOutbound: null</code> and measures cold + warm p99
+              Top frameworks by 30-day npm downloads · dots show Gen, Mig, Aud, Bld, Dry, Chk, Smk
             </div>
           </div>
-          <button
-            className="btn btn-primary"
-            onClick={triggerProbe}
-            disabled={probing}
+          <a
+            className="link-subtle"
+            {...linkProps({ page: "migrations", hash: "" })}
           >
-            {probing ? "Probing Dynamic Isolate..." : "Run Dynamic Worker Probe"}
-          </button>
+            View all {frameworks.length} →
+          </a>
         </div>
-        {probeError && (
-          <div className="pill fail" style={{ marginBottom: 10 }}>
-            {probeError}
+
+        {previewFrameworks.length === 0 ? (
+          <div className="empty-box">
+            No migration sweeps yet. Run{" "}
+            <code className="mono">pnpm bench:migrate run --docker</code>.
+          </div>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Framework</th>
+                  <th>npm rank</th>
+                  <th>Pipeline (7 stages)</th>
+                  <th>Status</th>
+                  <th style={{ textAlign: "right" }}>Bundle</th>
+                  <th style={{ textAlign: "right" }}>TTFB</th>
+                  <th>Failure</th>
+                </tr>
+              </thead>
+              <tbody>
+                {previewFrameworks.map((fw) => {
+                  const res = resultsById.get(fw.id);
+                  const stageMap = new Map(
+                    (res?.stages ?? []).map((s) => [s.stage, s]),
+                  );
+                  const pop = fw.popularity;
+                  return (
+                    <tr
+                      key={fw.id}
+                      className="clickable"
+                      onClick={() =>
+                        navigate({
+                          page: "migration-framework",
+                          frameworkId: fw.id,
+                          ...(latestMigration?.id ? { runId: latestMigration.id } : {}),
+                          hash: "",
+                        })
+                      }
+                    >
+                      <td>
+                        <strong>{fw.name}</strong>
+                        <span
+                          className="mono"
+                          style={{ fontSize: 11.5, color: "var(--text-dim)", marginLeft: 8 }}
+                        >
+                          {fw.generatorPackage}
+                        </span>
+                      </td>
+                      <td className="mono" style={{ color: "var(--text-muted)" }}>
+                        {pop?.npmRank != null
+                          ? `#${pop.npmRank} · ${pop.tier ?? "—"}`
+                          : pop?.method === "non-npm"
+                            ? "Non-npm"
+                            : "Fixture"}
+                      </td>
+                      <td>
+                        <div className="stage-dots">
+                          {STAGE_KEYS.map((key) => {
+                            const st = stageMap.get(key);
+                            const cls = st ? st.status : "empty";
+                            const tip = st
+                              ? `${key}: ${st.status} — ${st.summary}`
+                              : `${key}: not run`;
+                            return (
+                              <span
+                                key={key}
+                                className={`stage-dot ${cls}`}
+                                title={tip}
+                              />
+                            );
+                          })}
+                        </div>
+                      </td>
+                      <td>
+                        {res ? (
+                          <span className={`status-text ${res.status}`}>
+                            {res.status}
+                          </span>
+                        ) : (
+                          <span className="status-text skip">not run</span>
+                        )}
+                      </td>
+                      <td className="mono" style={{ textAlign: "right" }}>
+                        {res && res.bundleGzipBytes > 0
+                          ? `${(res.bundleGzipBytes / 1024).toFixed(1)} KB`
+                          : "—"}
+                      </td>
+                      <td className="mono" style={{ textAlign: "right" }}>
+                        {res && res.smokeTtfbMs > 0
+                          ? `${res.smokeTtfbMs.toFixed(0)} ms`
+                          : "—"}
+                      </td>
+                      <td className="mono" style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                        {res && res.failureClass !== "none" ? res.failureClass : "—"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         )}
-        {probe ? (
-          <div className="grid-4">
-            <div style={{ background: "var(--bg-surface)", padding: 12, borderRadius: 8 }}>
-              <div className="kpi-label">Isolate Load Time</div>
-              <div className="mono" style={{ fontSize: 20, fontWeight: 700 }}>
+      </section>
+
+      <section className="split-band even last">
+        <div className="band-pane" id="probe">
+          <div className="card-header" style={{ marginBottom: 12 }}>
+            <div>
+              <h3 className="card-title">
+                Dynamic Worker probe
+                <SectionHashAnchor
+                  hash="probe"
+                  title="Copy link to Dynamic Worker probe"
+                  onSetHash={onSetHash}
+                />
+              </h3>
+              <div className="card-sub">
+                Isolated <code className="mono">env.LOADER</code> check with outbound fetch disabled
+              </div>
+            </div>
+            <button
+              className="btn btn-primary btn-sm"
+              onClick={triggerProbe}
+              disabled={probing}
+            >
+              {probing ? "Running…" : "Run probe"}
+            </button>
+          </div>
+          {probeError && (
+            <div className="pill fail" style={{ marginBottom: 10 }}>
+              {probeError}
+            </div>
+          )}
+          {probe && (
+            <div className="kv-strip mono">
+              <div>
+                <span className="kv-k">Load</span>
                 {probe.loadMs} ms
               </div>
-            </div>
-            <div style={{ background: "var(--bg-surface)", padding: 12, borderRadius: 8 }}>
-              <div className="kpi-label">Cold Fetch / Warm p50</div>
-              <div className="mono" style={{ fontSize: 20, fontWeight: 700 }}>
+              <div>
+                <span className="kv-k">Cold / p50</span>
                 {probe.coldMs} / {probe.p50Ms} ms
               </div>
-            </div>
-            <div style={{ background: "var(--bg-surface)", padding: 12, borderRadius: 8 }}>
-              <div className="kpi-label">Warm p99 ({probe.iterations}x)</div>
-              <div className="mono" style={{ fontSize: 20, fontWeight: 700 }}>
+              <div>
+                <span className="kv-k">Warm p99 ({probe.iterations}x)</span>
                 {probe.p99Ms} ms
               </div>
-            </div>
-            <div style={{ background: "var(--bg-surface)", padding: 12, borderRadius: 8 }}>
-              <div className="kpi-label">SSRF Egress Block</div>
-              <div style={{ marginTop: 4 }}>
-                <span className={`pill ${probe.egressBlocked ? "pass" : "fail"}`}>
-                  {probe.egressBlocked ? "BLOCKED (SAFE)" : "EXPOSED"}
+              <div>
+                <span className="kv-k">Outbound</span>
+                <span className={`status-text ${probe.egressBlocked ? "pass" : "fail"}`}>
+                  {probe.egressBlocked ? "Blocked" : "Allowed"}
                 </span>
               </div>
             </div>
-          </div>
-        ) : (
-          <div className="card-sub">
-            Click <strong>Run Dynamic Worker Probe</strong> to execute a live{" "}
-            <code className="mono">env.LOADER.load()</code> verification in{" "}
-            <code className="mono">workerd</code>.
-          </div>
-        )}
-      </div>
+          )}
+        </div>
 
-      <div className="card" id="releases">
-        <div className="card-header">
-          <div>
-            <h3 className="card-title">
-              cf Release Watcher &amp; Retry Policy
-              <SectionHashAnchor
-                hash="releases"
-                title="Copy direct link to cf Release Watcher"
-                onSetHash={onSetHash}
-              />
-            </h3>
-            <div className="card-sub">
-              Cron polls npm every 15m (<code className="mono">{health?.releaseWatchSchedule ?? "*/15 * * * *"}</code>),
-              daily sweep (<code className="mono">{health?.dailySweepSchedule ?? "0 4 * * *"}</code>),
-              webhook (<code className="mono">POST /api/hooks/cf-release</code>),
-              guaranteed <code className="mono">&ge; {health?.minRetryFailedCount ?? 1}</code> rerun on failure
+        <div className="band-pane" id="releases">
+          <div className="card-header" style={{ marginBottom: 12 }}>
+            <div>
+              <h3 className="card-title">
+                cf releases
+                <SectionHashAnchor
+                  hash="releases"
+                  title="Copy link to cf releases"
+                  onSetHash={onSetHash}
+                />
+              </h3>
+              <div className="card-sub">
+                Polls npm every 15m · daily sweep 04:00 UTC · failed targets retry {health?.minRetryFailedCount ?? 1}x
+              </div>
             </div>
-          </div>
-          <div style={{ display: "flex", gap: 8 }}>
             <button
               className="btn btn-sm"
               onClick={() => triggerReleaseCheck(false)}
               disabled={checkingRelease}
             >
-              {checkingRelease ? "Checking npm..." : "Check npm for cf Release"}
+              {checkingRelease ? "Checking…" : "Check npm"}
             </button>
           </div>
-        </div>
 
-        {releaseError && (
-          <div className="pill fail" style={{ marginBottom: 10 }}>
-            {releaseError}
-          </div>
-        )}
-
-        {releaseCheckRes && (
-          <div className="terminal" style={{ marginBottom: 12 }}>
-            {`npm dist-tag "${releaseCheckRes.distTag}" = cf@${releaseCheckRes.currentVersion} · new=${String(releaseCheckRes.isNewRelease)} · triggered=${String(releaseCheckRes.triggered)}${releaseCheckRes.runId ? ` · runId=${releaseCheckRes.runId}` : ""}${releaseCheckRes.reason ? ` (${releaseCheckRes.reason})` : ""}`}
-          </div>
-        )}
-
-        <div className="grid-2">
-          <div style={{ background: "var(--bg-surface)", padding: 12, borderRadius: 8 }}>
-            <div className="kpi-label">Latest Seen cf Version</div>
-            <div className="mono" style={{ fontSize: 18, fontWeight: 700, marginTop: 4 }}>
-              v{health?.lastSeenCfVersion ?? health?.cfTargetVersion ?? "1.0.0-rc.9"}
+          {releaseError && (
+            <div className="pill fail" style={{ marginBottom: 10 }}>
+              {releaseError}
             </div>
-            <div className="card-sub" style={{ marginTop: 4 }}>
-              Every failing/partial task or framework automatically reruns in a fresh Container DO.
+          )}
+
+          {releaseCheckRes && (
+            <div className="terminal" style={{ marginBottom: 10 }}>
+              {`cf@${releaseCheckRes.currentVersion} (${releaseCheckRes.distTag}) · new=${String(releaseCheckRes.isNewRelease)} · triggered=${String(releaseCheckRes.triggered)}${releaseCheckRes.runId ? ` · ${releaseCheckRes.runId}` : ""}${releaseCheckRes.reason ? ` (${releaseCheckRes.reason})` : ""}`}
             </div>
-          </div>
-          <div style={{ background: "var(--bg-surface)", padding: 12, borderRadius: 8 }}>
-            <div className="kpi-label">Recent Detected Releases ({releases.length})</div>
-            {releases.length === 0 ? (
-              <div className="card-sub" style={{ marginTop: 6 }}>
-                No cf releases recorded yet. Click <strong>Check npm for cf Release</strong>.
-              </div>
-            ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 6 }}>
-                {releases.slice(0, 4).map((rel) => (
-                  <div
-                    key={rel.version}
-                    className="mono"
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      fontSize: 11,
-                    }}
+          )}
+
+          {releases.length === 0 ? (
+            <div className="card-sub mono">
+              Latest seen: v{health?.lastSeenCfVersion ?? health?.cfTargetVersion ?? "latest"} · no release events recorded yet.
+            </div>
+          ) : (
+            <div className="release-list mono">
+              {releases.slice(0, 4).map((rel) => (
+                <div key={rel.version} className="release-row">
+                  <span>
+                    cf@{rel.version}{" "}
+                    <span style={{ color: "var(--text-dim)" }}>· {rel.source}</span>
+                    {rel.migrationRunId && (
+                      <>
+                        {" · "}
+                        <a
+                          style={{ color: "var(--accent)", textDecoration: "none" }}
+                          {...linkProps({
+                            page: "migrations",
+                            runId: rel.migrationRunId,
+                            hash: "diff",
+                          })}
+                        >
+                          {rel.migrationRunId}
+                        </a>
+                      </>
+                    )}
+                  </span>
+                  <span
+                    className={`status-text ${
+                      rel.status === "completed" || rel.status === "triggered"
+                        ? "pass"
+                        : "partial"
+                    }`}
                   >
-                    <span>
-                      cf@{rel.version} ({rel.source})
-                    </span>
-                    <span className={`pill ${rel.status === "completed" || rel.status === "triggered" ? "pass" : "partial"}`}>
-                      {rel.status}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+                    {rel.status}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
-      </div>
+      </section>
     </>
   );
 }

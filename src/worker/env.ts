@@ -35,4 +35,6 @@ export interface Env {
   GOOGLE_API_KEY?: string;
   OPENROUTER_API_KEY?: string;
   RELEASE_WEBHOOK_SECRET?: string;
+  ALERT_WEBHOOK_URL?: string;
+  PUBLIC_BASE_URL?: string;
 }

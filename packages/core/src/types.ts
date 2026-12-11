@@ -422,6 +422,110 @@ export interface MigrationRunSummary {
   results?: MigrationFrameworkResult[];
 }
 
+export interface MigrationResultLite {
+  frameworkId: string;
+  frameworkName: string;
+  status: MigrationFrameworkResult["status"];
+  failedStage: MigrationStageName | null;
+  failureClass: FailureClassification;
+  generatorVersion: string | null;
+  frameworkVersion: string | null;
+  cfVersion: string;
+  bundleGzipBytes: number;
+  startupMs: number;
+  smokeTtfbMs: number;
+  stages?: MigrationStageResult[];
+}
+
+export type MigrationRunWithLiteResults = Omit<MigrationRunSummary, "results"> & {
+  results: MigrationResultLite[];
+};
+
+export type FrameworkDiffChange =
+  | "improved"
+  | "regressed"
+  | "stage_improved"
+  | "stage_regressed"
+  | "unchanged"
+  | "added"
+  | "removed";
+
+export interface FrameworkMigrationDelta {
+  frameworkId: string;
+  frameworkName: string;
+  popularityScore: number | null;
+  npmRank: number | null;
+  change: FrameworkDiffChange;
+  baseStatus: MigrationFrameworkResult["status"] | null;
+  headStatus: MigrationFrameworkResult["status"] | null;
+  baseFailedStage: MigrationStageName | null;
+  headFailedStage: MigrationStageName | null;
+  baseFailureClass: FailureClassification | null;
+  headFailureClass: FailureClassification | null;
+  baseGeneratorVersion: string | null;
+  headGeneratorVersion: string | null;
+  generatorVersionChanged: boolean;
+  basePassedStages: number;
+  headPassedStages: number;
+  bundleGzipDeltaBytes: number | null;
+  smokeTtfbDeltaMs: number | null;
+}
+
+export interface MigrationRunDiffRunMeta {
+  id: string;
+  cfVersion: string;
+  startedAt: string;
+  triggeredBy: string;
+  passed: number;
+  partial: number;
+  failed: number;
+  totalFrameworks: number;
+  score: number;
+}
+
+export interface MigrationRunDiff {
+  baseRun: MigrationRunDiffRunMeta;
+  headRun: MigrationRunDiffRunMeta;
+  cfVersionChanged: boolean;
+  scoreDelta: number;
+  functionalDelta: number;
+  improvedCount: number;
+  regressedCount: number;
+  stageImprovedCount: number;
+  stageRegressedCount: number;
+  generatorChangedCount: number;
+  unchangedCount: number;
+  deltas: FrameworkMigrationDelta[];
+}
+
+export interface MigrationTrendPoint {
+  runId: string;
+  cfVersion: string;
+  triggeredBy: string;
+  status: MigrationRunSummary["status"];
+  startedAt: string;
+  finishedAt?: string;
+  totalFrameworks: number;
+  catalogSize: number;
+  isFullMatrix: boolean;
+  functionalCount: number;
+  partialCount: number;
+  failedCount: number;
+  passRatePct: number;
+  weightedScore: number;
+  stageDepthScore: number;
+  scoreDeltaFromPrev: number | null;
+  functionalDeltaFromPrev: number | null;
+  improvedIds: string[];
+  regressedIds: string[];
+}
+
+export interface MigrationHistoryResponse {
+  catalogSize: number;
+  points: MigrationTrendPoint[];
+  latestDiff: MigrationRunDiff | null;
+}
+
 export interface LiveRunEvent {
   runId: string;
   seq?: number;

@@ -8,7 +8,7 @@ interface ShareLinkButtonProps {
 
 export function ShareLinkButton({
   url,
-  label = "Share Link",
+  label = "Copy link",
   className = "btn btn-sm",
 }: ShareLinkButtonProps) {
   const [copied, setCopied] = useState(false);
@@ -28,7 +28,7 @@ export function ShareLinkButton({
 
   return (
     <button type="button" className={className} onClick={handleCopy}>
-      {copied ? "Link Copied!" : label}
+      {copied ? "Copied" : label}
     </button>
   );
 }

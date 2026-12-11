@@ -70,15 +70,15 @@ export function EvalTaskDetail({
           }}
         >
           <a className="btn btn-sm" {...backLinkProps}>
-            ← Back to Agent Benchmarks
+            ← Evals
           </a>
 
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-            <ShareLinkButton label="Copy Share Link" />
+            <ShareLinkButton label="Copy link" />
             {allTasks.map((t) => (
               <a
                 key={t.id}
-                className={`btn btn-sm ${t.id === task.id ? "btn-primary" : ""}`}
+                className={`btn btn-sm ${t.id === task.id ? "btn-dark" : ""}`}
                 {...taskLinkProps(t.id)}
               >
                 {t.id}
@@ -136,7 +136,7 @@ export function EvalTaskDetail({
 
         {guide?.whyItMattersOnEdge && (
           <div className="detail-banner" style={{ marginBottom: 16 }}>
-            <strong>Why this benchmark tests frontier Cloudflare architecture:</strong>{" "}
+            <strong>Why this task:</strong>{" "}
             <span style={{ color: "var(--text-muted)" }}>
               <InlineCodeText text={guide.whyItMattersOnEdge} />
             </span>
@@ -144,10 +144,10 @@ export function EvalTaskDetail({
         )}
 
         <h3 className="card-title" id="architecture" style={{ marginBottom: 8 }}>
-          Cloudflare Architecture &amp; Data Flow
+          Architecture
           <SectionHashAnchor
             hash="architecture"
-            title="Copy direct link to architecture diagram"
+            title="Copy link to architecture"
             onSetHash={onSetHash}
           />
         </h3>
@@ -155,25 +155,25 @@ export function EvalTaskDetail({
 
         {guide && (
           <div className="grid-3" style={{ marginTop: 14 }}>
-            <div style={{ background: "var(--bg-surface)", padding: 12, borderRadius: 8 }}>
+            <div className="stat-tile">
               <div className="kpi-label" style={{ color: "var(--emerald)" }}>
-                Hot Request Path
+                Hot path
               </div>
               <div className="card-sub" style={{ marginTop: 6, fontSize: 12.5, lineHeight: 1.5 }}>
                 <InlineCodeText text={guide.hotPath} />
               </div>
             </div>
-            <div style={{ background: "var(--bg-surface)", padding: 12, borderRadius: 8 }}>
+            <div className="stat-tile">
               <div className="kpi-label" style={{ color: "var(--amber)" }}>
-                Async Settlement / Compaction Path
+                Async path
               </div>
               <div className="card-sub" style={{ marginTop: 6, fontSize: 12.5, lineHeight: 1.5 }}>
                 <InlineCodeText text={guide.asyncPath} />
               </div>
             </div>
-            <div style={{ background: "var(--bg-surface)", padding: 12, borderRadius: 8 }}>
+            <div className="stat-tile">
               <div className="kpi-label" style={{ color: "var(--cyan)" }}>
-                Control &amp; Query Path
+                Control &amp; queries
               </div>
               <div className="card-sub" style={{ marginTop: 6, fontSize: 12.5, lineHeight: 1.5 }}>
                 <InlineCodeText text={guide.controlPath} />
@@ -186,10 +186,10 @@ export function EvalTaskDetail({
       <div className="grid-2">
         <div className="card" id="grader">
           <h3 className="card-title" style={{ marginBottom: 10 }}>
-            How We Grade It · Grader Checks &amp; Weights
+            Grader checks
             <SectionHashAnchor
               hash="grader"
-              title="Copy direct link to grader checks"
+              title="Copy link to grader checks"
               onSetHash={onSetHash}
             />
           </h3>
@@ -227,7 +227,7 @@ export function EvalTaskDetail({
 
           {guide?.commonPitfalls && guide.commonPitfalls.length > 0 && (
             <>
-              <h4 style={{ margin: "16px 0 8px" }}>Common Agent Failure Modes</h4>
+              <h4 style={{ margin: "16px 0 8px" }}>Common pitfalls</h4>
               <ul
                 style={{
                   margin: 0,
@@ -249,32 +249,32 @@ export function EvalTaskDetail({
 
         <div className="card" id="sla">
           <h3 className="card-title" style={{ marginBottom: 10 }}>
-            SLA Budgets &amp; Required HTTP/WS API
+            SLAs &amp; API
             <SectionHashAnchor
               hash="sla"
-              title="Copy direct link to SLA budgets"
+              title="Copy link to SLAs"
               onSetHash={onSetHash}
             />
           </h3>
           <div className="grid-2 mono" style={{ fontSize: 12, marginBottom: 14 }}>
-            <div style={{ background: "var(--bg-surface)", padding: 10, borderRadius: 7 }}>
+            <div className="stat-tile">
               <div className="card-sub">Target p99 / Min RPS</div>
               <strong>
                 &le; {task.sla.targetP99Ms}ms / &ge; {task.sla.targetRps} RPS
               </strong>
             </div>
-            <div style={{ background: "var(--bg-surface)", padding: 10, borderRadius: 7 }}>
+            <div className="stat-tile">
               <div className="card-sub">Startup / Max Gzip</div>
               <strong>
                 &le; {task.sla.targetStartupMs}ms /{" "}
                 {(task.sla.maxBundleGzipBytes / 1024).toFixed(0)} KB
               </strong>
             </div>
-            <div style={{ background: "var(--bg-surface)", padding: 10, borderRadius: 7 }}>
+            <div className="stat-tile">
               <div className="card-sub">Target Cost / 1M Ops</div>
               <strong>&le; ${task.sla.targetCostPer1MUsd.toFixed(2)}</strong>
             </div>
-            <div style={{ background: "var(--bg-surface)", padding: 10, borderRadius: 7 }}>
+            <div className="stat-tile">
               <div className="card-sub">D1 Rows/Op &amp; DO Storage</div>
               <strong>
                 &le; {task.sla.maxD1RowsPerOp} /{" "}
@@ -285,7 +285,7 @@ export function EvalTaskDetail({
 
           {guide && (
             <>
-              <h4 style={{ margin: "0 0 8px" }}>Required Endpoints Exercised</h4>
+              <h4 style={{ margin: "0 0 8px" }}>Endpoints</h4>
               <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 {guide.endpoints.map((ep) => (
                   <div
@@ -319,10 +319,10 @@ export function EvalTaskDetail({
           <div className="card-header">
             <div>
               <h3 className="card-title">
-                Measured Telemetry Snapshot · {modelName ?? latestResult.runId}
+                Latest run · {modelName ?? latestResult.runId}
                 <SectionHashAnchor
                   hash="telemetry"
-                  title="Copy direct link to telemetry snapshot"
+                  title="Copy link to latest run"
                   onSetHash={onSetHash}
                 />
               </h3>
@@ -337,27 +337,27 @@ export function EvalTaskDetail({
           </div>
 
           <div className="grid-4 mono" style={{ fontSize: 12, marginBottom: 14 }}>
-            <div style={{ background: "var(--bg-surface)", padding: 10, borderRadius: 7 }}>
+            <div className="stat-tile">
               <div className="card-sub">p50 / p95 / p99 / Max</div>
               <strong>
                 {latestResult.latency.p50Ms} / {latestResult.latency.p95Ms} /{" "}
                 {latestResult.latency.p99Ms} / {latestResult.latency.maxMs} ms
               </strong>
             </div>
-            <div style={{ background: "var(--bg-surface)", padding: 10, borderRadius: 7 }}>
+            <div className="stat-tile">
               <div className="card-sub">Throughput &amp; CPU</div>
               <strong>
                 {latestResult.latency.rps} RPS · {latestResult.resources.cpuMsPerReq}ms/req
               </strong>
             </div>
-            <div style={{ background: "var(--bg-surface)", padding: 10, borderRadius: 7 }}>
+            <div className="stat-tile">
               <div className="card-sub">Startup / Gzip</div>
               <strong>
                 {latestResult.resources.startupCpuMs}ms /{" "}
                 {(latestResult.resources.bundleGzipBytes / 1024).toFixed(1)} KB
               </strong>
             </div>
-            <div style={{ background: "var(--bg-surface)", padding: 10, borderRadius: 7 }}>
+            <div className="stat-tile">
               <div className="card-sub">Est. Cost / 1M Ops</div>
               <strong>${latestResult.resources.estimatedCostPer1MOpsUsd.toFixed(4)}</strong>
             </div>
@@ -366,7 +366,7 @@ export function EvalTaskDetail({
           {latestResult.resources.costBreakdownUsd && (
             <>
               <h4 style={{ margin: "0 0 8px" }}>
-                Normalized USD / 1M Operations Cost Breakdown (Workers Paid Pricing)
+                Cost breakdown ($ / 1M ops)
               </h4>
               <div className="grid-4 mono" style={{ fontSize: 12, marginBottom: 14 }}>
                 {Object.entries(latestResult.resources.costBreakdownUsd).map(
@@ -390,7 +390,7 @@ export function EvalTaskDetail({
             </>
           )}
 
-          <h4 style={{ margin: "0 0 8px" }}>Executed Grader Check Results</h4>
+          <h4 style={{ margin: "0 0 8px" }}>Check results</h4>
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             {latestResult.checks.map((chk) => (
               <div
@@ -426,16 +426,16 @@ export function EvalTaskDetail({
         <div className="card-header" style={{ marginBottom: showPrompt ? 12 : 0 }}>
           <div>
             <h3 className="card-title">
-              Full Agent Task Prompt Specification
+              Task prompt
               <SectionHashAnchor
                 hash="prompt"
-                title="Copy direct link to full prompt spec"
+                title="Copy link to task prompt"
                 onActivate={() => setShowPrompt(true)}
                 onSetHash={onSetHash}
               />
             </h3>
             <div className="card-sub">
-              Exact specification passed to models/CLIs during Direction 1 evaluations
+              Prompt passed to agents during evaluation
             </div>
           </div>
           <button
@@ -447,7 +447,7 @@ export function EvalTaskDetail({
               onSetHash(next ? "prompt" : "", { replace: true });
             }}
           >
-            {showPrompt ? "Hide Prompt" : "View Full Prompt"}
+            {showPrompt ? "Hide" : "Show prompt"}
           </button>
         </div>
         {showPrompt && (

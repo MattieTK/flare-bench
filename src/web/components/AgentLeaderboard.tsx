@@ -79,7 +79,9 @@ export function AgentLeaderboard({
   const [runDetail, setRunDetail] = useState<EvalRunSummary | null>(null);
   const [selectedTaskResult, setSelectedTaskResult] =
     useState<EvalTaskResult | null>(null);
-  const [showMethodology, setShowMethodology] = useState<boolean>(true);
+  const [showMethodology, setShowMethodology] = useState<boolean>(
+    parsedHash.expandMethodology,
+  );
 
   const hashRef = useRef(route.hash);
   hashRef.current = route.hash;
@@ -152,13 +154,13 @@ export function AgentLeaderboard({
         <div className="card">
           <div className="card-header">
             <div>
-              <h3 className="card-title">Eval Task Not Found</h3>
+              <h3 className="card-title">Task not found</h3>
               <div className="card-sub mono">
-                Unknown task ID: {inspectedTaskId}
+                Unknown task: {inspectedTaskId}
               </div>
             </div>
             <a className="btn btn-sm" {...linkProps(backRoute)}>
-              ← Back to Agent Benchmarks
+              ← Evals
             </a>
           </div>
         </div>
@@ -210,17 +212,13 @@ export function AgentLeaderboard({
       <div className="card">
         <div className="card-header">
           <div>
-            <h3 className="card-title">
-              Direction 1 · Agent Frontier Leaderboard
-            </h3>
+            <h3 className="card-title">Agent leaderboard</h3>
             <div className="card-sub">
-              Evaluated on multi-primitive Cloudflare builds — click any task
-              suite card below to inspect architecture diagrams, grader tests
-              &amp; pricing calculations.
+              Click a row for run telemetry, or open a task below.
             </div>
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-            <span className="card-sub">Sort:</span>
+            <span className="card-sub">Sort</span>
             <select
               value={sortBy}
               onChange={(e) => {
@@ -237,20 +235,20 @@ export function AgentLeaderboard({
               }}
               style={{ width: "auto" }}
             >
-              <option value="compositeScore">Frontier Score</option>
+              <option value="compositeScore">Score</option>
               <option value="correctnessAvg">Correctness</option>
-              <option value="speedAvg">Speed &amp; RPS</option>
-              <option value="resourceAvg">Resource Score</option>
-              <option value="avgCostPer1M">Lowest $/1M Ops</option>
+              <option value="speedAvg">Speed</option>
+              <option value="resourceAvg">Resources</option>
+              <option value="avgCostPer1M">Lowest $/1M</option>
               <option value="avgP99Ms">Lowest p99</option>
             </select>
-            <ShareLinkButton url={shareUrl} label="Share View" />
+            <ShareLinkButton url={shareUrl} label="Copy link" />
           </div>
         </div>
 
         {sorted.length === 0 ? (
           <div className="empty-box">
-            No completed agent eval runs yet. Start with{" "}
+            No eval runs yet. Run{" "}
             <code className="mono">pnpm bench:eval verify-reference</code>.
           </div>
         ) : (
@@ -262,46 +260,46 @@ export function AgentLeaderboard({
                   <th>Provider</th>
                   <th>
                     <InfoTooltip
-                      label="Frontier"
-                      title="Composite Frontier Score (0–100)"
-                      description="Weighted average of Correctness (45%), Speed (25%), Resource & Cost Efficiency (20%), and Architecture (10%). Gated when correctness < 50%."
+                      label="Score"
+                      title="Composite score (0–100)"
+                      description="Weighted average of Correctness (45%), Speed (25%), Resources (20%), and Architecture (10%). Speed and resource scores scale down if correctness is under 50%."
                     />
                   </th>
                   <th>
                     <InfoTooltip
-                      label="Correctness"
-                      title="Correctness & Concurrency (45%)"
-                      description="Weighted pass rate of functional, concurrency (80-way race / 50x singleflight / CRDT LWW), and fault-tolerance checks minus HTTP error penalties."
+                      label="Correct"
+                      title="Correctness (45%)"
+                      description="Weighted pass rate across functional, concurrency, and fault-tolerance checks, minus HTTP error penalties."
                     />
                   </th>
                   <th>
                     <InfoTooltip
                       label="Speed"
-                      title="Speed & Throughput (25%)"
-                      description="40% p99 latency + 15% p50 latency + 30% RPS + 15% startup CPU ms measured against live workerd (`cf dev`), attenuated if correctness < 50%."
+                      title="Speed & throughput (25%)"
+                      description="40% p99, 15% p50, 30% RPS, and 15% startup CPU ms measured in local workerd."
                     />
                   </th>
                   <th>
                     <InfoTooltip
-                      label="Resource"
-                      title="Resource & Cost Efficiency (20%)"
-                      description="Compares estimated $/1M ops, bundle gzip bytes, D1 rows read/written per op, and DO SQLite DB bytes via node:sqlite inspection against task SLAs."
+                      label="Resources"
+                      title="Resource efficiency (20%)"
+                      description="Scores estimated $/1M ops, gzip bundle size, D1 rows per op, and DO SQLite size against task targets."
                     />
                   </th>
                   <th>
                     <InfoTooltip
                       label="Arch"
-                      title="Architecture & Deployability (10%)"
-                      description="Validates cloudflare.config.ts bindings/exports, cf build Output v1, cf deploy --dry-run, cf workers check, and idiomatic Cloudflare primitives."
+                      title="Architecture (10%)"
+                      description="Checks cloudflare.config.ts bindings, cf build output, deploy dry-run, workers check, and primitive usage."
                     />
                   </th>
-                  <th>Avg p99</th>
-                  <th>Avg RPS</th>
+                  <th>p99</th>
+                  <th>RPS</th>
                   <th>
                     <InfoTooltip
-                      label="$/1M Ops"
-                      title="Normalized Cost per 1M Operations"
-                      description="Scales measured Worker requests, CPU-ms, D1/DO SQLite rows, KV, R2, Queues, and Workflow steps using official Workers Paid pricing."
+                      label="$/1M ops"
+                      title="Estimated cost per 1M ops"
+                      description="Scales measured Worker requests, CPU-ms, D1/DO SQLite rows, KV, R2, Queues, and Workflow steps using Workers Paid pricing."
                     />
                   </th>
                 </tr>
@@ -363,18 +361,17 @@ export function AgentLeaderboard({
         >
           <div>
             <h3 className="card-title">
-              How We Record Performance &amp; Compute the Frontier Score
+              Scoring &amp; pricing
               <SectionHashAnchor
                 hash="methodology"
-                title="Copy direct link to scoring methodology"
+                title="Copy link to scoring details"
                 onActivate={() => setShowMethodology(true)}
                 onSetHash={setHash}
               />
             </h3>
             <div className="card-sub">
-              Real <code className="mono">workerd</code> execution + OS CPU
-              sampling + Miniflare v3 SQLite inspection + Cloudflare Paid pricing
-              normalization
+              How latency, resource usage, and $/1M ops are measured in{" "}
+              <code className="mono">workerd</code>
             </div>
           </div>
           <button
@@ -390,7 +387,7 @@ export function AgentLeaderboard({
               }
             }}
           >
-            {showMethodology ? "Hide Methodology" : "Show Methodology"}
+            {showMethodology ? "Hide" : "Details"}
           </button>
         </div>
 
@@ -428,15 +425,9 @@ export function AgentLeaderboard({
             </div>
 
             <div className="grid-2">
-              <div
-                style={{
-                  background: "var(--bg-surface)",
-                  padding: 12,
-                  borderRadius: 8,
-                }}
-              >
+              <div className="stat-tile">
                 <h4 style={{ margin: "0 0 8px", fontSize: 13 }}>
-                  Frontier Score Formula (4 Weighted Pillars)
+                  Score weights
                 </h4>
                 <div
                   style={{ display: "flex", flexDirection: "column", gap: 7 }}
@@ -473,15 +464,9 @@ export function AgentLeaderboard({
                 </div>
               </div>
 
-              <div
-                style={{
-                  background: "var(--bg-surface)",
-                  padding: 12,
-                  borderRadius: 8,
-                }}
-              >
+              <div className="stat-tile">
                 <h4 style={{ margin: "0 0 8px", fontSize: 13 }}>
-                  Normalized Pricing Coefficients ($ / 1M Ops)
+                  Workers Paid rates ($ / 1M ops)
                 </h4>
                 <div
                   style={{ display: "flex", flexDirection: "column", gap: 5 }}
@@ -568,7 +553,7 @@ export function AgentLeaderboard({
                 }}
               >
                 <div className="card-sub mono">
-                  SLA: &le;{t.sla.targetP99Ms}ms · &ge;{t.sla.targetRps} RPS ·
+                  &le;{t.sla.targetP99Ms}ms · &ge;{t.sla.targetRps} RPS ·
                   &le;${t.sla.targetCostPer1MUsd}/1M
                 </div>
                 <a
@@ -585,7 +570,7 @@ export function AgentLeaderboard({
                     textDecoration: "none",
                   }}
                 >
-                  Architecture &amp; Tests →
+                  Details →
                 </a>
               </div>
             </div>
@@ -598,20 +583,19 @@ export function AgentLeaderboard({
           <div className="card-header">
             <div>
               <h3 className="card-title">
-                Run &amp; Task Telemetry Drilldown
+                Run telemetry
                 <SectionHashAnchor
                   hash={
                     selectedTaskResult
                       ? `telemetry/${selectedTaskResult.taskId}`
                       : "telemetry"
                   }
-                  title="Copy direct link to telemetry drilldown"
+                  title="Copy link to run telemetry"
                   onSetHash={setHash}
                 />
               </h3>
               <div className="card-sub">
-                Select any run and task to inspect latency histograms, resource
-                budgets, and check outcomes
+                Latency, resource usage, and check results by task
               </div>
             </div>
             <select
@@ -649,12 +633,12 @@ export function AgentLeaderboard({
                   marginBottom: 16,
                 }}
               >
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                   {runDetail.results.map((res) => (
                     <button
                       key={res.id}
                       type="button"
-                      className={`btn btn-sm ${selectedTaskResult?.id === res.id ? "btn-primary" : ""}`}
+                      className={`filter-btn ${selectedTaskResult?.id === res.id ? "active" : ""}`}
                       onClick={() => {
                         setSelectedTaskResult(res);
                         setHash(`telemetry/${res.taskId}`, { replace: true });
@@ -669,7 +653,7 @@ export function AgentLeaderboard({
                     className="btn btn-sm"
                     {...linkProps(taskRoute(selectedTaskResult.taskId))}
                   >
-                    View {selectedTaskResult.taskId} Architecture &amp; Grader →
+                    Open {selectedTaskResult.taskId} →
                   </a>
                 )}
               </div>
@@ -678,16 +662,16 @@ export function AgentLeaderboard({
                 <div className="grid-2">
                   <div>
                     <h4 style={{ margin: "0 0 10px" }}>
-                      4-Pillar Score &amp; Latency
+                      Score breakdown
                     </h4>
                     {[
                       [
                         "Correctness (45%)",
                         selectedTaskResult.score.correctness,
                       ],
-                      ["Speed & RPS (25%)", selectedTaskResult.score.speed],
+                      ["Speed (25%)", selectedTaskResult.score.speed],
                       [
-                        "Resource Efficiency (20%)",
+                        "Resources (20%)",
                         selectedTaskResult.score.resourceEfficiency,
                       ],
                       [
@@ -722,13 +706,7 @@ export function AgentLeaderboard({
                       className="grid-3 mono"
                       style={{ marginTop: 14, fontSize: 12 }}
                     >
-                      <div
-                        style={{
-                          background: "var(--bg-surface)",
-                          padding: 10,
-                          borderRadius: 6,
-                        }}
-                      >
+                      <div className="stat-tile">
                         <div className="card-sub">p50 / p95 / p99</div>
                         <strong>
                           {selectedTaskResult.latency.p50Ms} /{" "}
@@ -736,23 +714,11 @@ export function AgentLeaderboard({
                           {selectedTaskResult.latency.p99Ms} ms
                         </strong>
                       </div>
-                      <div
-                        style={{
-                          background: "var(--bg-surface)",
-                          padding: 10,
-                          borderRadius: 6,
-                        }}
-                      >
+                      <div className="stat-tile">
                         <div className="card-sub">Throughput</div>
                         <strong>{selectedTaskResult.latency.rps} RPS</strong>
                       </div>
-                      <div
-                        style={{
-                          background: "var(--bg-surface)",
-                          padding: 10,
-                          borderRadius: 6,
-                        }}
-                      >
+                      <div className="stat-tile">
                         <div className="card-sub">Est. Cost / 1M</div>
                         <strong>
                           $
@@ -767,13 +733,7 @@ export function AgentLeaderboard({
                       className="grid-3 mono"
                       style={{ marginTop: 10, fontSize: 12 }}
                     >
-                      <div
-                        style={{
-                          background: "var(--bg-surface)",
-                          padding: 10,
-                          borderRadius: 6,
-                        }}
-                      >
+                      <div className="stat-tile">
                         <div className="card-sub">Bundle (Gzip)</div>
                         <strong>
                           {(
@@ -782,26 +742,14 @@ export function AgentLeaderboard({
                           KB
                         </strong>
                       </div>
-                      <div
-                        style={{
-                          background: "var(--bg-surface)",
-                          padding: 10,
-                          borderRadius: 6,
-                        }}
-                      >
+                      <div className="stat-tile">
                         <div className="card-sub">Startup / CPU</div>
                         <strong>
                           {selectedTaskResult.resources.startupCpuMs}ms /{" "}
                           {selectedTaskResult.resources.cpuMsPerReq}ms
                         </strong>
                       </div>
-                      <div
-                        style={{
-                          background: "var(--bg-surface)",
-                          padding: 10,
-                          borderRadius: 6,
-                        }}
-                      >
+                      <div className="stat-tile">
                         <div className="card-sub">D1 + DO SQLite</div>
                         <strong>
                           {Math.round(
@@ -819,7 +767,7 @@ export function AgentLeaderboard({
 
                   <div>
                     <h4 style={{ margin: "0 0 10px" }}>
-                      Verification Checks (
+                      Checks (
                       {
                         selectedTaskResult.checks.filter((c) => c.passed)
                           .length
