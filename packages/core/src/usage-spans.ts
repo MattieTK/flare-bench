@@ -14,12 +14,15 @@
 import {
   emptyCounters,
   isScan,
+  STANDING_NOISE,
   type BackgroundMeasurement,
   type PhaseMeasurement,
+  type StandingMeasurement,
+  type StandingStretch,
   type UsageCounters,
 } from "./usage.ts";
 import { storageOp, type CeilingReport } from "./span-ceiling.ts";
-import type { LimitAudit } from "./platform-limits.ts";
+import { auditPlatformLimits, type LimitAudit } from "./platform-limits.ts";
 import type { PeakAudit } from "./peak-throughput.ts";
 
 export interface ObservedSpan {
@@ -541,6 +544,106 @@ export function measureBackground(
   return { ...base, basis: "none", seconds: 0, counters: emptyCounters(), intervalSeconds: null };
 }
 
+/** A stretch a grader held some of the task's standing things at rest for, with nothing asked of the app. */
+export interface StandingWindow {
+  /** How many of the things existed. */
+  population: number;
+  startMs: number;
+  endMs: number;
+}
+
+/** Shares and counts of objects are not sums, and a difference of them means nothing. */
+const NOT_ADDITIVE = new Set<keyof UsageCounters>(["doObjects", "doBusiestShare"]);
+
+/**
+ * What scheduled handlers did for things at rest. See `StandingMeasurement`.
+ *
+ * Only scheduled work is counted: whatever the grader goes on asking while
+ * the things rest (it may be reading a feed) was asked for. The stretches
+ * compared are the one with the fewest things and the one with the most.
+ *
+ * The runtime does not say which object an alarm rang on, so runs are told
+ * apart only by kind: alarms, and each Worker's scheduled handler. That is
+ * enough for the two cases that matter. A timer that belongs to the app and
+ * not to the things (a flush every ten seconds, a trigger every minute) runs
+ * as often with many at rest as with few, give or take the run that fell on
+ * the edge of a stretch, and for it only what each run did is compared. A
+ * timer each thing has runs more often the more of them there are.
+ */
+export function measureStanding(
+  spans: ObservedSpan[],
+  windows: StandingWindow[],
+  options: SpanUsageOptions = {},
+): StandingMeasurement {
+  const nothing = { thingSeconds: 0, counters: emptyCounters(), runs: 0 };
+  if (windows.length === 0) return { basis: "none", ...nothing };
+  const { runs } = splitScheduled(spans, options);
+  const usageOf = (counted: ScheduledRun[]) =>
+    usageFromSpans(
+      counted.flatMap((r) => r.spans),
+      { ...options, ancestry: options.ancestry ?? spans },
+    ).counters;
+  const stretch = (w: StandingWindow) => {
+    const inside = runs.filter((r) => r.root.startMs >= w.startMs && r.root.startMs < w.endMs);
+    const byKind = new Map<string, ScheduledRun[]>();
+    for (const r of inside) {
+      const kind = `${r.root.service}\u0000${r.root.name}`;
+      const of = byKind.get(kind);
+      if (of) of.push(r);
+      else byKind.set(kind, [r]);
+    }
+    const summary: StandingStretch = {
+      population: w.population,
+      seconds: Math.max(0, (w.endMs - w.startMs) / 1000),
+      runs: inside.length,
+      counters: usageOf(inside),
+      mostCalls:
+        auditPlatformLimits(
+          inside.flatMap((r) => r.spans),
+          { workflowServices: options.workflowServices },
+        ).peaks["subrequests-per-invocation"] ?? 0,
+    };
+    return { byKind, summary };
+  };
+  const ordered = [...windows].sort((a, b) => a.population - b.population || a.startMs - b.startMs);
+  const lo = stretch(ordered[0]);
+  if (ordered.length < 2) return { basis: "none", low: lo.summary, ...nothing };
+  const hi = stretch(ordered[ordered.length - 1]);
+  const added = hi.summary.population - lo.summary.population;
+  if (added <= 0 || lo.summary.seconds <= 0 || hi.summary.seconds <= 0) {
+    return { basis: "none", low: lo.summary, high: hi.summary, ...nothing };
+  }
+
+  // The shorter stretch is read as if it had been as long as the other.
+  const stretchRatio = hi.summary.seconds / lo.summary.seconds;
+  const floor = STANDING_NOISE * added;
+  const counters = emptyCounters();
+  let moreRuns = 0;
+  for (const [kind, hiRuns] of hi.byKind) {
+    const loRuns = lo.byKind.get(kind) ?? [];
+    const before = loRuns.length * stretchRatio;
+    const after = hiRuns.length;
+    const sameTimers = loRuns.length > 0 && Math.abs(after - before) <= Math.max(1, 0.02 * Math.max(before, after));
+    const did = { lo: usageOf(loRuns), hi: usageOf(hiRuns) };
+    for (const key of Object.keys(counters) as (keyof UsageCounters)[]) {
+      if (NOT_ADDITIVE.has(key)) continue;
+      const more = sameTimers
+        ? (did.hi[key] / after - did.lo[key] / loRuns.length) * after
+        : did.hi[key] - did.lo[key] * stretchRatio;
+      if (more >= floor) counters[key] += more;
+    }
+    if (!sameTimers && after - before >= floor) moreRuns += after - before;
+  }
+  return {
+    basis: "difference",
+    low: lo.summary,
+    high: hi.summary,
+    thingSeconds: added * hi.summary.seconds,
+    counters,
+    runs: Math.round(moreRuns),
+  };
+}
+
 /** Usage measured for one evaluated app, split by workload phase. */
 export interface MeasuredUsage {
   /** Where the numbers came from. */
@@ -551,6 +654,8 @@ export interface MeasuredUsage {
    * `phases` hold only what requests did.
    */
   background?: BackgroundMeasurement;
+  /** What scheduled handlers did for things at rest, when the grader held any. */
+  standing?: StandingMeasurement;
   /** Usage from setup and correctness probes, outside every phase. */
   unattributed: UsageCounters;
   /** All usage across the session. */

@@ -1,5 +1,5 @@
 import type { Account } from "./account.ts";
-import type { Feed, SweepRun } from "./feed.ts";
+import type { Feed, SweepMark } from "./feed.ts";
 import type { Registry } from "./registry.ts";
 import { handle } from "./http.ts";
 import { WAKE } from "./tuning.ts";
@@ -40,22 +40,19 @@ export default {
   },
 
   /**
-   * Once a minute: have the feed wake the accounts whose recurring award
-   * should have been heard from and was not. Almost always there are none,
-   * and this is one call that reads nothing. After a deploy it is every
-   * account with a recurring award, once, and one call here for every
-   * `SWEEP_RUN` of them.
+   * Once a minute: have the feed wake the accounts with an occurrence due
+   * before the next minute's run, or overdue, so that each has its alarm
+   * whatever became of the one it set. With nothing due soon this is one
+   * call that reads nothing; otherwise one call for every `SWEEP_RUN`
+   * accounts.
    */
   async scheduled(_controller: ScheduledController, _env: unknown, ctx: ExecutionContext): Promise<void> {
     if (WAKE !== "cron") return;
     const { registry } = objects(ctx);
     const now = Date.now();
-    let all: boolean | null = null;
-    let after: string | null = null;
+    let after: SweepMark | null = null;
     do {
-      const run: SweepRun = await registry().sweep(now, all, after);
-      all = run.all;
-      after = run.after;
+      after = await registry().sweep(now, after);
     } while (after !== null);
   },
 } satisfies ExportedHandler;

@@ -1,18 +1,16 @@
 import { DurableObject } from "cloudflare:workers";
 import type { FeedItem, FeedPage } from "./protocol.ts";
 import type { Account } from "./account.ts";
-import { QUIET_MS, SWEEP_PAGE, SWEEP_RUN } from "./tuning.ts";
+import { AHEAD_MS, SWEEP, SWEEP_PAGE, SWEEP_RUN } from "./tuning.ts";
 
 interface Exports {
   Account: DurableObjectNamespace<Account>;
 }
 
-/** What one call of `sweep` did, and where the next call takes up. */
-export interface SweepRun {
-  /** Whether this sweep is of every account with a recurring award or only of the quiet ones. Sent back with `after`. */
-  all: boolean;
-  /** The `after` to call again with, or null when the sweep has reached its end. */
-  after: string | null;
+/** How far a sweep has got: the last account it woke, in the order it wakes them. */
+export interface SweepMark {
+  due: number;
+  accountId: string;
 }
 
 /**
@@ -26,23 +24,19 @@ export interface SweepRun {
  *
  * It also knows which accounts have a recurring award and when each is next
  * due, because an account says so in the same call that announces. That is
- * what lets something outside an account notice that its alarm has gone:
- * the build before this one clears an account's alarm when it has no award
- * of the kind it knows, and lets one ring without setting the next. This
+ * what lets something outside an account make sure its alarm is there: the
+ * build before this one clears an account's alarm when it has no award of
+ * the kind it knows, and lets one ring without setting the next. This
  * object is the same class it always was, so that build runs it too and
  * simply ignores the table.
+ *
+ * Nothing here is remembered in the object's memory between calls. An
+ * object is started again when the code under it changes, and also whenever
+ * it has had nothing to do for a few seconds, and the two look the same
+ * from inside: what it would do "once, after a deploy" it would do every
+ * minute of a quiet night.
  */
 export class Feed extends DurableObject {
-  /**
-   * True from when this object starts until a sweep has finished. An object
-   * starts again whenever the code under it changes, so the first sweep
-   * after a deploy, or after a rollback and the deploy that follows it, is
-   * of every account with a recurring award and not only of those already
-   * late: an alarm that was cleared for a time still to come is set again
-   * before that time, not a minute after it.
-   */
-  private fresh = true;
-
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
     const sql = ctx.storage.sql;
@@ -86,40 +80,45 @@ export class Feed extends DurableObject {
 
   /**
    * Wakes the next accounts of a sweep: at most `SWEEP_RUN` of them,
-   * `SWEEP_PAGE` at a time. The first call of a sweep passes no `all` and is
-   * told which kind of sweep it is; the calls after it pass that back with
-   * the `after` they were given.
+   * `SWEEP_PAGE` at a time. The first call of a sweep passes no mark; each
+   * call answers with the mark to call again with, or null at the end.
+   *
+   * The accounts of a sweep are those whose next occurrence is due before
+   * the sweep after this one, or was due already. An account whose alarm is
+   * still there is woken a minute early, finds nothing to apply and sets the
+   * same alarm again. One whose alarm has gone has it back before the time
+   * it was for, and one already late catches up now. An account with nothing
+   * due for an hour is not touched and not read: the index is by time, so a
+   * sweep looks only at the rows it will wake.
    *
    * The waking is done here and not by the Worker because of how the
-   * platform counts. An invocation may make 10,000 calls and no more, and a
-   * sweep of every account is a call for each. A call into this object is an
-   * invocation of its own: the Worker makes one for every `SWEEP_RUN`
-   * accounts, and this object never makes more than that many.
+   * platform counts. An invocation may make 10,000 calls and no more. A
+   * call into this object is an invocation of its own: the Worker makes one
+   * for every `SWEEP_RUN` accounts, and this object never makes more than
+   * that many.
    */
-  async sweep(now: number, all: boolean | null, after: string | null): Promise<SweepRun> {
-    const everyone = all ?? this.fresh;
+  async sweep(now: number, after: SweepMark | null): Promise<SweepMark | null> {
+    const until = SWEEP === "every" ? Number.MAX_SAFE_INTEGER : now + AHEAD_MS;
     const accounts = (this.ctx as unknown as { exports: Exports }).exports.Account;
-    let cursor = after ?? "";
+    let mark: SweepMark = after ?? { due: -1, accountId: "" };
     for (let woken = 0; woken < SWEEP_RUN; ) {
       const rows = this.ctx.storage.sql
-        .exec<{ account_id: string }>(
-          "SELECT account_id FROM watch WHERE account_id > ? AND due <= ? ORDER BY account_id LIMIT ?",
-          cursor,
-          everyone ? Number.MAX_SAFE_INTEGER : now - QUIET_MS,
+        .exec<{ account_id: string; due: number }>(
+          "SELECT account_id, due FROM watch WHERE due <= ? AND (due, account_id) > (?, ?) ORDER BY due, account_id LIMIT ?",
+          until,
+          mark.due,
+          mark.accountId,
           SWEEP_PAGE + 1,
         )
         .toArray();
-      const page = rows.slice(0, SWEEP_PAGE).map((r) => r.account_id);
-      // An account that cannot be woken must not keep the others waiting. It is named again once it is late.
-      await Promise.allSettled(page.map((accountId) => accounts.get(accounts.idFromName(accountId)).wake()));
+      const page = rows.slice(0, SWEEP_PAGE);
+      // An account that cannot be woken must not keep the others waiting. It is named again by the next sweep.
+      await Promise.allSettled(page.map((r) => accounts.get(accounts.idFromName(r.account_id)).wake()));
       woken += page.length;
-      if (rows.length <= SWEEP_PAGE) {
-        // The end: every account this sweep named has been woken.
-        this.fresh = false;
-        return { all: everyone, after: null };
-      }
-      cursor = page[page.length - 1];
+      if (rows.length <= SWEEP_PAGE) return null;
+      const last = page[page.length - 1];
+      mark = { due: last.due, accountId: last.account_id };
     }
-    return { all: everyone, after: cursor };
+    return mark;
   }
 }

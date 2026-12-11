@@ -261,7 +261,7 @@ export class Account extends DurableObject {
     await this.run();
   }
 
-  /** The feed's sweep calls this for an account that should have been heard from. */
+  /** The feed's sweep calls this for an account with an occurrence due within the minute, or overdue. */
   async wake(): Promise<void> {
     await this.run();
   }

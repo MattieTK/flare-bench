@@ -211,6 +211,9 @@ export const RECURRING_AWARDS: EvalTaskSpec = {
       { id: "feed", label: "Feed read", opsPerMonth: 520_000 },
     ],
     steady: { seconds: 120 },
+    // Most of them are waiting a day for the next occurrence. What a build
+    // does for an account that is only waiting is done forty thousand times.
+    standing: { label: "accounts with a recurring award", count: 40_000 },
   },
   budget: { monthlyUsd: 85 },
   checkWeights: {

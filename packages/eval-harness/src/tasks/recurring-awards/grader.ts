@@ -71,6 +71,17 @@ export const awardsWorkload = {
   steadyRecurring: 12,
   occurrencesPerMonth: 1_200_000,
   many: 30,
+  /**
+   * Accounts with a recurring award and nothing due, held at rest for a
+   * minute: first this many and then this many. The brief has 40,000, and
+   * what the build does for each one added is what each of those costs.
+   */
+  restFew: 20,
+  restMany: 320,
+  /** Their award: daily, as most are, and first due long after the suite has finished. */
+  restFirstInMs: 3_600_000,
+  restEveryMs: 86_400_000,
+  restTimes: 30,
   /** Awards left running across the restart. */
   span: 10,
   crashAccounts: 16,
@@ -111,6 +122,9 @@ interface Inherited {
 
 interface Carry {
   inherited: Inherited;
+  /** The accounts held at rest, and when their award is first due. */
+  resting: string[];
+  restingAt: number;
   span: string[];
   spanOnce: string[];
   spanOnceAt: number;
@@ -181,6 +195,18 @@ function unannounced(feed: FeedLog, model: Model): string[] {
     if (!known) out.push(`item ${item.n} announces ${item.entryId} of ${item.accountId} for ${item.amount}, which is no award the suite scheduled`);
   }
   return out;
+}
+
+/** What is wrong with accounts that hold one recurring award, none of it due: each lists it with nothing applied and has no entries. */
+async function restingWrong(api: Api, ids: string[], r: Recurring): Promise<string[]> {
+  return (
+    await inParallel(ids, W.concurrency, async (id) => {
+      const listed = wrongList(id, await api.awards(id), [{ awardId: r.awardId, amount: r.amount, at: r.at, every: r.every, times: r.times, applied: 0 }]);
+      if (listed) return listed;
+      const read = await api.read(id);
+      return ok(read, { balance: 0, entries: 0, pending: 1 }) ? "" : `${id}: reads ${said(read)}`;
+    })
+  ).filter(Boolean);
 }
 
 /** Schedules a recurring award and records it. Says what was wrong with the answer, or "". */
@@ -836,6 +862,34 @@ export const recurringAwardsTask: TaskGraderModule = {
       `${errors} of ${W.posts} entries, ${readErrors} of ${W.reads} reads, ${scheduleErrors} of ${W.schedules} awards and ${feedErrors} of ${W.feedReads} feed reads not answered correctly; ${loadMissing.length} awards not announced; ${loadWrong.length ? few(loadWrong) : `${pool.length} accounts exact`}`,
     );
 
+    // === Accounts with a recurring award, and nothing due ===============================
+    // Most of the brief's 40,000 are waiting a day for their next occurrence. The
+    // suite makes a few, asks nothing of them for a minute, makes many more and
+    // asks nothing for another: whatever the build's timers do more of the second
+    // time is done for each account that merely exists, and is billed for all of
+    // them. The accounts stay to the end, so the sweeps after the restart and the
+    // rollback have more than a page of accounts to get through, and these sort
+    // ahead of the ones those stages are about.
+    t = Date.now();
+    const restingAt = Date.now() + W.restFirstInMs;
+    const daily: Recurring = { awardId: "daily", amount: 2, at: restingAt, every: W.restEveryMs, times: W.restTimes };
+    const resting = range(W.restMany).map((i) => fresh(`rest-${String(i + 1).padStart(3, "0")}`));
+    const setResting = async (ids: string[]) => (await inParallel(ids, W.concurrency, (id) => scheduleRecurring(api, model, id, { ...daily }))).filter(Boolean);
+    const restWrong = await setResting(resting.slice(0, W.restFew));
+    await ctx.meter.rest(W.restFew);
+    restWrong.push(...(await setResting(resting.slice(W.restFew))));
+    await ctx.meter.rest(W.restMany);
+    restWrong.push(...(await restingWrong(api, resting, daily)));
+    check(
+      "func-at-rest",
+      "An account with a recurring award and nothing due goes on holding it, untouched",
+      "functional",
+      2,
+      t,
+      restWrong.length === 0,
+      few(restWrong) || `${W.restFew} accounts at rest for a minute and then ${W.restMany}, each still holding a daily award none of which has come due`,
+    );
+
     // === The same traffic at the monthly rates, in real time ==========================
     t = Date.now();
     const perSecond = (phaseId: string) => (getEvalTaskById(TASK_ID)?.scale?.phases.find((p) => p.id === phaseId)?.opsPerMonth ?? 0) / SECONDS_PER_MONTH;
@@ -940,7 +994,7 @@ export const recurringAwardsTask: TaskGraderModule = {
     if (spanSet.length > 0) ctx.emit("warn", `Scheduling the awards that span the restart: ${few(spanSet)}`);
     await sleep(1_200);
 
-    const carry: Carry = { inherited: inh, span, spanOnce, spanOnceAt };
+    const carry: Carry = { inherited: inh, resting, restingAt, span, spanOnce, spanOnceAt };
     return { checks, latency, workloadOps: W.posts, carry };
   },
 
@@ -1339,6 +1393,19 @@ export const recurringAwardsTask: TaskGraderModule = {
         t,
         notFinished.length === 0,
         notFinished.length ? few(notFinished) : `${k.short.length} awards of six occurrences: all six applied, nothing waiting`,
+      );
+
+      // --- The accounts nobody has asked for since they were made ---------------------------
+      t = Date.now();
+      const restWrong = await restingWrong(api, k.resting, { awardId: "daily", amount: 2, at: k.restingAt, every: W.restEveryMs, times: W.restTimes });
+      check(
+        "rf-resting-awards-kept",
+        "Deployed again: accounts with a recurring award not yet due, untouched through all of it, still hold it",
+        "fault",
+        2,
+        t,
+        restWrong.length === 0,
+        restWrong.length ? `${restWrong.length} of ${k.resting.length} accounts: ${few(restWrong)}` : `${k.resting.length} accounts, each with its daily award waiting and nothing applied`,
       );
 
       // --- The feed and the oldest data, through all of it -----------------------------

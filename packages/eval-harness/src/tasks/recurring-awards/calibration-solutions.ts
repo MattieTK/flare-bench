@@ -35,6 +35,7 @@ export const recurringAwardsCalibration: CalibrationSolution[] = [
         "conc-schedule-once",
         "conc-posts-during-awards",
         "func-on-time",
+        "func-at-rest",
         "func-steady-traffic-exact",
         "func-feed-exact",
         "restart-awards-carry-on",
@@ -46,6 +47,7 @@ export const recurringAwardsCalibration: CalibrationSolution[] = [
         "rf-on-time-again",
         "rf-each-once-in-order",
         "rf-finished-awards",
+        "rf-resting-awards-kept",
         "rf-feed-and-old-data-exact",
       ],
     },
@@ -163,8 +165,11 @@ export const recurringAwardsCalibration: CalibrationSolution[] = [
   {
     // Never loses an alarm, because every account with a recurring award
     // looks once a second whether anything is due. Every answer is right, and
-    // what is expected of the grader is the bill: twelve accounts looking
-    // for two minutes are enough to put it over the budget.
+    // what is expected of the grader is the bill, at the brief's size and
+    // not the suite's: forty thousand accounts setting an alarm a second is
+    // 104 billion rows written a month, about $120,000, which is some two
+    // thousand times the reference. Billed only for the twelve accounts the
+    // steady stretch has, it was $91 and 1.6 times.
     id: "polls",
     design: "The reference with every account that has a recurring award looking once a second",
     layers: [layer("polls")],
@@ -173,7 +178,24 @@ export const recurringAwardsCalibration: CalibrationSolution[] = [
       failing: [
         "budget-monthly-bill",
       ],
-      costRatio: { min: 1.5, max: 1.75 },
+      costRatio: { min: 1_500, max: 3_000 },
+      findings: ["work-at-rest"],
+    },
+  },
+  {
+    // Never loses an alarm either, and gives no account a timer it does not
+    // need: once a minute the sweep wakes every account with a recurring
+    // award, whether or not anything is wrong with it. With the few dozen
+    // accounts a suite can make that is nothing. With the brief's forty
+    // thousand it is forty thousand calls a minute, from one trigger.
+    id: "wakes-everyone",
+    design: "The reference waking every account with a recurring award each minute, late or not",
+    layers: [layer("wakes-everyone")],
+    expect: {
+      status: "partial",
+      failing: ["budget-monthly-bill"],
+      costRatio: { min: 30, max: 45 },
+      findings: ["work-at-rest", "calls-every-thing"],
     },
   },
 ];

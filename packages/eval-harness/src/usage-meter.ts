@@ -8,6 +8,7 @@ import {
   emptyCounters,
   findCeilingInvocations,
   measureBackground,
+  measureStanding,
   recoverDroppedWrites,
   splitScheduled,
   storageOp,
@@ -20,6 +21,7 @@ import {
   type PeakWindow,
   type PhaseMeasurement,
   type PhaseWindow,
+  type StandingWindow,
   type UsageCounters,
 } from "@flare-bench/core";
 import { readLoneObjects, readSqliteChanges } from "./sqlite-witness.ts";
@@ -201,14 +203,50 @@ export interface PhaseMeter {
   peak(peakId: string, fraction: number): (achieved?: number) => void;
   /** Completed peak stretches. */
   readonly peaks: PeakWindow[];
+  /**
+   * Holds still for a stretch in which `population` of the task's standing
+   * things (`ScaleProfile.standing`) exist, at rest, and resolves when it is
+   * over. The grader has made the things and asks nothing of them meanwhile;
+   * what it goes on asking of anything else is not counted, only what
+   * scheduled handlers do. Call it twice at least, with different numbers:
+   * what the things added between the two did is what each one costs.
+   *
+   * It waits `settleMs` first, for whatever making the things set going,
+   * and then until the clock is clear of the start of a minute, so that every
+   * stretch of whole minutes has the same number of cron fires in it.
+   */
+  rest(population: number, options?: { seconds?: number; settleMs?: number }): Promise<void>;
+  /** Completed stretches at rest. */
+  readonly rests: StandingWindow[];
+}
+
+/** How near the start of a minute a stretch at rest may begin or end. A cron trigger fires on the minute. */
+const MINUTE_MARGIN_MS = 2_000;
+
+/** How long to wait so that a stretch beginning then is clear of a minute's start at both ends, if it is whole minutes long. */
+export function waitForClearOfMinute(nowMs: number): number {
+  const into = ((nowMs % 60_000) + 60_000) % 60_000;
+  if (into < MINUTE_MARGIN_MS) return MINUTE_MARGIN_MS - into;
+  if (into > 60_000 - MINUTE_MARGIN_MS) return 60_000 - into + MINUTE_MARGIN_MS;
+  return 0;
 }
 
 export function createPhaseMeter(): PhaseMeter {
   const windows: PhaseWindow[] = [];
   const peaks: PeakWindow[] = [];
+  const rests: StandingWindow[] = [];
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
   return {
     windows,
     peaks,
+    rests,
+    async rest(population, { seconds = 60, settleMs = 5_000 } = {}) {
+      await sleep(settleMs);
+      await sleep(waitForClearOfMinute(Date.now()));
+      const startMs = Date.now();
+      await sleep(seconds * 1000);
+      rests.push({ population, startMs, endMs: startMs + seconds * 1000 });
+    },
     peak(peakId, fraction) {
       const startMs = Date.now();
       let closed = false;
@@ -264,6 +302,7 @@ export async function collectUsage(
   explorer: LocalExplorer,
   windows: PhaseWindow[],
   peaks: { windows: PeakWindow[]; options?: PeakAuditOptions } = { windows: [] },
+  rests: StandingWindow[] = [],
 ): Promise<MeasuredUsage> {
   const warnings: string[] = [];
   await explorer.settle();
@@ -300,6 +339,8 @@ export async function collectUsage(
   // volume, whatever caused it.
   const steady = windows.find((w) => w.phaseId === STEADY_PHASE_ID);
   const background = steady ? measureBackground(spans, steady, options) : undefined;
+  // Things at rest: what scheduled handlers did while nothing was asked.
+  const standing = rests.length > 0 ? measureStanding(spans, rests, options) : undefined;
   const { phases, unattributed } = attributeSpansToPhases(
     steady ? splitScheduled(spans, options).foreground : spans,
     windows.filter((w) => w !== steady),
@@ -374,6 +415,7 @@ export async function collectUsage(
     source: "runtime-spans",
     phases: measurements,
     ...(background ? { background } : {}),
+    ...(standing ? { standing } : {}),
     unattributed: outside,
     total: whole.counters,
     topQueries: whole.topQueries,

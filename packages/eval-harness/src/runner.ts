@@ -34,6 +34,8 @@ import {
   gradedTaskId,
   isRequiredCheck,
   REFERENCE_BASELINES,
+  STANDING_PHASE_ID,
+  describeStanding,
   resourceIdentity,
   runEvalWithRetries,
   type BuiltConfig,
@@ -816,10 +818,15 @@ export async function evaluateTask(
           const bindings = (arch.built?.workers ?? []).flatMap((w) => w.bindings).filter((b) => b.type === type);
           return new Set(bindings.map((b, i) => resourceIdentity(b) ?? `${b.name}:${i}`)).size;
         };
-        usage = await collectUsage(explorer, meter.windows, {
-          windows: meter.peaks,
-          options: { d1Databases: declared("d1"), queues: declared("queue") },
-        });
+        usage = await collectUsage(
+          explorer,
+          meter.windows,
+          {
+            windows: meter.peaks,
+            options: { d1Databases: declared("d1"), queues: declared("queue") },
+          },
+          meter.rests,
+        );
         if (serveMode === "dev-server") {
           usage.warnings.push(
             "Served by the dev server, not built output: counts may include dev-runner overhead.",
@@ -1097,8 +1104,13 @@ export async function evaluateTask(
         options.ignoreBaseline ? undefined : REFERENCE_BASELINES[gradedTaskId(taskId)],
         undefined,
         usage.background,
+        usage.standing,
       );
       for (const note of efficiency.notes) emit("info", "efficiency", note);
+      if (spec.scale.standing) {
+        const atRest = efficiency.report?.phases.find((p) => p.phaseId === STANDING_PHASE_ID)?.monthlyUsd;
+        emit("info", "rest", describeStanding(spec.scale.standing, usage.standing, atRest));
+      }
       // What the meter could not vouch for travels with the bill it produced.
       for (const warning of usage.warnings) efficiency.notes.push(`Measurement: ${warning}`);
       // The rate-card price of the measured load phase replaces the legacy
