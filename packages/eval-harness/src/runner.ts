@@ -51,7 +51,7 @@ import {
   type ResourceMetrics,
 } from "@flare-bench/core";
 import { runAgentOnWorkspace } from "./agent-runner.ts";
-import { readCliLog, recorderEnv } from "./cli-recorder/index.ts";
+import { DEV_REGISTRY_CHOSEN, readCliLog, recorderEnv } from "./cli-recorder/index.ts";
 import {
   computeLatencyHistogram,
   inspectMiniflareState,
@@ -310,7 +310,8 @@ async function startLocalServer(
     cwd: projectDir,
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
-    env: { ...env, CLOUDFLARE_DEV_REGISTRY_PATH: ownDevRegistry(env, port) },
+    // Marked as chosen, so a workspace whose commands were wrapped to use a registry of its own does not move this one.
+    env: { ...env, CLOUDFLARE_DEV_REGISTRY_PATH: ownDevRegistry(env, port), [DEV_REGISTRY_CHOSEN]: "set" },
   });
 
   let detectedUrl: string | null = null;
