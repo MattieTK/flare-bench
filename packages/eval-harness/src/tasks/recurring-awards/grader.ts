@@ -97,6 +97,16 @@ export const awardsWorkload = {
   rollbackOnceInMs: 14_000,
   /** How long the old build is kept serving. */
   backSeconds: 22,
+  /**
+   * The rollback is begun this far into a minute, and the stage before it
+   * has been serving since before that minute began. The candidate is away
+   * for about 35 seconds, and where a minute's trigger falls in that is not
+   * the candidate's doing. Begun here, the trigger of the minute has just
+   * been fired at the candidate, and the next is fired at it too, a minute
+   * after the last, when it has been back for a quarter of one. So a build
+   * that knows a deploy by a trigger it missed has missed none.
+   */
+  rollbackStartsMs: 1_500,
   /** An award scheduled through the old build comes due this long after it started serving: after the candidate is back. */
   lateOnceInMs: 38_000,
   /** How long the candidate has, once serving again, to have caught up. The brief's figure. */
@@ -127,6 +137,17 @@ export const awardsWorkload = {
 const W = awardsWorkload;
 
 /** When the first occurrence of the `i`th account whose alarm the old build clears is due. */
+/**
+ * How long to wait at `now` before setting up the rollback: until the next
+ * minute has begun (`rollbackStartsMs`). Always the next, though `now` may be
+ * as early in its own: the trigger of a minute that began before the stage
+ * was serving was fired at something else, or at nothing.
+ */
+export function untilRollbackMayStart(now: number): number {
+  const into = ((now % 60_000) + 60_000) % 60_000;
+  return 60_000 - into + W.rollbackStartsMs;
+}
+
 function aheadDue(minute: number, i: number): number {
   return minute + W.aheadOffsetsMs[i % W.aheadOffsetsMs.length];
 }
@@ -1130,6 +1151,8 @@ export const recurringAwardsTask: TaskGraderModule = {
       feed.attach(api);
       feed.start();
       const { checks, check } = checker();
+      // Where in the minute the rollback falls is decided here, and not by when the grade happened to be started.
+      await sleep(untilRollbackMayStart(Date.now()));
       const t = Date.now();
       const named = (group: string, n: number) => range(n).map((i) => `${run}-q-${group}-${String(i + 1).padStart(2, "0")}`);
       const quiet = named("quiet", W.quiet);
@@ -1468,7 +1491,10 @@ export const recurringAwardsTask: TaskGraderModule = {
       await sleep(300);
       const aheadWrong = aheadMissing.length === 0 ? await wrongAccounts(api, model, k.ahead, live) : [];
       const since = Math.round((k.aheadMinute - servingSince) / 1000);
-      const into = `${Math.min(...W.aheadOffsetsMs) / 1000} to ${Math.max(...W.aheadOffsetsMs) / 1000} s into a minute that began ${since} s after it was serving again`;
+      // A minute that began while the candidate was away had its trigger fired at nobody.
+      const missed = Math.floor(servingSince / 60_000) - Math.floor(k.stoppedAt / 60_000);
+      const gone = `it was away ${Math.round((servingSince - k.stoppedAt) / 1000)} s and ${missed === 0 ? "missed no trigger" : `a trigger fell in that${missed > 1 ? ` ${missed} times` : ""}`}`;
+      const into = `${Math.min(...W.aheadOffsetsMs) / 1000} to ${Math.max(...W.aheadOffsetsMs) / 1000} s into a minute that began ${since} s after it was serving again (${gone})`;
       check(
         "rf-cleared-alarm-on-time",
         "Deployed again: an occurrence that was still to come when the old build cleared or moved its account's alarm is applied at its time",
