@@ -18,6 +18,7 @@ import {
   estimateCostPer1MOps,
   budgetCheck,
   limitsCheck,
+  peakCheck,
   describeDesign,
   evaluateEfficiency,
   fingerprintDesign,
@@ -29,6 +30,7 @@ import {
   gradedTaskId,
   isRequiredCheck,
   REFERENCE_BASELINES,
+  resourceIdentity,
   runEvalWithRetries,
   type CheckResult,
   type EfficiencyResult,
@@ -508,7 +510,14 @@ export async function evaluateTask(
     let usage: MeasuredUsage | undefined;
     if (metered) {
       try {
-        usage = await collectUsage(explorer, meter.windows);
+        const declared = (type: string) => {
+          const bindings = (arch.built?.workers ?? []).flatMap((w) => w.bindings).filter((b) => b.type === type);
+          return new Set(bindings.map((b, i) => resourceIdentity(b) ?? `${b.name}:${i}`)).size;
+        };
+        usage = await collectUsage(explorer, meter.windows, {
+          windows: meter.peaks,
+          options: { d1Databases: declared("d1"), queues: declared("queue") },
+        });
         if (serveMode === "dev-server") {
           usage.warnings.push(
             "Served by the dev server, not built output: counts may include dev-runner overhead.",
@@ -779,7 +788,14 @@ export async function evaluateTask(
     for (const c of limitChecks) {
       emit(c.passed ? "info" : "warn", "limits", c.passed ? c.detail ?? "" : `Would fail in production: ${c.detail}`);
     }
-    const allChecks = [...gradeRes.checks, ...contextChecks, ...limitChecks, ...budgetChecks, ...arch.checks];
+    // A task that states a peak is checked against it whether or not the
+    // grader ran one: a peak that was not measured is a failure, not a pass.
+    const statedPeaks = spec.scale?.peaks ?? [];
+    const peakChecks = usage && statedPeaks.length > 0 ? [peakCheck(usage.peaks ?? { peaks: [] }, statedPeaks)] : [];
+    for (const c of peakChecks) {
+      emit(c.passed ? "info" : "warn", "limits", c.passed ? `At the peak: ${c.detail ?? ""}` : `Could not take its peak: ${c.detail}`);
+    }
+    const allChecks = [...gradeRes.checks, ...contextChecks, ...limitChecks, ...peakChecks, ...budgetChecks, ...arch.checks];
     const score = computeFrontierScore(
       spec,
       allChecks,

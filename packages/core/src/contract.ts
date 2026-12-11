@@ -1,4 +1,5 @@
 import { renderBudget } from "./efficiency-score.ts";
+import { renderPeaks } from "./peak-throughput.ts";
 import type { EvalTaskResult, EvalTaskSpec } from "./types.ts";
 
 /**
@@ -181,6 +182,7 @@ export function renderTaskPrompt(
 ): string {
   const parts = [spec.prompt.trim()];
   if (spec.contract) parts.push(renderContract(spec.contract));
+  if (spec.scale?.peaks?.length) parts.push(renderPeaks(spec.scale.peaks));
   if (spec.budget && spec.scale && spec.budget.stated !== false) {
     parts.push(renderBudget(spec.budget, spec.scale));
   }

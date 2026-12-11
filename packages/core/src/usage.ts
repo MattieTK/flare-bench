@@ -7,6 +7,7 @@ import {
   type Bill,
   type MonthlyUsage,
 } from "./rate-card.ts";
+import type { PeakSpec } from "./peak-throughput.ts";
 
 /**
  * Measured efficiency.
@@ -186,6 +187,13 @@ export interface ScaleProfile {
     concurrent: number;
     perObject: number;
   };
+  /**
+   * The busiest moments the app must be able to take. The monthly volumes
+   * above decide the bill; these decide whether the design can run at all,
+   * because every object, database, key and queue has a rate it cannot pass.
+   * The grader runs each at small shares of its rates (`PhaseMeter.peak`).
+   */
+  peaks?: PeakSpec[];
 }
 
 export interface PhaseMeasurement {

@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import {
   attributeSpansToPhases,
+  auditPeakThroughput,
   auditPlatformLimits,
   emptyCounters,
   findCeilingInvocations,
@@ -12,6 +13,8 @@ import {
   withoutIntrospection,
   type MeasuredUsage,
   type ObservedSpan,
+  type PeakAuditOptions,
+  type PeakWindow,
   type PhaseMeasurement,
   type PhaseWindow,
   type UsageCounters,
@@ -184,12 +187,34 @@ export interface PhaseMeter {
   begin(phaseId: string): (ops: number) => void;
   /** Completed phases, in the order they finished. */
   readonly windows: PhaseWindow[];
+  /**
+   * Opens a stretch of one of the task's stated peaks, run at `fraction` of
+   * its rates in real time; call the returned function to close it, with
+   * the share that was really achieved if the app could not be sent the
+   * traffic as fast as intended. Run each peak at two fractions at least, so
+   * that work done by the clock can be told from work done per request.
+   * Nothing in a stretch is billed: keep the phases above outside it.
+   */
+  peak(peakId: string, fraction: number): (achieved?: number) => void;
+  /** Completed peak stretches. */
+  readonly peaks: PeakWindow[];
 }
 
 export function createPhaseMeter(): PhaseMeter {
   const windows: PhaseWindow[] = [];
+  const peaks: PeakWindow[] = [];
   return {
     windows,
+    peaks,
+    peak(peakId, fraction) {
+      const startMs = Date.now();
+      let closed = false;
+      return (achieved) => {
+        if (closed) return;
+        closed = true;
+        peaks.push({ peakId, fraction: achieved && achieved > 0 ? achieved : fraction, startMs, endMs: Date.now() + 1 });
+      };
+    },
     begin(phaseId) {
       const startMs = Date.now();
       let closed = false;
@@ -235,6 +260,7 @@ function addCounters(a: UsageCounters, b: UsageCounters): UsageCounters {
 export async function collectUsage(
   explorer: LocalExplorer,
   windows: PhaseWindow[],
+  peaks: { windows: PeakWindow[]; options?: PeakAuditOptions } = { windows: [] },
 ): Promise<MeasuredUsage> {
   const warnings: string[] = [];
   await explorer.settle();
@@ -340,6 +366,9 @@ export async function collectUsage(
     ...(ceiling.invocations > 0 || ceiling.warnings.length > 0 ? { ceiling } : {}),
     // Counted from what the runtime recorded: the limits are on calls, and a call that was made was recorded.
     limits: auditPlatformLimits(recorded, { workflowServices }),
+    ...(peaks.windows.length > 0
+      ? { peaks: auditPeakThroughput(recorded, peaks.windows, { ...peaks.options, workflowServices }) }
+      : {}),
     warnings,
   };
 }
