@@ -47,8 +47,10 @@ An agent evaluation is a matrix over four axes — task × harness × model × s
 ```bash
 pnpm bench:matrix axes      # harnesses and skills variants
 pnpm bench:matrix plan --tasks all --harnesses claude-code --models opus,sonnet --skills none,cloudflare --trials 3
-pnpm bench:matrix report --in results.json --compare skills:none:cloudflare --compare model:claude-sonnet-5-5:claude-opus-5-5
+pnpm bench:matrix report --in results.json --compare skills:none:cloudflare --compare model:sonnet:opus
 ```
+
+A comparison names its two sides as the plan did: a model by its id or an alias, anything by a part of its name that only one value in the results has. A name that no cell has is refused with the names there are. It used to be reported as a comparison of no pairs, which reads like a result.
 
 Passing and passing affordably are reported separately. "Pass within 1.5× bill" counts cells that pass every check **and** whose projected monthly bill is at most 1.5 times the reference solution's, over the cells whose bill was compared; "Bill vs reference" is the median multiple among passes. The composite score moves little with cost (a bill 2.5 times the reference costs about three points), so this is the column that answers "can it build the app cost-efficiently". In the second pilot all four sessions passed every check and none was within budget.
 
@@ -138,7 +140,7 @@ Isolation is `home` (private `$HOME`, credentials from the environment — the m
 
 ### Account isolation
 
-The machine running a benchmark is often logged in to a real Cloudflare account. Every process started against code the benchmark does not control — agent sessions, the audit's `cf build` / `cf deploy --dry-run` / `cf workers check`, the served app, framework generators — gets its environment from `sandboxedEnv()` ([packages/core/src/sandbox-env.ts](packages/core/src/sandbox-env.ts)): Cloudflare credential variables removed, `cf` pointed at an empty config directory (so a stored login is not found) and at an unreachable API base, CLI telemetry off. Commands run on an agent's behalf also lose every other credential-shaped variable. A container remains the real boundary; this makes host runs safe by default.
+The machine running a benchmark is often logged in to a real Cloudflare account. Every process started against code the benchmark does not control — agent sessions, the audit's `cf build` / `cf deploy --dry-run` / `cf workers check`, the served app, framework generators — gets its environment from `sandboxedEnv()` ([packages/core/src/sandbox-env.ts](packages/core/src/sandbox-env.ts)): Cloudflare credential variables removed, `cf` pointed at an empty config directory (so a stored login is not found) and at an unreachable API base, CLI telemetry off. Commands run on an agent's behalf also lose every other variable whose name looks like a credential (anything ending in `KEY`, `TOKEN`, `SECRET`, `PASSWORD` or `CREDENTIALS`, an `ACCESS_KEY` or `DATABASE_URL` of any kind) and the ones that are not secrets and give the use of one: `SSH_AUTH_SOCK`, `KUBECONFIG`, `AWS_PROFILE`, `GOOGLE_APPLICATION_CREDENTIALS` and their like. The match is on the name, so it removes too much sooner than too little. A container remains the real boundary; this makes host runs safe by default.
 
 ---
 

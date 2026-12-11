@@ -14,6 +14,7 @@ import {
   dockerRunArgs,
   harnessPackages,
   compareAxis,
+  resolveAxisValue,
   DEFAULT_HELP_CHECK_ROOTS,
   mergeCellResults,
   baseTasks,
@@ -884,7 +885,11 @@ async function main(): Promise<void> {
           `--compare expects <skills|model|harness>:<baseline>:<treatment>, got "${spec}"`,
         );
       }
-      return compareAxis(results, axis as ComparisonAxis, baseline, treatment);
+      const on = axis as ComparisonAxis;
+      const from = resolveAxisValue(results, on, baseline);
+      const to = resolveAxisValue(results, on, treatment);
+      if (from === to) throw new Error(`--compare: "${baseline}" and "${treatment}" are both ${from}`);
+      return compareAxis(results, on, from, to);
     });
     const said = values.summaries ? renderSessionSummaries(results) : "";
     const markdown = renderExperimentReport(results, comparisons) + (said ? `\n${said}` : "");

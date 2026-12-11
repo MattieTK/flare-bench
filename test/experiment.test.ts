@@ -9,6 +9,7 @@ import {
   isPassWithinBudget,
   passAtK,
   renderExperimentReport,
+  resolveAxisValue,
   resolveModel,
   signTestPValue,
   summarizeVariants,
@@ -329,6 +330,31 @@ describe("variant summaries and paired comparisons", () => {
     );
     expect(cmp.pairs).toBe(2);
     expect(cmp.perPair.every((p) => p.taskId === "task-a")).toBe(true);
+  });
+
+  it("reads a comparison's names as the results have them, and refuses one no cell has", () => {
+    // The plan was written with aliases; the cells carry full ids.
+    expect(resolveAxisValue(results, "model", "sonnet")).toBe("claude-sonnet-5-5");
+    expect(resolveAxisValue(results, "model", "opus-5.5")).toBe("claude-opus-5-5");
+    expect(resolveAxisValue(results, "model", "claude-opus-5-5")).toBe("claude-opus-5-5");
+    expect(resolveAxisValue(results, "skills", "cloudflare")).toBe("cloudflare");
+    // A part of a name, when only one value has it.
+    expect(resolveAxisValue(results, "skills", "cloud")).toBe("cloudflare");
+    expect(resolveAxisValue(results, "harness", "claude")).toBe("claude-code");
+    expect(() => resolveAxisValue(results, "model", "claude")).toThrow(/could be any of claude-opus-5-5, claude-sonnet-5-5/);
+    expect(() => resolveAxisValue(results, "model", "haiku")).toThrow(/no cell in these results has the model "haiku". They have: claude-opus-5-5, claude-sonnet-5-5/);
+    expect(() => resolveAxisValue(results, "skills", "plugin")).toThrow(/They have: cloudflare, none/);
+    expect(() => resolveAxisValue([], "skills", "none")).toThrow(/There are no cells$/);
+
+    const byAlias = compareAxis(
+      results,
+      "model",
+      resolveAxisValue(results, "model", "sonnet"),
+      resolveAxisValue(results, "model", "opus"),
+    );
+    expect(byAlias.pairs).toBe(4);
+    // What the aliases used to give: a comparison of nothing with nothing.
+    expect(compareAxis(results, "model", "sonnet", "opus").pairs).toBe(0);
   });
 
   it("renders a markdown report with the leaderboard and comparison", () => {
