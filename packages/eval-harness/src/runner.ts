@@ -32,6 +32,7 @@ import {
   readProcessGroupCpuMs,
   resolveCfBin,
 } from "./metrics.ts";
+import { hostSandboxEnv } from "./sandbox.ts";
 import { auditTaskArchitecture } from "./static-audit.ts";
 import { getTaskModule } from "./tasks/registry.ts";
 import type { EvaluateAllOptions, EvaluateTaskOptions } from "./types.ts";
@@ -100,7 +101,7 @@ function ensureWorkspaceDependencies(projectDir: string): void {
       {
         cwd: cacheDir,
         encoding: "utf8",
-        env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0" },
+        env: hostSandboxEnv(),
         timeout: 180_000,
       },
     );
@@ -109,7 +110,7 @@ function ensureWorkspaceDependencies(projectDir: string): void {
       const direct = spawnSync("npm", ["install", "--no-audit", "--no-fund"], {
         cwd: projectDir,
         encoding: "utf8",
-        env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0" },
+        env: hostSandboxEnv(),
         timeout: 180_000,
       });
       if (direct.status !== 0) {
@@ -144,6 +145,7 @@ async function startCfDevServer(
   projectDir: string,
   port: number,
   onLog: (line: string) => void,
+  env: Record<string, string> = hostSandboxEnv(),
 ): Promise<{ baseUrl: string; pid: number }> {
   const cfBin = resolveCfBin(projectDir);
 
@@ -154,7 +156,7 @@ async function startCfDevServer(
       cwd: projectDir,
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0" },
+      env,
     },
   );
 
@@ -248,6 +250,12 @@ export async function evaluateTask(
   // neither sees it nor ships it as part of its solution.
   const telemetryDir = `${workDir}.telemetry`;
   const cliLogFile = join(telemetryDir, "cli.jsonl");
+  // Everything run against the workspace — the agent's commands, the audit's
+  // `cf build`, the served app — gets an environment with no route to the
+  // operator's Cloudflare account, and a cf config dir private to this
+  // workspace so concurrent evaluations do not share a dev registry.
+  const cfConfigDir = `${workDir}.cf-config`;
+  const sandboxEnv = hostSandboxEnv({ configDir: cfConfigDir, stripSecrets: true });
 
   let devPid: number | undefined;
   let agentTurns = 0;
@@ -278,11 +286,14 @@ export async function evaluateTask(
           options.agent,
           options.onEvent,
           runId,
-          recorderEnv({
-            logFile: cliLogFile,
-            offline: true,
-            nodeOptions: process.env.NODE_OPTIONS,
-          }),
+          {
+            XDG_CONFIG_HOME: cfConfigDir,
+            ...recorderEnv({
+              logFile: cliLogFile,
+              offline: true,
+              nodeOptions: process.env.NODE_OPTIONS,
+            }),
+          },
         );
         agentTurns = agentRes.turns;
         agentDurationMs = agentRes.durationMs;
@@ -295,7 +306,7 @@ export async function evaluateTask(
     }
 
     emit("info", "audit", "Running cf build, deploy dry-run, and startup profile...");
-    const arch = await auditTaskArchitecture(workDir, spec);
+    const arch = await auditTaskArchitecture(workDir, spec, sandboxEnv);
 
     const canBoot = arch.checks.some((c) => c.id === "arch-cf-build" && c.passed);
     if (!canBoot) {
@@ -347,9 +358,12 @@ export async function evaluateTask(
 
     const port = await findFreePort();
     emit("info", "boot", `Starting local workerd via cf dev on port ${port}...`);
-    const devServer = await startCfDevServer(workDir, port, (line) => {
-      emit("info", "workerd", line);
-    });
+    const devServer = await startCfDevServer(
+      workDir,
+      port,
+      (line) => emit("info", "workerd", line),
+      sandboxEnv,
+    );
     devPid = devServer.pid;
 
     const cpuBefore = readProcessGroupCpuMs(devPid);
@@ -502,6 +516,7 @@ export async function evaluateTask(
     }
     rmSync(persistDir, { recursive: true, force: true });
     rmSync(telemetryDir, { recursive: true, force: true });
+    rmSync(cfConfigDir, { recursive: true, force: true });
   }
 }
 

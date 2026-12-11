@@ -9,6 +9,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import type { LatencyHistogram } from "@flare-bench/core";
+import { hostSandboxEnv } from "./sandbox.ts";
 
 export function resolveCfBin(startDir = process.cwd()): string {
   let cur = resolve(startDir);
@@ -141,6 +142,7 @@ export interface WorkersCheckMetrics {
 export function runWorkersCheck(
   projectDir: string,
   cfBin = resolveCfBin(projectDir),
+  env: Record<string, string> = hostSandboxEnv(),
 ): WorkersCheckMetrics {
   const profilePath = join(projectDir, ".cloudflare", "eval-startup.cpuprofile");
   mkdirSync(dirname(profilePath), { recursive: true });
@@ -151,7 +153,7 @@ export function runWorkersCheck(
     {
       cwd: projectDir,
       encoding: "utf8",
-      env: { ...process.env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0" },
+      env,
       timeout: 60_000,
     },
   );

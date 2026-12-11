@@ -74,6 +74,12 @@ Isolation is `home` (private `$HOME`, credentials from the environment — the m
 
 ---
 
+### Account isolation
+
+The machine running a benchmark is often logged in to a real Cloudflare account. Every process started against code the benchmark does not control — agent sessions, the audit's `cf build` / `cf deploy --dry-run` / `cf workers check`, the served app, framework generators — gets its environment from `sandboxedEnv()` ([packages/core/src/sandbox-env.ts](packages/core/src/sandbox-env.ts)): Cloudflare credential variables removed, `cf` pointed at an empty config directory (so a stored login is not found) and at an unreachable API base, CLI telemetry off. Commands run on an agent's behalf also lose every other credential-shaped variable. A container remains the real boundary; this makes host runs safe by default.
+
+---
+
 ### CLI usability telemetry
 
 Every `cf` (and `wrangler`) invocation an agent makes is recorded by a Node preload ([packages/eval-harness/src/cli-recorder/recorder.cjs](packages/eval-harness/src/cli-recorder/recorder.cjs)) that works however the CLI is launched — `npx`, npm scripts, `node_modules/.bin`, a global install. It logs argv, exit code, duration and output tails, and forces an invalid API token so a session can never reach a real account.

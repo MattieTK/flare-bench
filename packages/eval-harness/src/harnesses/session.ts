@@ -11,6 +11,7 @@ import { delimiter, isAbsolute, join } from "node:path";
 import {
   auditArm,
   getHarnessSpec,
+  UNREACHABLE_API_BASE_URL,
   type AgentBudget,
   type AgentTelemetry,
   type ArmAudit,
@@ -234,8 +235,10 @@ export async function runHarnessSession(
     // home hides the operator's Cloudflare credentials in both isolation
     // modes; the CLI recorder's invalid token is the second layer.
     XDG_CONFIG_HOME: join(homeDir, ".config"),
+    CLOUDFLARE_API_BASE_URL: UNREACHABLE_API_BASE_URL,
     // Benchmark sessions must not feed the CLI's product telemetry.
     CF_SEND_TELEMETRY: "false",
+    WRANGLER_SEND_METRICS: "false",
     DO_NOT_TRACK: "1",
   });
   Object.assign(env, auth, command.env, options.env ?? {});
