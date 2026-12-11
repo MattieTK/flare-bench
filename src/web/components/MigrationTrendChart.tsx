@@ -11,6 +11,7 @@ interface MigrationTrendChartProps {
   onSetHash?: (hash: string, opts?: { replace?: boolean }) => void;
   headerAction?: ReactNode;
   compact?: boolean;
+  embedded?: boolean;
 }
 
 function formatShortTime(iso: string): string {
@@ -32,6 +33,7 @@ export function MigrationTrendChart({
   onSetHash,
   headerAction,
   compact = false,
+  embedded = false,
 }: MigrationTrendChartProps) {
   const [viewMode, setViewMode] = useState<"all" | "releases">("all");
   const [fullOnly, setFullOnly] = useState(true);
@@ -43,7 +45,6 @@ export function MigrationTrendChart({
     const base = fullOnly ? raw.filter((p) => p.isFullMatrix) : raw;
     if (viewMode === "all") return base;
 
-    // Keep the latest chronological run for each distinct cfVersion
     const latestByVersion = new Map<string, MigrationTrendPoint>();
     for (const pt of base) {
       latestByVersion.set(pt.cfVersion, pt);
@@ -72,12 +73,12 @@ export function MigrationTrendChart({
     return Math.max(history?.catalogSize ?? 0, maxTotal, 1);
   }, [history?.catalogSize, visiblePoints]);
 
-  const svgWidth = 860;
-  const svgHeight = compact ? 235 : 270;
-  const padLeft = 52;
-  const padRight = 54;
-  const padTop = 34;
-  const padBottom = 42;
+  const svgWidth = compact ? 620 : 860;
+  const svgHeight = compact ? 205 : 250;
+  const padLeft = 42;
+  const padRight = 44;
+  const padTop = 32;
+  const padBottom = 34;
   const plotW = svgWidth - padLeft - padRight;
   const plotH = svgHeight - padTop - padBottom;
 
@@ -139,58 +140,62 @@ export function MigrationTrendChart({
       : plotW / 2;
 
   return (
-    <div className="card" id={id}>
+    <div className={embedded ? undefined : "card"} id={id}>
       <div className="card-header" style={{ flexWrap: "wrap" }}>
         <div>
           <h3 className="card-title">
-            Improvement Over Time · Score &amp; Functional Generators
+            Migration trend
             <SectionHashAnchor
               hash={hash}
-              title="Copy direct link to Improvement Trend Chart"
+              title="Copy link to migration trend"
               onSetHash={onSetHash}
             />
           </h3>
           <div className="card-sub">
-            Popularity-weighted score (0–100) vs total functional framework generators across{" "}
-            <code className="mono">cf</code> releases and daily sweeps
+            Weighted score and passing frameworks across{" "}
+            <code className="mono">cf</code> releases
           </div>
         </div>
 
-        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          <div style={{ display: "inline-flex", gap: 4 }}>
+        <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+          <div className="seg-control">
             <button
               type="button"
-              className={`btn btn-sm ${viewMode === "all" ? "btn-primary" : ""}`}
+              className={`seg-btn ${viewMode === "all" ? "active" : ""}`}
               onClick={() => setViewMode("all")}
             >
-              All Sweeps
+              All runs
             </button>
             <button
               type="button"
-              className={`btn btn-sm ${viewMode === "releases" ? "btn-primary" : ""}`}
+              className={`seg-btn ${viewMode === "releases" ? "active" : ""}`}
               onClick={() => setViewMode("releases")}
             >
-              By cf Release
+              By release
             </button>
           </div>
 
-          <button
-            type="button"
-            className={`btn btn-sm ${fullOnly ? "btn-primary" : ""}`}
-            onClick={() => setFullOnly((v) => !v)}
-            title="Filter out small 1-framework ad-hoc runs so full-matrix sweeps form a clean baseline"
-          >
-            Full sweeps only
-          </button>
+          {!compact && (
+            <>
+              <button
+                type="button"
+                className={`filter-btn ${fullOnly ? "active" : ""}`}
+                onClick={() => setFullOnly((v) => !v)}
+                title="Hide single-framework runs"
+              >
+                Full sweeps
+              </button>
 
-          <button
-            type="button"
-            className={`btn btn-sm ${showStageDepth ? "btn-primary" : ""}`}
-            onClick={() => setShowStageDepth((v) => !v)}
-            title="Overlay partial stage progression (Gen -> Smk) weighted by npm popularity"
-          >
-            Stage depth
-          </button>
+              <button
+                type="button"
+                className={`filter-btn ${showStageDepth ? "active" : ""}`}
+                onClick={() => setShowStageDepth((v) => !v)}
+                title="Overlay partial stage progress (Gen to Smk)"
+              >
+                Stage depth
+              </button>
+            </>
+          )}
 
           {headerAction}
         </div>
@@ -198,18 +203,21 @@ export function MigrationTrendChart({
 
       {visiblePoints.length === 0 ? (
         <div className="empty-box">
-          No completed migration sweeps matching this filter yet.
+          No migration sweeps match this filter yet.
         </div>
       ) : (
         <>
           <div className="trend-legend">
             <span className="trend-legend-item">
               <span className="trend-swatch" style={{ background: "var(--accent)" }} />
-              Weighted Score (0–100)
+              Weighted score
             </span>
             <span className="trend-legend-item">
-              <span className="trend-swatch" style={{ background: "var(--emerald)" }} />
-              Functional Generators (0–{catalogMax})
+              <span
+                className="trend-swatch dashed"
+                style={{ borderColor: "var(--text)" }}
+              />
+              Passing (0–{catalogMax})
             </span>
             {showStageDepth && (
               <span className="trend-legend-item">
@@ -217,29 +225,30 @@ export function MigrationTrendChart({
                   className="trend-swatch dashed"
                   style={{ borderColor: "var(--cyan)" }}
                 />
-                Stage Depth Score (0–100)
+                Stage depth
               </span>
             )}
-            <span className="card-sub mono" style={{ marginLeft: "auto" }}>
-              Click any point to inspect sweep &amp; diff
-            </span>
+            {!compact && (
+              <span className="card-sub mono" style={{ marginLeft: "auto" }}>
+                Click a point to inspect
+              </span>
+            )}
           </div>
 
           <svg
             viewBox={`0 0 ${svgWidth} ${svgHeight}`}
             style={{ width: "100%", height: svgHeight, display: "block" }}
             role="img"
-            aria-label="Migration autoconfig score and functional generators over time"
+            aria-label="Migration score and passing frameworks over time"
             onMouseLeave={() => setHoveredRunId(null)}
           >
             <defs>
               <linearGradient id="fbScoreGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#f38020" stopOpacity="0.22" />
-                <stop offset="100%" stopColor="#f38020" stopOpacity="0.0" />
+                <stop offset="0%" stopColor="#ea580c" stopOpacity="0.11" />
+                <stop offset="100%" stopColor="#ea580c" stopOpacity="0.0" />
               </linearGradient>
             </defs>
 
-            {/* Horizontal gridlines + left (score) & right (functional count) ticks */}
             {[0, 25, 50, 75, 100].map((val, idx) => {
               const y = getScoreY(val);
               const rightLabel = rightTicks[idx] ?? Math.round((val / 100) * catalogMax);
@@ -250,28 +259,25 @@ export function MigrationTrendChart({
                     y1={y}
                     x2={svgWidth - padRight}
                     y2={y}
-                    stroke={val === 0 ? "rgba(255,255,255,0.16)" : "rgba(255,255,255,0.06)"}
-                    strokeDasharray={val === 0 ? undefined : "3 4"}
+                    stroke={val === 0 ? "#d9dde5" : "#f0f2f5"}
                   />
                   <text
                     x={padLeft - 8}
-                    y={y + 4}
+                    y={y + 3.5}
                     textAnchor="end"
-                    fill="#f38020"
+                    fill="#868c98"
                     fontSize="10"
-                    fontFamily="monospace"
-                    opacity="0.85"
+                    fontFamily="JetBrains Mono, monospace"
                   >
                     {val}
                   </text>
                   <text
                     x={svgWidth - padRight + 8}
-                    y={y + 4}
+                    y={y + 3.5}
                     textAnchor="start"
-                    fill="#10b981"
+                    fill="#868c98"
                     fontSize="10"
-                    fontFamily="monospace"
-                    opacity="0.85"
+                    fontFamily="JetBrains Mono, monospace"
                   >
                     {rightLabel}
                   </text>
@@ -279,33 +285,35 @@ export function MigrationTrendChart({
               );
             })}
 
-            {/* Axes labels */}
-            <text
-              x={padLeft - 8}
-              y={14}
-              textAnchor="end"
-              fill="#94a3b8"
-              fontSize="9"
-              fontFamily="monospace"
-            >
-              SCORE
-            </text>
-            <text
-              x={svgWidth - padRight + 8}
-              y={14}
-              textAnchor="start"
-              fill="#94a3b8"
-              fontSize="9"
-              fontFamily="monospace"
-            >
-              PASS/{catalogMax}
-            </text>
+            {!compact && (
+              <>
+                <text
+                  x={padLeft - 8}
+                  y={14}
+                  textAnchor="end"
+                  fill="#868c98"
+                  fontSize="9"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  SCORE
+                </text>
+                <text
+                  x={svgWidth - padRight + 8}
+                  y={14}
+                  textAnchor="start"
+                  fill="#868c98"
+                  fontSize="9"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  PASS/{catalogMax}
+                </text>
+              </>
+            )}
 
-            {/* Vertical cf release boundary markers */}
             {releaseMarkers.map(({ pt, idx }) => {
               const x = getX(idx, visiblePoints.length);
               const label = `cf ${pt.cfVersion}`;
-              const pillW = Math.max(54, label.length * 6.5 + 12);
+              const pillW = Math.max(52, label.length * 6.2 + 12);
               const pillX = Math.max(
                 padLeft,
                 Math.min(svgWidth - padRight - pillW, x - pillW / 2),
@@ -317,25 +325,25 @@ export function MigrationTrendChart({
                     y1={padTop}
                     x2={x}
                     y2={padTop + plotH}
-                    stroke="rgba(56, 189, 248, 0.28)"
+                    stroke="#e4e7ec"
                     strokeDasharray="3 3"
                   />
                   <rect
                     x={pillX}
-                    y={10}
+                    y={8}
                     width={pillW}
                     height={16}
-                    rx={4}
-                    fill="#161c2a"
-                    stroke="rgba(56, 189, 248, 0.45)"
+                    rx={3}
+                    fill="#f7f8fa"
+                    stroke="#d9dde5"
                   />
                   <text
                     x={pillX + pillW / 2}
-                    y={21}
+                    y={19}
                     textAnchor="middle"
-                    fill="#38bdf8"
+                    fill="#525866"
                     fontSize="9.5"
-                    fontFamily="monospace"
+                    fontFamily="JetBrains Mono, monospace"
                   >
                     {label}
                   </text>
@@ -343,46 +351,43 @@ export function MigrationTrendChart({
               );
             })}
 
-            {/* Area under score */}
             {scoreAreaPath && <path d={scoreAreaPath} fill="url(#fbScoreGrad)" />}
 
-            {/* Optional stage depth dashed curve */}
             {showStageDepth && visiblePoints.length > 1 && (
               <path
                 d={depthPath}
                 fill="none"
-                stroke="#38bdf8"
-                strokeWidth="1.75"
-                strokeDasharray="5 4"
-                opacity="0.85"
+                stroke="#0369a1"
+                strokeWidth="1.5"
+                strokeDasharray="4 4"
+                opacity="0.8"
               />
             )}
 
-            {/* Total functional generators line */}
             {visiblePoints.length > 1 && (
               <path
                 d={funcPath}
                 fill="none"
-                stroke="#10b981"
-                strokeWidth="2.4"
+                stroke="#0f1115"
+                strokeWidth="1.6"
+                strokeDasharray="3 3"
+                opacity="0.55"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
             )}
 
-            {/* Popularity-weighted score line */}
             {visiblePoints.length > 1 && (
               <path
                 d={scorePath}
                 fill="none"
-                stroke="#f38020"
-                strokeWidth="2.6"
+                stroke="#ea580c"
+                strokeWidth="2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
             )}
 
-            {/* Points & interactive hover/click hit bands */}
             {visiblePoints.map((pt, idx) => {
               const x = getX(idx, visiblePoints.length);
               const scoreY = getScoreY(pt.weightedScore);
@@ -394,10 +399,10 @@ export function MigrationTrendChart({
               const bandW = Math.min(svgWidth - padRight + 8 - bandX, halfBand * 2);
 
               const showXLabel =
-                visiblePoints.length <= 8 ||
+                visiblePoints.length <= 6 ||
                 idx === 0 ||
                 idx === visiblePoints.length - 1 ||
-                idx % Math.ceil(visiblePoints.length / 6) === 0;
+                idx % Math.ceil(visiblePoints.length / 5) === 0;
 
               return (
                 <g
@@ -412,7 +417,7 @@ export function MigrationTrendChart({
                       y1={padTop}
                       x2={x}
                       y2={padTop + plotH}
-                      stroke="rgba(255,255,255,0.22)"
+                      stroke="#cdd2dc"
                     />
                   )}
 
@@ -420,39 +425,40 @@ export function MigrationTrendChart({
                     <circle
                       cx={x}
                       cy={depthY}
-                      r={isActive ? 4 : 3}
-                      fill="#0b0e14"
-                      stroke="#38bdf8"
-                      strokeWidth="1.75"
+                      r={isActive ? 3.5 : 2.5}
+                      fill="#ffffff"
+                      stroke="#0369a1"
+                      strokeWidth="1.5"
                     />
                   )}
 
                   <circle
                     cx={x}
                     cy={funcY}
-                    r={isActive || isSelected ? 5 : 3.75}
-                    fill="#10b981"
-                    stroke="#0b0e14"
-                    strokeWidth="1.5"
+                    r={isActive || isSelected ? 3.5 : 2.5}
+                    fill="#525866"
+                    stroke="#ffffff"
+                    strokeWidth="1.2"
                   />
 
                   <circle
                     cx={x}
                     cy={scoreY}
-                    r={isActive || isSelected ? 5.5 : 4.25}
-                    fill="#f38020"
-                    stroke={isSelected ? "#eef2f6" : "#0b0e14"}
-                    strokeWidth={isSelected ? "2" : "1.5"}
+                    r={isActive || isSelected ? 4.2 : 3.2}
+                    fill="#ea580c"
+                    stroke={isSelected ? "#0f1115" : "#ffffff"}
+                    strokeWidth="1.5"
                   />
 
                   {showXLabel && (
                     <text
                       x={x}
-                      y={svgHeight - 14}
+                      y={svgHeight - 10}
                       textAnchor="middle"
-                      fill={isActive ? "#eef2f6" : "#64748b"}
+                      fill={isActive ? "#0f1115" : "#868c98"}
                       fontSize="10"
-                      fontFamily="monospace"
+                      fontWeight={isActive ? "600" : "400"}
+                      fontFamily="JetBrains Mono, monospace"
                     >
                       {formatShortTime(pt.startedAt)}
                     </text>
@@ -462,7 +468,7 @@ export function MigrationTrendChart({
                     x={bandX}
                     y={padTop}
                     width={Math.max(12, bandW)}
-                    height={plotH + 22}
+                    height={plotH + 20}
                     fill="transparent"
                   />
                 </g>
@@ -470,7 +476,7 @@ export function MigrationTrendChart({
             })}
           </svg>
 
-          {activePoint && (
+          {activePoint && !compact && (
             <div className="trend-readout">
               <div className="trend-readout-item">
                 <span className="chip mono">cf {activePoint.cfVersion}</span>
@@ -502,7 +508,7 @@ export function MigrationTrendChart({
               </div>
 
               <div className="trend-readout-item">
-                <span className="card-sub">Functional:</span>
+                <span className="card-sub">Passing:</span>
                 <strong className="mono" style={{ color: "var(--emerald)" }}>
                   {activePoint.functionalCount}/{activePoint.totalFrameworks}
                 </strong>

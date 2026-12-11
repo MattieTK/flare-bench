@@ -1,28 +1,32 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# Flare-bench
+# flare-bench
 
-**Flare-bench** is a dual-direction Cloudflare benchmarking and verification platform that runs natively on the **Cloudflare Developer Platform** (`cf` CLI + `cloudflare.config.ts` + `@cloudflare/vite-plugin` + Workers + Durable Objects SQLite/WebSocket Hibernation + `schedulingPolicy: "durable-object"` Containers + Workflows + D1 + R2 + KV + Dynamic Worker Loader `env.LOADER` + Workers Static Assets).
+Benchmark suite for Cloudflare Workers and the `cf` CLI, running on Workers, Durable Objects, Containers, Workflows, D1, R2, and KV.
 
----
-
-## Architecture (Runs Natively on Cloudflare)
-
-- **Control Plane & API ([src/worker/index.ts](src/worker/index.ts))**: Hono Worker serving `/api/*` endpoints, automated `cf` CLI release watcher ([src/worker/release-watch.ts](src/worker/release-watch.ts)), scheduled `scheduled()` triggers (`*/15 * * * *` npm release watcher + `0 4 * * *` daily full matrix sweep), live Dynamic Worker probe (`POST /api/dynamic-probe` via `env.LOADER`), and the React observability UI (`env.ASSETS`).
-- **Release Triggering & Guaranteed Reruns**:
-  - **Automatic `cf` Release Watch**: Polls `https://registry.npmjs.org/-/package/cf/dist-tags` every 15 minutes (`*/15 * * * *`), deduplicates versions in D1 (`cf_releases`) + KV (`cf:release:latest`), and immediately launches `MigrationMatrixWorkflow` with `refreshCfLatest: true` on any newly published `cf` version. Also exposes `POST /api/hooks/cf-release` (optional `RELEASE_WEBHOOK_SECRET`), `POST /api/releases/check`, `GET /api/releases`, and [.github/workflows/cf-release-watch.yml](.github/workflows/cf-release-watch.yml).
-  - **Guaranteed Retry-at-Least-Once Policy**: Both `MigrationMatrixWorkflow` and `EvalRunWorkflow` (as well as local/Docker CLI runners via `--retries <n>`, default `1`) automatically rerun every failing or partial task/framework at least once in a fresh isolated `BenchmarkRunnerDO` container after a cooldown (`step.sleep`), tracking `attempts`, `retried`, `flakyRecovered`, `firstAttemptStatus`, and `firstAttemptFailureClass` in D1 and R2.
-- **Durable Execution & State**:
-  - `BenchmarkRunnerDO` ([src/worker/container-do.ts](src/worker/container-do.ts)): SQLite-backed Durable Object managing `schedulingPolicy: "durable-object"` container execution (`this.ctx.container.start` / `this.ctx.container.exec`) and WebSocket Hibernation log streaming (`/api/ws/:runId`).
-  - `EvalRunWorkflow` & `MigrationMatrixWorkflow` ([src/worker/workflows.ts](src/worker/workflows.ts)): Multi-step durable Cloudflare Workflows orchestrating parallel container runs, storing artifacts in R2 (`BENCH_ARTIFACTS`), persisting queryable metrics in D1 (`BENCH_DB`, [migrations/0001_init.sql](migrations/0001_init.sql)), and caching summaries in KV (`BENCH_CACHE`).
-- **Container Runner ([containers/runner/Dockerfile](containers/runner/Dockerfile))**: Debian Trixie + Node 24 image preloaded with `pnpm`, `cf@latest`, `tsx`, and workspace packages for isolated generator/eval execution both inside Cloudflare Containers and locally via Docker.
-- **Dashboard UI ([src/web/](src/web/))**: Dark developer observatory built with React 19 + Vite, featuring Overview charts, Direction 1 Leaderboard + telemetry drilldown, Direction 2 Migration Matrix + Transfer Audit inspector, and live WebSocket Workflow launcher.
+It tracks two things:
+1. **Agent evals** — how well coding agents build multi-primitive Cloudflare apps under concurrency, latency, and cost constraints.
+2. **`cf` migration matrix** — whether `cf init` / `cf migrate` cleanly configures, builds, checks, and serves fresh framework scaffolds.
 
 ---
 
-## Direction 1 — Frontier Multi-Primitive Agent Evaluations
+## Architecture
 
-Located in [packages/eval-harness/](packages/eval-harness/) and defined in [packages/core/src/tasks.ts](packages/core/src/tasks.ts). Each task tests an agent's ability to architect and tune complex, multi-primitive Cloudflare systems — scored by **Correctness & Concurrency (45%, gated)**, **Speed & Throughput (25%)**, **Resource & Cost Efficiency in $/1M Ops (20%)**, and **Architecture & Deployability (10%)**:
+- **Control plane ([src/worker/index.ts](src/worker/index.ts))**: Hono Worker serving `/api/*`, the npm release watcher ([src/worker/release-watch.ts](src/worker/release-watch.ts)), cron triggers (`*/15 * * * *` release check and `0 4 * * *` daily sweep), the `env.LOADER` probe (`POST /api/dynamic-probe`), and static assets (`env.ASSETS`).
+- **Release watch and retries**:
+  - Polls npm `cf` dist-tags every 15 minutes, deduplicates in D1 (`cf_releases`) and KV (`cf:release:latest`), and starts `MigrationMatrixWorkflow` on new releases. Also exposes `POST /api/hooks/cf-release`, `POST /api/releases/check`, `GET /api/releases`, and [.github/workflows/cf-release-watch.yml](.github/workflows/cf-release-watch.yml).
+  - Failing or partial targets automatically retry at least once in a fresh container (`--retries <n>`, default `1`), recording first-attempt status and flaky recoveries in D1 and R2.
+- **Durable execution**:
+  - `BenchmarkRunnerDO` ([src/worker/container-do.ts](src/worker/container-do.ts)): SQLite Durable Object running container tasks (`schedulingPolicy: "durable-object"`) and streaming WebSocket logs (`/api/ws/:runId`).
+  - `EvalRunWorkflow` and `MigrationMatrixWorkflow` ([src/worker/workflows.ts](src/worker/workflows.ts)): Durable Workflows writing artifacts to R2 (`BENCH_ARTIFACTS`), metrics to D1 (`BENCH_DB`, [migrations/0001_init.sql](migrations/0001_init.sql)), and cached summaries to KV (`BENCH_CACHE`).
+- **Container runner ([containers/runner/Dockerfile](containers/runner/Dockerfile))**: Debian Trixie + Node 24 image with `pnpm`, `cf@latest`, and `tsx` for Cloudflare Containers and local Docker runs.
+- **Web UI ([src/web/](src/web/))**: React 19 + Vite dashboard with Overview, Evals, Migrations, and Run views.
+
+---
+
+## Agent evals
+
+Defined in [packages/core/src/tasks.ts](packages/core/src/tasks.ts) and graded by [packages/eval-harness/](packages/eval-harness/). Each task is scored on **Correctness (45%, gated)**, **Speed (25%)**, **Resources in $/1M ops (20%)**, and **Architecture (10%)**:
 
 | Task ID | Primitives Exercised | Verified Reference Score |
 |---|---|---:|
@@ -50,17 +54,17 @@ Cells run trial-major with variant order shuffled per (trial, task) block, so an
 
 ---
 
-## Direction 2 — Containerized `cf` CLI & Framework Generator Matrix
+## `cf` migration matrix
 
-Located in [packages/migration-bench/](packages/migration-bench/) and [packages/core/src/frameworks.ts](packages/core/src/frameworks.ts). Runs isolated inside the `flare-bench-runner` container against the latest upstream generator and latest `cf` CLI through a **7-stage pipeline**:
+Defined in [packages/core/src/frameworks.ts](packages/core/src/frameworks.ts) and run by [packages/migration-bench/](packages/migration-bench/) inside `flare-bench-runner` through a 7-stage pipeline:
 
-1. `generate` — Non-interactive scaffold via latest generator (`@tanstack/cli`, `create-next-app`, `nuxi`, `create-astro`, `sv`, `create-react-router`, `create-solid`, `create-qwik`, `create-vue`, `@angular/cli`, `create-analog`, `create-vite`, `create-hono`, plus multi-primitive `wrangler-complex` fixture)
-2. `migrate` — `cf init .` (autoconfig) or `cf migrate --force` (Wrangler migration)
-3. `audit` — Transfer Completeness Audit (`cloudflare.config.ts`, adapter/plugin, `"type": "module"`, scripts, `.gitignore`, unresolved TODOs, conflicting adapters)
-4. `build` — `cf build` + Build Output Specification v1 (`.cloudflare/output/v1/config.json`) validation
-5. `deploy_dry_run` — Offline `cf deploy --prebuilt --dry-run`
-6. `workers_check` — `cf workers check --prebuilt` startup CPU profiling (skipped for assets-only builds)
-7. `smoke_test` — Live `cf dev` boot + HTTP route & content checks
+1. `generate` — Scaffold with the latest upstream CLI (`@tanstack/cli`, `create-next-app`, `nuxi`, `create-astro`, `sv`, `create-react-router`, `create-solid`, `create-qwik`, `create-vue`, `@angular/cli`, `create-analog`, `create-vite`, `create-hono`, plus `wrangler-complex`)
+2. `migrate` — `cf init .` or `cf migrate --force`
+3. `audit` — Static checks for `cloudflare.config.ts`, adapter/plugin, `"type": "module"`, scripts, `.gitignore`, TODOs, and conflicting adapters
+4. `build` — `cf build` and `.cloudflare/output/v1/config.json` check
+5. `deploy_dry_run` — `cf deploy --prebuilt --dry-run`
+6. `workers_check` — `cf workers check --prebuilt` startup CPU check (skipped for static-only builds)
+7. `smoke_test` — `cf dev` boot and HTTP route checks
 
 ### Observed Docker Matrix Results (`cf@1.0.0-rc.9`)
 

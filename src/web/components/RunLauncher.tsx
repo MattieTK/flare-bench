@@ -135,15 +135,15 @@ export function RunLauncher({
           <div className="card-header">
             <div>
               <h3 className="card-title">
-                Launch Direction 1 · Agent Eval Workflow
+                Run agent eval
                 <SectionHashAnchor
                   hash="eval"
-                  title="Copy direct link to Agent Eval Launcher"
+                  title="Copy link to eval launcher"
                   onSetHash={setHash}
                 />
               </h3>
               <div className="card-sub">
-                Dispatches <code className="mono">EvalRunWorkflow</code> → Cloudflare Container DO
+                Runs <code className="mono">EvalRunWorkflow</code> in isolated containers
               </div>
             </div>
           </div>
@@ -155,16 +155,16 @@ export function RunLauncher({
                 value={provider}
                 onChange={(e) => setProvider(e.target.value as AgentProvider)}
               >
-                <option value="reference">Reference Baseline (0 LLM cost)</option>
-                <option value="anthropic">Anthropic (Messages API)</option>
-                <option value="openai">OpenAI (Chat Completions)</option>
+                <option value="reference">Reference baseline</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="openai">OpenAI</option>
                 <option value="google">Google (Gemini)</option>
                 <option value="openrouter">OpenRouter</option>
-                <option value="cli">External CLI Agent</option>
+                <option value="cli">CLI agent</option>
               </select>
             </div>
             <div>
-              <label className="field-label">Model Identifier</label>
+              <label className="field-label">Model</label>
               <input
                 className="input mono"
                 value={model}
@@ -173,7 +173,7 @@ export function RunLauncher({
             </div>
           </div>
 
-          <label className="field-label">Frontier Suites ({selectedTasks.length})</label>
+          <label className="field-label">Tasks ({selectedTasks.length})</label>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 14 }}>
             {tasks.map((t) => {
               const on = selectedTasks.includes(t.id);
@@ -181,7 +181,7 @@ export function RunLauncher({
                 <button
                   key={t.id}
                   type="button"
-                  className={`btn btn-sm ${on ? "btn-primary" : ""}`}
+                  className={`filter-btn ${on ? "active" : ""}`}
                   onClick={() => toggleItem(selectedTasks, t.id, setSelectedTasks)}
                 >
                   {t.id}
@@ -195,11 +195,11 @@ export function RunLauncher({
             disabled={submitting || selectedTasks.length === 0}
             onClick={launchEval}
           >
-            Start EvalRunWorkflow
+            Start eval
           </button>
 
           <div className="terminal" style={{ marginTop: 14 }}>
-            {`# Run locally or inside Docker and upload to this Worker:\npnpm bench:eval verify-reference --task ${selectedTasks.join(",") || "all"} --upload ${window.location.origin}`}
+            {`# Run locally and upload:\npnpm bench:eval verify-reference --task ${selectedTasks.join(",") || "all"} --upload ${window.location.origin}`}
           </div>
         </div>
 
@@ -207,15 +207,15 @@ export function RunLauncher({
           <div className="card-header">
             <div>
               <h3 className="card-title">
-                Launch Direction 2 · cf Migration Matrix Workflow
+                Run migration sweep
                 <SectionHashAnchor
                   hash="migration"
-                  title="Copy direct link to Migration Launcher"
+                  title="Copy link to migration launcher"
                   onSetHash={setHash}
                 />
               </h3>
               <div className="card-sub">
-                Dispatches <code className="mono">MigrationMatrixWorkflow</code> across Containers
+                Runs <code className="mono">MigrationMatrixWorkflow</code> across containers
               </div>
             </div>
           </div>
@@ -231,7 +231,7 @@ export function RunLauncher({
             }}
           >
             <label className="field-label" style={{ marginBottom: 0 }}>
-              Target Generators ({selectedFrameworks.length}/{frameworks.length})
+              Frameworks ({selectedFrameworks.length}/{frameworks.length})
             </label>
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
               <button
@@ -290,7 +290,7 @@ export function RunLauncher({
                 <button
                   key={f.id}
                   type="button"
-                  className={`btn btn-sm ${on ? "btn-primary" : ""}`}
+                  className={`filter-btn ${on ? "active" : ""}`}
                   onClick={() =>
                     toggleItem(selectedFrameworks, f.id, setSelectedFrameworks)
                   }
@@ -324,11 +324,11 @@ export function RunLauncher({
             disabled={submitting || selectedFrameworks.length === 0}
             onClick={launchMigration}
           >
-            Start MigrationMatrixWorkflow
+            Start sweep
           </button>
 
           <div className="terminal" style={{ marginTop: 14 }}>
-            {`# Run isolated Docker matrix locally & ingest into Worker:\npnpm bench:migrate run --frameworks ${selectedFrameworks.join(",") || "all"} --docker --upload ${window.location.origin}`}
+            {`# Run Docker matrix locally and upload:\npnpm bench:migrate run --frameworks ${selectedFrameworks.join(",") || "all"} --docker --upload ${window.location.origin}`}
           </div>
         </div>
       </div>
@@ -337,22 +337,22 @@ export function RunLauncher({
         <div className="card-header">
           <div>
             <h3 className="card-title">
-              Live WebSocket Stream (`BenchmarkRunnerDO` Hibernation API)
+              Live logs
               <SectionHashAnchor
                 hash="logs"
-                title="Copy direct link to Live Logs"
+                title="Copy link to live logs"
                 onSetHash={setHash}
               />
             </h3>
             <div className="card-sub mono">
-              Run: {activeRunId ?? "(none active)"} · socket: {wsState}
+              {activeRunId ? `Run ${activeRunId} · ${wsState}` : "No active run"}
             </div>
           </div>
           {activeRunId && (
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               <ShareLinkButton
                 url={buildAppUrl({ page: "launch", runId: activeRunId, hash: "logs" })}
-                label="Copy Live Logs Link"
+                label="Copy link"
               />
               <button
                 className="btn btn-sm"
@@ -361,14 +361,14 @@ export function RunLauncher({
                   setLogs(fetched);
                 }}
               >
-                Fetch DO SQLite Logs
+                Load saved logs
               </button>
             </div>
           )}
         </div>
         <div className="terminal">
           {logs.length === 0
-            ? "Waiting for live stream events..."
+            ? "Waiting for events…"
             : logs
                 .map(
                   (l) =>

@@ -385,16 +385,16 @@ export function getRouteTitle(
 ): string {
   switch (route.page) {
     case "overview":
-      return "flare-bench — Overview";
+      return "flare-bench";
     case "evals":
-      return "Agent Benchmarks — flare-bench";
+      return "Evals — flare-bench";
     case "eval-task":
-      return `${labels?.taskName ?? route.taskId} · Agent Benchmarks — flare-bench`;
+      return `${labels?.taskName ?? route.taskId} — flare-bench`;
     case "migrations":
-      return "cf Migration Matrix — flare-bench";
+      return "Migrations — flare-bench";
     case "migration-framework":
-      return `${labels?.frameworkName ?? route.frameworkId} · cf Migration Matrix — flare-bench`;
+      return `${labels?.frameworkName ?? route.frameworkId} — flare-bench`;
     case "launch":
-      return "Run & Live Logs — flare-bench";
+      return "Run — flare-bench";
   }
 }
